@@ -20,10 +20,12 @@ after. Before a number is linked it uses 19 MB of memory.
 
 **Coming from GOWA?** 138 of its 146 paths answer here with the same fields, and `wigwag move` brings your numbers along.
 
+<p align="center">
 <picture>
   <source media="(max-width: 600px)" srcset="docs/images/journey-narrow.svg">
   <img src="docs/images/journey.svg" width="100%" alt="A message goes from queued to sending, accepted, delivered and read. After a power cut it goes on with the same id and arrives once">
 </picture>
+</p>
 
 > [!IMPORTANT]
 > **Wigwag is new, and you should know what that means.** Every feature below runs in tests against a pretend WhatsApp. Every three
@@ -132,10 +134,7 @@ Wigwag counts the keys it cannot read before it moves anything. It stops when yo
 
 ## The numbers
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/numbers-dark.svg">
-  <img src="docs/images/numbers-light.svg" width="100%" alt="Wigwag against GOWA 10.9.0. Memory after start 19.4 against 42.4 MB, memory after the load 21.2 against 61.5 MB, ready after 127 against 191 ms, slowest 1% of requests 3.37 against 4.15 ms, requests per second 92,647 against 95,037">
-</picture>
+<p align="center"><img src="docs/images/numbers.svg" width="100%" alt="Wigwag against GOWA 10.9.0. Memory after start 19.4 against 42.4 MB, memory after the load 21.2 against 61.5 MB, ready after 127 against 191 ms, slowest 1% of requests 3.37 against 4.15 ms, requests per second 92,647 against 95,037"></p>
 
 Both ran on the same busy machine, with no number linked and 64 connections asking for the list of devices. The start and the memory after it were
 measured again later, when Wigwag had grown. GOWA answers slightly more requests per second. Sending is not measured yet, because that needs a linked number. Run it yourself with
@@ -146,10 +145,12 @@ It is not in the gateway yet. The trial, and the numbers where ours loses, are i
 
 ## How it fits together
 
+<p align="center">
 <picture>
   <source media="(max-width: 600px)" srcset="docs/images/overview-narrow.svg">
   <img src="docs/images/overview.svg" width="100%" alt="Apps, GOWA clients, AI agents, live events and webhooks connect to one Wigwag program, which talks to WhatsApp as a linked device">
 </picture>
+</p>
 
 ## What you can build with it
 

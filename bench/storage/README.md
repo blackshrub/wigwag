@@ -15,10 +15,7 @@ cargo build --release
 64 cores, ext4 on a virtual SSD, 100,000 messages loaded first, second of two rounds. Higher is better for rates, lower
 for times.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="writes-dark.svg">
-  <img src="writes-light.svg" width="100%" alt="Confirmed writes per second for 64 callers: journal 27,043, fjall 10,463, redb 9,592, SQLite 8,859, LMDB 7,893">
-</picture>
+<img src="writes.svg" width="100%" alt="Confirmed writes per second for 64 callers: journal 27,043, fjall 10,463, redb 9,592, SQLite 8,859, LMDB 7,893">
 
 | Engine | Writes/s, 1 caller | Writes/s, 64 callers | p99 write | Reads/s by id | Chat pages/s | Open again |
 | --- | --- | --- | --- | --- | --- | --- |

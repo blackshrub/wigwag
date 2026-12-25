@@ -278,7 +278,8 @@ BENCH = [
     ("Requests per second", 92647, 95037, "", "higher is better"),
 ]
 STORAGE = [("Wigwag journal", 27043), ("fjall 3.1", 10463), ("redb 5.0", 9592), ("SQLite, tuned", 8859), ("LMDB", 7893)]
-MODES = {"light": ("#1B2540", "#59647F", "#D93A24", "#7F8BA8"), "dark": ("#EEF2FB", "#9AA7C4", "#F0553D", "#56648A")}
+# Bars of ours and of the others, on the dark card that every picture has.
+OURS, THEIRS = "#F0553D", "#7F8FB3"
 
 
 def bar(x, y, width, height, fill):
@@ -318,22 +319,21 @@ def overview_narrow():
 
 
 def charts():
-    for mode, (ink, soft, ours, theirs) in MODES.items():
-        body = f'<rect x="0" y="6" width="16" height="16" rx="4" fill="{ours}"/>' + text("Wigwag", 24, 20, 18, ink, 700)
-        body += f'<rect x="110" y="6" width="16" height="16" rx="4" fill="{theirs}"/>' + text("GOWA 10.9.0", 134, 20, 18, ink, 700)
-        for i, (name, a, b, unit, better) in enumerate(BENCH):
-            y, most = 52 + i * 74, max(a, b)
-            show = lambda v: f"{v:,} {unit}".strip()
-            body += text(name, 0, y + 21, 19, ink, 700) + text(better, 0, y + 43, 15, soft, 500)
-            body += bar(270, y, 480 * a / most, 22, ours) + text(show(a), 280 + 480 * a / most, y + 17, 18, ink, 700)
-            body += bar(270, y + 24, 480 * b / most, 22, theirs) + text(show(b), 280 + 480 * b / most, y + 41, 18, soft, 600)
-        svg(f"numbers-{mode}.svg", 880, 420, body, "Wigwag against GOWA 10.9.0: " + ", ".join(f"{n} {a:,} against {b:,} {u}".strip() for n, a, b, u, _ in BENCH))
-        body = ""
-        for i, (name, value) in enumerate(STORAGE):
-            y, width = 6 + i * 44, 520 * value / STORAGE[0][1]
-            body += text(name, 0, y + 20, 19, ink, 700 if i == 0 else 500) + bar(200, y, width, 28, ours if i == 0 else theirs)
-            body += text(f"{value:,}", 212 + width, y + 20, 18, ink if i == 0 else soft, 700 if i == 0 else 600)
-        svg(f"../../bench/storage/writes-{mode}.svg", 880, 226, body, "Confirmed writes per second for 64 callers: " + ", ".join(f"{n} {v:,}" for n, v in STORAGE))
+    body = f'<rect width="960" height="466" rx="20" fill="{INK}"/><g transform="translate(40 32)"><rect y="6" width="16" height="16" rx="4" fill="{OURS}"/>' + text("Wigwag", 24, 20, 18, CREAM, 700)
+    body += f'<rect x="110" y="6" width="16" height="16" rx="4" fill="{THEIRS}"/>' + text("GOWA 10.9.0", 134, 20, 18, CREAM, 700)
+    for i, (name, a, b, unit, better) in enumerate(BENCH):
+        y, most = 52 + i * 74, max(a, b)
+        show = lambda v: f"{v:,} {unit}".strip()
+        body += text(name, 0, y + 21, 19, CREAM, 700) + text(better, 0, y + 43, 15, MIST, 500)
+        body += bar(270, y, 480 * a / most, 22, OURS) + text(show(a), 280 + 480 * a / most, y + 17, 18, CREAM, 700)
+        body += bar(270, y + 24, 480 * b / most, 22, THEIRS) + text(show(b), 280 + 480 * b / most, y + 41, 18, MIST, 600)
+    svg("numbers.svg", 960, 466, body + "</g>", "Wigwag against GOWA 10.9.0: " + ", ".join(f"{n} {a:,} against {b:,} {u}".strip() for n, a, b, u, _ in BENCH))
+    body = f'<rect width="960" height="282" rx="20" fill="{INK}"/><g transform="translate(40 28)">'
+    for i, (name, value) in enumerate(STORAGE):
+        y, width = 6 + i * 44, 560 * value / STORAGE[0][1]
+        body += text(name, 0, y + 20, 19, CREAM, 700 if i == 0 else 500) + bar(200, y, width, 28, OURS if i == 0 else THEIRS)
+        body += text(f"{value:,}", 212 + width, y + 20, 18, CREAM if i == 0 else MIST, 700)
+    svg("../../bench/storage/writes.svg", 960, 282, body + "</g>", "Confirmed writes per second for 64 callers: " + ", ".join(f"{n} {v:,}" for n, v in STORAGE))
 
 
 def overview():

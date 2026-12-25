@@ -14,7 +14,8 @@ the comparison with GOWA is in [comparison.md](comparison.md).
 - [ ] The routes most apps use of OpenWA, Evolution API, WAHA and WuzAPI, with their webhook payloads
 - [ ] Run beside the old gateway for a week, with a report of the differences
 - [ ] "Is my app supported?", from an access log or live requests
-- [ ] `wigwag move` stops and says so when the old gateway is newer than what we tested, or a key cannot be read
+- [x] `wigwag move` stops and says so when the old gateway is newer than what we tested, or a key cannot be read
+- [ ] Folders of old GOWA versions, each storage version kept as a test
 - [ ] A watch on new releases of the other gateways: each one starts on made-up numbers and is then moved here
 - [ ] Export of everything to one file, at any time
 
@@ -23,11 +24,18 @@ the comparison with GOWA is in [comparison.md](comparison.md).
 - [ ] Test mode with numbers that deliver, read, stay silent, are restricted or do not exist
 - [ ] The story of a message: each step, its time, the next thing to do
 - [ ] Send all events again since a moment
+- [ ] A public playground: every visitor of a `--demo` server gets an own device and key for an hour
+- [ ] A page your customer opens to link their own number, without an account on your server
+- [ ] Events to NATS, Kafka, RabbitMQ and SQS
 - [ ] Every request in the dashboard as curl, TypeScript, Python, PHP and Go
 
 ## Keeping a business running
 
 - [ ] Number health in words, with the facts behind it
+- [ ] A test message to yourself on a timer, so a session that looks connected and is dead is found and started again
+- [ ] One person, one chat: phone number and hidden id merged in history, mentions and events
+- [ ] Usernames in place of phone numbers
+- [ ] Old media of a chat fetched and kept before WhatsApp deletes it
 - [ ] Important messages through the official Cloud API while a number is restricted
 - [ ] One encrypted backup file, restored elsewhere without a QR code
 - [ ] An update that goes back by itself when the new version is not healthy
@@ -40,6 +48,8 @@ the comparison with GOWA is in [comparison.md](comparison.md).
 - [ ] A person approves what an agent wants to send
 - [ ] Limits per key: chats, messages a day, hours
 - [ ] Events over MCP, small answers
+- [ ] Voice notes as text, made on your own server, so agents and search can use them
+- [ ] A mark on messages written by another robot, so two of them do not answer each other
 
 ## Privacy
 
@@ -49,6 +59,7 @@ the comparison with GOWA is in [comparison.md](comparison.md).
 
 ## Very easy to start
 
+- [ ] Login with the company account (OIDC) for API, dashboard and MCP
 - [ ] Dashboard: link, inbox, send, blast, schedules, webhooks, keys, calls, settings
 - [ ] `setup` and `doctor`
 - [ ] Docker image for Intel, AMD and ARM, files for Linux, Windows and macOS
