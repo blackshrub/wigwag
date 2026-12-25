@@ -3,10 +3,11 @@
 //
 //   every run   a real connection with the version WhatsApp Web serves now
 //   once a day  WhatsApp Web's own protocol, read from its bundle and compared with the last one we saw
+//   once a day  the library's protocol tables, made again from that reading, tested, and merged into the local main branch
 //   once a day  a new whatsapp-rust release is built and tested here on a copy, and never merged by itself
 //   once a day  routes that GOWA added and docs/parity.md does not list
 //
-// WATCH_STATE   folder for the state, the reports and bin/gateway + bin/whatspec
+// WATCH_STATE   folder for the state, the reports and bin/gateway + bin/whatspec + bin/protoc
 // WATCH_SCRATCH folder for builds, may be emptied at any time
 // WATCH_NOTIFY  command that gets a level (OK, WARN, CRIT) and a message
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -94,6 +95,56 @@ function protocol() {
   memory.protocol = { version, on: today };
 }
 
+// Our copy of the library follows WhatsApp Web, not the pace of upstream. Nothing is merged unless the tests pass and it connects.
+async function tables() {
+  const live = path.join(state, 'protocol');
+  const checkout = path.join(scratch, 'library');
+  const reviewed = path.join(scratch, 'reviewed');
+  const tree = path.join(scratch, 'tables');
+  const log = path.join(state, 'reports', `${today}-tables.txt`);
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+  const fetchAt = (dir, url, rev) => {
+    if (!fs.existsSync(path.join(dir, '.git'))) execFileSync('git', ['init', '-q', dir]);
+    git(dir, 'fetch', '-q', '--depth', '1', url, rev);
+    git(dir, 'checkout', '-q', '-f', 'FETCH_HEAD');
+  };
+  const commit = fs.readFileSync(path.join(repo, 'vendor/README.md'), 'utf8').match(/commit `(\w+)`/)[1];
+  fetchAt(checkout, 'https://github.com/oxidezap/whatsapp-rust', commit);
+  const lock = JSON.parse(fs.readFileSync(path.join(checkout, 'tools/whatspec-codegen/whatspec.lock.json'), 'utf8'));
+  fetchAt(reviewed, lock.repo, lock.rev);
+  git(repo, 'worktree', 'prune');
+  if (fs.existsSync(tree)) git(repo, 'worktree', 'remove', '--force', tree);
+  git(repo, 'worktree', 'add', '-q', '--detach', tree, 'main');
+  const env = { ...process.env, PATH: `${path.join(state, 'bin')}:${process.env.PATH}`, WATCH_SCRATCH: scratch, CARGO_BUILD_JOBS: '16' };
+  try {
+    const script = path.join(tree, 'scripts/protocol-tables.mjs');
+    const made = run('node', [script, checkout, live, path.join(reviewed, 'generated'), path.join(tree, 'vendor')], { env });
+    fs.writeFileSync(log, `${made.stdout}\n${made.stderr}\n`);
+    if (made.status !== 0) throw new Error(`the tables could not be made. Log: ${log}`);
+    const { version } = JSON.parse(made.stdout);
+    // The version stamp alone changes several times a day and is no reason for a commit.
+    git(tree, 'add', '-A', 'vendor');
+    const changed = git(tree, 'diff', '--cached', '-U0', '--', 'vendor')
+      .split('\n')
+      .some((line) => /^[-+](?![-+])/.test(line) && !/\d\.\d+\.\d{6,}|\d{10}|^[-+](proto|desc) [0-9a-f]{64}$/.test(line));
+    if (!changed) console.log(`tables: nothing but the version changed in ${version}`);
+    else {
+      const test = run('cargo', ['test'], { cwd: tree, env: { ...env, CARGO_TARGET_DIR: path.join(scratch, 'target') } });
+      fs.appendFileSync(log, `${test.stdout}\n${test.stderr}\n`);
+      const answer = test.status === 0 ? connect(path.join(scratch, 'target/debug/kabar')) : { ok: false, problem: 'the tests fail' };
+      if (!answer.ok) throw new Error(`the tables of ${version} do not work: ${answer.problem}. Log: ${log}`);
+      git(tree, 'commit', '-q', '-m', `Protocol tables of WhatsApp Web ${version}`);
+      git(repo, 'merge', '-q', '--ff-only', git(tree, 'rev-parse', 'HEAD'));
+      fs.copyFileSync(path.join(scratch, 'target/debug/kabar'), `${bin('gateway')}.new`);
+      fs.renameSync(`${bin('gateway')}.new`, bin('gateway'));
+      console.log(`tables: ${version} tested, connected and merged`);
+    }
+    memory.tables = { version, on: today };
+  } finally {
+    git(repo, 'worktree', 'remove', '--force', tree);
+  }
+}
+
 async function library() {
   const newest = JSON.parse(await fetchText('https://crates.io/api/v1/crates/whatsapp-rust')).crate.max_stable_version;
   const ours = fs.readFileSync(path.join(repo, 'Cargo.lock'), 'utf8').match(/name = "whatsapp-rust"\nversion = "([^"]+)"/)[1];
@@ -148,7 +199,7 @@ const step = async (name, job) => {
   if (memory.errors) delete memory.errors[name];
 };
 await step('connection', connection);
-for (const [name, job] of Object.entries({ protocol, library, parity }))
+for (const [name, job] of Object.entries({ protocol, tables, library, parity }))
   if (memory[name]?.on !== today || process.argv.includes('--all')) await step(name, job);
 fs.writeFileSync(memoryFile, `${JSON.stringify(memory, null, 2)}\n`);
 process.exitCode = failed ? 1 : 0;

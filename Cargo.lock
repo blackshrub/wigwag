@@ -3156,8 +3156,6 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "wacore"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5f12f6a257017ceda414a06f6053256a7444a4bd73333a21ac8dd0db588fa7f"
 dependencies = [
  "aes",
  "async-channel",
@@ -3201,8 +3199,6 @@ dependencies = [
 [[package]]
 name = "wacore-appstate"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95d8a69ab851c8ddc299ced42151ac1e7b312b64d40c6074cdb59cb384a3bfd8"
 dependencies = [
  "hex",
  "hkdf",
@@ -3222,8 +3218,6 @@ dependencies = [
 [[package]]
 name = "wacore-binary"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b28aa6d87473b70f86ffae8a0e361ff8656109398a0492442c05228d472a20d"
 dependencies = [
  "bytes",
  "compact_str",
@@ -3242,8 +3236,6 @@ dependencies = [
 [[package]]
 name = "wacore-derive"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eebc6361423d36ed5395aa2674a1507bebc14c11d6a3e9a49c8329bd6d557b77"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3254,8 +3246,6 @@ dependencies = [
 [[package]]
 name = "wacore-libsignal"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79adea37d5263d33e4b9743b9dc450f3312b8672b52ecc09a752e60a22602003"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3286,8 +3276,6 @@ dependencies = [
 [[package]]
 name = "wacore-noise"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31bc39552090e5cf5d427b4f83ca405f5509111d4496f9d6fbc2669fe5fbb354"
 dependencies = [
  "bytes",
  "hkdf",
@@ -3315,8 +3303,6 @@ dependencies = [
 [[package]]
 name = "waproto"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45f2765e2b403d755baeaabcc340eb5ffabed6abaf5ca5e1b79430e3e5488e7f"
 dependencies = [
  "bytes",
  "hashbrown",
@@ -3427,8 +3413,6 @@ dependencies = [
 [[package]]
 name = "whatsapp-rust"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fcea2d01804007bc71ddb54b58d3a1b2f712504be76486059fcb87af591a1c7"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -3467,8 +3451,6 @@ dependencies = [
 [[package]]
 name = "whatsapp-rust-sqlite-storage"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e28471c5b6ee717d3335391ff7b23372bec60399bbe4f1109340e23c60a879c2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3489,8 +3471,6 @@ dependencies = [
 [[package]]
 name = "whatsapp-rust-tokio-transport"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "202cdf28f08a7c336815b2104f0056b70a7a36807390f521d6188b7246544506"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -3510,10 +3490,9 @@ dependencies = [
 [[package]]
 name = "whatsapp-rust-ureq-http-client"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa38e3fe55fd802fc805a9182a6209ebc8812b14bd2893ddfed46b0ea8f3c504"
 dependencies = [
  "async-trait",
+ "flate2",
  "rustls",
  "thiserror",
  "tokio",

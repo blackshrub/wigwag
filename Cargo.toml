@@ -39,3 +39,16 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[patch.crates-io]
+wacore = { path = "vendor/wacore" }
+wacore-appstate = { path = "vendor/wacore-appstate" }
+wacore-binary = { path = "vendor/wacore-binary" }
+wacore-derive = { path = "vendor/wacore-derive" }
+wacore-libsignal = { path = "vendor/wacore-libsignal" }
+wacore-noise = { path = "vendor/wacore-noise" }
+waproto = { path = "vendor/waproto" }
+whatsapp-rust = { path = "vendor/whatsapp-rust" }
+whatsapp-rust-sqlite-storage = { path = "vendor/whatsapp-rust-sqlite-storage" }
+whatsapp-rust-tokio-transport = { path = "vendor/whatsapp-rust-tokio-transport" }
+whatsapp-rust-ureq-http-client = { path = "vendor/whatsapp-rust-ureq-http-client" }
