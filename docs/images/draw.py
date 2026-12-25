@@ -286,6 +286,37 @@ def bar(x, y, width, height, fill):
     return f'<path fill="{fill}" d="M{x} {y}h{width - r:.1f}q{r} 0 {r} {r}v{height - 2 * r}q0 {r} {-r} {r}h{-(width - r):.1f}z"/>'
 
 
+def journey_narrow():
+    """The same story for a phone, from top to bottom and standing still."""
+    w, h = 390, 560
+    stops = [("Queued", "on disk first"), ("Sending", "handed to WhatsApp"), ("Accepted", "WhatsApp answered"), ("Delivered", "on their phone"), ("Read", "they opened it")]
+    ys = [92, 176, 330, 414, 498]
+    body = flag("flag") + f'<rect width="{w}" height="{h}" rx="20" fill="{INK}"/><path d="M66 {ys[0]}V{ys[-1]}" stroke="#33466F" stroke-width="4" stroke-dasharray="2 12" stroke-linecap="round"/>'
+    for (name, about), y in zip(stops, ys):
+        body += f'<g transform="translate(66 {y})">{pole(58, 38)}<circle r="10" fill="{INK}" stroke="{CREAM}" stroke-width="4"/></g>'
+        body += text(name, 132, y - 8, 25, CREAM, 700) + text(about, 132, y + 16, 17, MIST, 500)
+    body += '<g transform="translate(66 243) scale(.62)"><path d="M10 -42L-22 8H-2L-10 44L24 -10H4z" fill="#F7C65B"/></g>'
+    body += text("Power cut", 132, 240, 20, "#F7C65B", 700) + text("It goes on with the same id,", 132, 262, 16, "#F7C65B", 500) + text("so the message arrives once.", 132, 282, 16, "#F7C65B", 500)
+    svg("journey-narrow.svg", w, h, body, "A message goes from queued to sending, accepted, delivered and read. After a power cut it goes on with the same id", ".x{opacity:1}")
+
+
+def overview_narrow():
+    w, h = 390, 742
+    rows = [("Your app", "240 operations over HTTP"), ("Your GOWA client", "138 of its 146 paths"), ("Your AI agent", "every operation is a tool"), ("Your screen", "live events"), ("Your server", "signed webhooks")]
+    inside = [("Keys and limits", "new chats are paced"), ("Queue on disk", "stored first, sent once"), ("Rules, blasts, schedules", "with opt-outs"), ("Media and calls", "converted, recorded")]
+    body = flag("flag") + f'<rect width="{w}" height="{h}" rx="20" fill="{INK}"/>'
+    for i, (name, about) in enumerate(rows):
+        y = 20 + i * 54
+        body += f'<rect x="20" y="{y}" width="350" height="46" rx="11" fill="{NIGHT}"/>' + text(name, 34, y + 29, 17, CREAM, 700) + text(about, 356, y + 29, 14.5, MIST, 500, anchor="end")
+    body += f'<g transform="translate(187 296)">{bubble(0, 0, 16)}</g><rect x="20" y="326" width="350" height="326" rx="18" fill="{CREAM}"/><g transform="translate(44 396)">{pole(46, 38)}</g>'
+    body += text("Wigwag", 100, 374, 32, INK, 800) + text("one program, one folder", 100, 397, 15, "#4A5674", 500)
+    for i, (name, about) in enumerate(inside):
+        y = 418 + i * 57
+        body += f'<rect x="34" y="{y}" width="322" height="50" rx="10" fill="#fff"/>' + text(name, 46, y + 22, 16.5, INK, 700) + text(about, 46, y + 41, 14.5, "#4A5674", 500)
+    body += f'<g transform="translate(187 662)">{bubble(0, 0, 16)}</g><rect x="20" y="690" width="350" height="38" rx="11" fill="{NIGHT}"/>' + text("WhatsApp, as a linked device", 195, 715, 16.5, CREAM, 700, anchor="middle")
+    svg("overview-narrow.svg", w, h, body, "Apps, GOWA clients, AI agents, live events and webhooks connect to one Wigwag program, which talks to WhatsApp as a linked device", ".x{opacity:1}")
+
+
 def charts():
     for mode, (ink, soft, ours, theirs) in MODES.items():
         body = f'<rect x="0" y="6" width="16" height="16" rx="4" fill="{ours}"/>' + text("Wigwag", 24, 20, 18, ink, 700)
@@ -302,7 +333,7 @@ def charts():
             y, width = 6 + i * 44, 520 * value / STORAGE[0][1]
             body += text(name, 0, y + 20, 19, ink, 700 if i == 0 else 500) + bar(200, y, width, 28, ours if i == 0 else theirs)
             body += text(f"{value:,}", 212 + width, y + 20, 18, ink if i == 0 else soft, 700 if i == 0 else 600)
-        svg(f"storage-{mode}.svg", 880, 226, body, "Confirmed writes per second for 64 callers: " + ", ".join(f"{n} {v:,}" for n, v in STORAGE))
+        svg(f"../../bench/storage/writes-{mode}.svg", 880, 226, body, "Confirmed writes per second for 64 callers: " + ", ".join(f"{n} {v:,}" for n, v in STORAGE))
 
 
 def overview():
@@ -331,7 +362,7 @@ def overview():
         body += f'<path d="M436 {y + 41}h100" stroke="#3B5083" stroke-width="3" stroke-dasharray="1 9" stroke-linecap="round"/>'
         body += f'<g style="animation:{"home" if back else "there"} 2.6s {-i * 0.55:.2f}s ease-in-out infinite"><g transform="translate(434 {y + 33})">{bubble(0, 0, 15, "#F7C65B" if back else RED)}</g></g>'
     body += f'<rect x="548" y="40" width="424" height="474" rx="20" fill="{CREAM}"/><g transform="translate(588 134)">{pole(62, 50)}</g>'
-    body += text("Wigwag", 660, 102, 44, INK, 800) + text("one program, one folder, 44 MB", 660, 131, 17, "#4A5674", 500)
+    body += text("Wigwag", 660, 102, 44, INK, 800) + text("one program, one folder", 660, 131, 17, "#4A5674", 500)
     for i, (name, about) in enumerate(inside):
         y = 172 + i * 82
         body += f'<rect x="572" y="{y}" width="376" height="70" rx="12" fill="#fff"/>' + text(name, 592, y + 31, 21, INK, 700) + text(about, 592, y + 55, 16, "#4A5674", 500)
@@ -359,7 +390,9 @@ def main():
     icon += f'<rect x="-7" y="-168" width="14" height="188" rx="7" fill="#C98B4B"/><circle cy="-171" r="11.5" fill="#F7C65B"/><use href="#flag" transform="translate(7 -160) scale(1.2)"/></g>'
     svg("logo.svg", 256, 256, icon, "Wigwag")
     journey()
+    journey_narrow()
     overview()
+    overview_narrow()
     charts()
 
 

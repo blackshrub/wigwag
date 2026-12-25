@@ -1,10 +1,10 @@
 <p align="center">
-  <a href="https://wigwag.tesarg.com"><img src="docs/images/banner.svg" width="100%" alt="A carrier pigeon waves a signal flag that spells WIGWAG, and flags on far hills pass it on"></a>
+  <img src="docs/images/banner.svg" width="100%" alt="A carrier pigeon waves a signal flag that spells WIGWAG, and flags on far hills pass it on">
 </p>
 
 <p align="center">
-  <a href="#try-it-in-two-minutes"><b>Try it</b></a> ·
-  <a href="#move-from-gowa-without-a-new-qr-code"><b>Move from GOWA</b></a> ·
+  <a href="#try-it-without-a-phone"><b>Try it</b></a> ·
+  <a href="#bring-your-gowa-numbers-along"><b>Move from GOWA</b></a> ·
   <a href="#what-you-can-build-with-it"><b>Features</b></a> ·
   <a href="#ai-agents"><b>AI agents</b></a> ·
   <a href="docs/comparison.md"><b>Comparison</b></a> ·
@@ -12,13 +12,18 @@
   <a href="CONTRIBUTING.md"><b>Help build it</b></a>
 </p>
 
-Wigwag connects your WhatsApp numbers to your software. Your app sends one HTTP request. Wigwag writes the message to disk,
-sends it, and follows it until someone reads it. If WhatsApp refuses it, you get the reason.
+Wigwag is a self-hosted WhatsApp gateway with a REST API, webhooks and MCP. Your app sends one HTTP request. Wigwag writes
+the message to disk, sends it, and follows it until someone reads it. If WhatsApp refuses it, you get the reason.
 
 It is a single Rust program with its data in a single folder. There is no database server, no Redis and no browser to look
-after, and it uses 19 MB of memory after it starts.
+after. Before a number is linked it uses 19 MB of memory.
 
-<p align="center"><img src="docs/images/journey.svg" width="100%" alt="A message goes from queued to sending, accepted, delivered and read. After a power cut it goes on with the same id and arrives once"></p>
+**Coming from GOWA?** 138 of its 146 paths answer here with the same fields, and `wigwag move` brings your numbers along.
+
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/journey-narrow.svg">
+  <img src="docs/images/journey.svg" width="100%" alt="A message goes from queued to sending, accepted, delivered and read. After a power cut it goes on with the same id and arrives once">
+</picture>
 
 > [!IMPORTANT]
 > **Wigwag is new, and you should know what that means.** Every feature below runs in tests against a pretend WhatsApp. Every three
@@ -28,20 +33,20 @@ after, and it uses 19 MB of memory after it starts.
 
 ## Why people look for another gateway
 
-These problems come back again and again in the issue trackers of the popular gateways.
+The links are to people who ran into it. What Wigwag does is tested against a pretend WhatsApp, as said above.
 
 | What goes wrong | What Wigwag does |
 | --- | --- |
-| The API said OK, but nothing arrived. | A message is `queued`, `sending`, `accepted`, `delivered`, `read` or `failed` with a reason. It never says accepted before WhatsApp has answered. |
+| The API said OK, but nothing arrived. [1](https://github.com/evolution-foundation/evolution-api/issues/2404) [2](https://github.com/evolution-foundation/evolution-api/issues/2613) | A message is `queued`, `sending`, `accepted`, `delivered`, `read` or `failed` with a reason. It never says accepted before WhatsApp has answered. |
 | The server restarts and messages are lost, or sent twice. | Messages are on disk before you get an answer. After a restart they go out again under the same id, and WhatsApp drops a repeat. |
-| My webhook was down for ten minutes and the events are gone. | Events wait on disk and are tried again for hours. Each delivery has a log, and you can send them again. |
-| WhatsApp changed something and I had to wait for a release. | Wigwag reads the version WhatsApp Web serves right now and reconnects by itself. |
-| My new number was restricted in a day. | New chats are paced from the first message, with a daily limit that grows with the age of the link. |
+| My webhook missed messages. [1](https://github.com/devlikeapro/waha/issues/671) | Events wait on disk and are tried again for hours. Each delivery has a log, and you can send them again. |
+| "Client outdated", and then waiting for a release. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/733) | Wigwag reads the version WhatsApp Web serves right now and reconnects by itself. |
+| A new number is refused with error 463. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/777) [2](https://github.com/devlikeapro/waha/issues/1904) | New chats are paced from the first message, and a number may start more of them the longer it has been linked. After a 463 it stops by itself and says until when. |
 | Changing gateway means asking every customer to scan again. | `wigwag move` brings the keys, chats, contacts, webhooks and logins of GOWA here. |
 
-## Try it in two minutes
+## Try it without a phone
 
-You need no phone for this. `--demo` starts the complete gateway with a pretend WhatsApp behind it.
+`--demo` starts the complete gateway with a pretend WhatsApp behind it.
 
 ```sh
 git clone https://github.com/blackshrub/wigwag && cd wigwag
@@ -89,14 +94,29 @@ The answer above is shortened. Ask for the message again and `state` has moved o
 refused message looks. The full description of the API is on your own server at `/v1/openapi.json`.
 
 **With a real number**, leave out `--demo`, add a device, and open `GET /v1/devices/shop/qr`. It returns a picture to scan
-with WhatsApp under Linked devices. A code to type (`/pair-code`) and passkeys work too.
+with WhatsApp under Linked devices. A code to type (`/pair-code`) and passkeys are there as well.
 
-## Move from GOWA without a new QR code
+## Bring your GOWA numbers along
+
+This is made to work without a new QR code. It was tried with made-up numbers, not yet with a real one, so begin with a spare number.
 
 ```sh
 wigwag move /path/to/gowa/storages --dry-run    # shows what would come along, changes nothing
 wigwag move /path/to/gowa/storages              # then does it
 ```
+
+<details>
+<summary>With Docker</summary>
+
+```sh
+docker run --rm -it -v /path/to/gowa/storages:/gowa:ro -v wigwag-real:/data wigwag move /gowa --dry-run
+docker run --rm -it -v /path/to/gowa/storages:/gowa:ro -v wigwag-real:/data wigwag move /gowa
+docker run -d --name wigwag-real -p 127.0.0.1:3000:3000 -v wigwag-real:/data wigwag
+```
+
+This uses its own volume, so the demo from above does not get mixed in. Remove that one first with `docker rm -f wigwag`.
+
+</details>
 
 It reads a copy of the files, so GOWA's own folder stays as it was. Stop GOWA first, and never run a number in both. It brings:
 
@@ -105,10 +125,10 @@ It reads a copy of the files, so GOWA's own folder stays as it was. Stop GOWA fi
 - webhooks with their secrets, logins and device names
 
 Your app keeps working too. **138 of GOWA's 146 paths answer here with GOWA's own fields**, and a test compares each one with
-GOWA's OpenAPI file. The missing eight are for Chatwoot. Change the address and you are done.
+GOWA's OpenAPI file. The missing eight are for Chatwoot, and fields that describe GOWA's own Go process are left out. For most
+apps the address is all that changes.
 
-Tests open messages with keys that were moved. What they cannot show is WhatsApp accepting a moved session, because that needs a real number.
-Try it with a spare one first.
+Wigwag counts the keys it cannot read before it moves anything. It stops when your GOWA is newer than the version it was tested with.
 
 ## The numbers
 
@@ -117,25 +137,19 @@ Try it with a spare one first.
   <img src="docs/images/numbers-light.svg" width="100%" alt="Wigwag against GOWA 10.9.0. Memory after start 19.4 against 42.4 MB, memory after the load 21.2 against 61.5 MB, ready after 127 against 191 ms, slowest 1% of requests 3.37 against 4.15 ms, requests per second 92,647 against 95,037">
 </picture>
 
-Both ran on the same machine, one after the other, with no number linked and 64 connections asking for the list of devices.
-GOWA answers slightly more requests per second. Sending is not measured yet, because that needs a linked number. Run it yourself with
+Both ran on the same busy machine, with no number linked and 64 connections asking for the list of devices. The start and the memory after it were
+measured again later, when Wigwag had grown. GOWA answers slightly more requests per second. Sending is not measured yet, because that needs a linked number. Run it yourself with
 `node bench/gateways/run.mjs`.
 
-We also build our own storage. A gateway writes every message to disk about four times, so the disk decides how many
-messages it can promise not to lose. This is a trial of our journal against four well-known engines, in confirmed writes per second for 64
-callers:
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/storage-dark.svg">
-  <img src="docs/images/storage-light.svg" width="100%" alt="Confirmed writes per second: Wigwag journal 27,043, fjall 10,463, redb 9,592, SQLite 8,859, LMDB 7,893">
-</picture>
-
-The journal passed 60 simulated power cuts without losing a confirmed write. It is not in the gateway yet, which uses SQLite today. The numbers
-where ours loses are in [bench/storage](bench/storage/README.md).
+We are also building our own storage, which confirmed 27,043 writes per second where the best of four well-known engines reached 10,463.
+It is not in the gateway yet. The trial, and the numbers where ours loses, are in [bench/storage](bench/storage/README.md).
 
 ## How it fits together
 
-<p align="center"><img src="docs/images/overview.svg" width="100%" alt="Apps, GOWA clients, AI agents, live events and webhooks connect to one Wigwag program, which talks to WhatsApp as a linked device"></p>
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/overview-narrow.svg">
+  <img src="docs/images/overview.svg" width="100%" alt="Apps, GOWA clients, AI agents, live events and webhooks connect to one Wigwag program, which talks to WhatsApp as a linked device">
+</picture>
 
 ## What you can build with it
 
@@ -157,8 +171,8 @@ The rest covers status updates, profile, privacy, catalogs, files and server met
 Files arrive in a form WhatsApp can show: WebP becomes JPEG, WebM becomes MP4, and any sound becomes a voice note with its waveform. A file is
 converted and uploaded once, however many people get it.
 
-**Asked for elsewhere, built here.** We read the routes and documents of eight other open source gateways in December 2026 and
-did not find these in any of them:
+**Asked for elsewhere, built here.** In December 2026 we read the routes and documents of GOWA, WAHA, Evolution API, Evolution Go,
+OpenWA, WuzAPI, WPPConnect and Waxum, and did not find these in any of them:
 
 - live location that starts, moves and stops, for couriers ([asked for at WAHA](https://github.com/devlikeapro/waha/issues/2203))
 - your own data on a message, such as an order number, that comes back in every receipt ([WAHA](https://github.com/devlikeapro/waha/issues/557))
@@ -187,7 +201,8 @@ The payload has the same form as GOWA's, so an existing receiver keeps working:
 }
 ```
 
-`X-Webhook-Signature-256` signs the time and the body, so nobody can replay an old event. `X-Webhook-Request-Id` stays the same when a
+`X-Hub-Signature-256` signs the body the way GOWA does. `X-Webhook-Signature-256` signs the time and the body, so your receiver can refuse an
+old one that is sent again. `X-Webhook-Request-Id` stays the same when a
 delivery is repeated. A failed delivery is tried again after 5 seconds, then with longer waits of up to 8 hours.
 
 ## AI agents
@@ -262,7 +277,7 @@ Most gateways are hard to work on because every change needs a phone. Here the p
 links, messages, calls and crashes on a laptop with no number at all. [CONTRIBUTING.md](CONTRIBUTING.md) has a list of good places to
 start.
 
-If you maintain another gateway, the protocol tables, the benchmarks and the storage engine are here to take. They are MIT.
+Questions and ideas are welcome in the [issues](https://github.com/blackshrub/wigwag/issues). If you maintain another gateway, the protocol tables, the benchmarks and the storage engine are here to take. They are MIT.
 
 ## Common questions
 
