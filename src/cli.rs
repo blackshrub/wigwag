@@ -15,12 +15,14 @@ use crate::store::Store;
 
 const HELP: &str = "Moves the numbers of another gateway here, without a new QR code.
 
-  wigwag move [folder] [--dry-run] [--yes]
+  wigwag move [folder] [--dry-run] [--yes] [--untested]
 
   folder      Where the other gateway keeps its data. Leave it out and Wigwag looks for it,
               also in Docker.
   --dry-run   Show what would come along and change nothing.
   --yes       Do not ask.
+  --untested  Move also when the other gateway is newer than Wigwag was tested with, or when
+              no key of a number can be read.
 
 The old folder is only read. It works for GOWA with SQLite.";
 
@@ -67,6 +69,16 @@ fn show(old: &Old, out: &mut impl Write) -> Result<()> {
         let name: String = n.keys.name.chars().take(20).collect();
         writeln!(out, "  {:<16} {name:<20} {chats:>7} {messages:>10}  yes", n.phone())?;
     }
+    for n in &old.numbers {
+        let (conversations, writers) = n.unreadable();
+        if conversations + writers > 0 {
+            let of = format!("{conversations} of {}", counted(n.conversations(), "conversation"));
+            let lost = [(conversations, of), (writers, counted(writers, "group writer"))];
+            let lost: Vec<_> = lost.into_iter().filter(|(n, _)| *n > 0).map(|(_, what)| what).collect();
+            writeln!(out, "\n{}: the keys of {} cannot be read.", n.phone(), lost.join(" and "))?;
+            writeln!(out, "Those people get new keys with their next message.")?;
+        }
+    }
     let webhooks = old.numbers.iter().filter(|n| n.webhook.is_some()).count();
     let has = |name: &str| old.settings.iter().find(|(n, _)| *n == name);
     let mut along = Vec::new();
@@ -93,6 +105,12 @@ fn show(old: &Old, out: &mut impl Write) -> Result<()> {
         out,
         "\nThe old folder stays as it is. After the move its link is used up, so going back needs a QR code."
     )?;
+    let doubts = old.doubts();
+    if !doubts.is_empty() {
+        writeln!(out, "\nThis move could lose something:")?;
+        doubts.iter().try_for_each(|why| writeln!(out, "  - {why}"))?;
+        writeln!(out, "Look for an update of Wigwag first. To move anyway, add --untested.")?;
+    }
     Ok(())
 }
 
@@ -129,6 +147,9 @@ pub async fn moving(args: &[String], data: &Path, engine: Arc<dyn Engine>, setti
     }
     if flag("--dry-run") {
         return Ok(());
+    }
+    if !old.doubts().is_empty() && !flag("--untested") {
+        bail!("nothing was moved");
     }
     if !flag("--yes") {
         if !std::io::stdin().is_terminal() {

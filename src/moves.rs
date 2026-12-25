@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
 use crate::core::{ApiError, Core, now};
-use crate::engine::moved::{Adopted, Keys};
+use crate::engine::moved::{self, Adopted, Keys};
 use crate::engine::{Known, Past};
 use crate::webhook::{self, Wish};
 
@@ -32,6 +32,8 @@ pub struct Old {
     pub settings: Vec<(&'static str, String)>,
     /// What it had that has no place here yet, in words a person can act on.
     pub left: Vec<String>,
+    /// What of it is newer than we tested. The move could lose something without anybody seeing it.
+    pub newer: Vec<String>,
 }
 
 /// One WhatsApp number of the old gateway.
@@ -62,6 +64,25 @@ pub struct Moved {
 impl Number {
     pub fn phone(&self) -> &str {
         self.keys.jid.split([':', '@']).next().unwrap_or_default()
+    }
+
+    /// How many conversations and group writers have keys that cannot be read.
+    pub fn unreadable(&self) -> (usize, usize) {
+        moved::unreadable(&self.keys)
+    }
+
+    pub fn conversations(&self) -> usize {
+        self.keys.sessions.len() + self.keys.strangers
+    }
+}
+
+impl Old {
+    /// Reasons to stop before anything moves.
+    pub fn doubts(&self) -> Vec<String> {
+        let lost = |n: &&Number| n.conversations() > 0 && n.unreadable().0 == n.conversations();
+        let lost = self.numbers.iter().filter(lost);
+        let lost = lost.map(|n| format!("None of the conversations of {} has keys that can be read.", n.phone()));
+        self.newer.iter().cloned().chain(lost).collect()
     }
 }
 

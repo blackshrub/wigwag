@@ -1,8 +1,11 @@
 //! Moving here from GOWA: everything its users see is here afterwards, and its folder has not changed.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::json;
+use wigwag::core::Settings;
+use wigwag::engine::fake::Fake;
 
 use crate::common::Api;
 
@@ -109,4 +112,51 @@ fn a_running_gateway_is_noticed() {
     assert_ne!(wigwag::moves::in_use(old.path()), Some(false));
     drop(open);
     assert_ne!(wigwag::moves::in_use(old.path()), Some(true));
+}
+
+#[tokio::test]
+async fn what_we_cannot_read_stops_the_move() {
+    let (old, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let edit = |file: &str, sql: &str| {
+        rusqlite::Connection::open(old.path().join("storages").join(file)).unwrap().execute_batch(sql).unwrap();
+    };
+    let doubts = || wigwag::moves::read(old.path(), data.path()).unwrap().doubts();
+    let go = async |flags: &[&str]| {
+        let args: Vec<String> = [old.path().to_str().unwrap()].iter().chain(flags).map(ToString::to_string).collect();
+        wigwag::cli::moving(&args, data.path(), Arc::new(Fake::default()), Settings::default()).await
+    };
+    let moved = || data.path().join("wigwag.db").exists();
+    gowa(old.path());
+    assert_eq!(doubts(), Vec::<String>::new());
+
+    // One broken record is counted before the move, and is no reason to stop.
+    edit(
+        "whatsapp.db",
+        "UPDATE whatsmeow_sender_keys SET sender_key = CAST('{}' AS BLOB) WHERE our_jid LIKE '6281100001001:%'",
+    );
+    let shop = wigwag::moves::read(old.path(), data.path()).unwrap().numbers.remove(0);
+    assert_eq!((shop.conversations(), shop.unreadable()), (1, (0, 1)));
+    assert_eq!(doubts(), Vec::<String>::new());
+
+    // A name we do not know in the keys would read as a conversation without keys.
+    edit(
+        "whatsapp.db",
+        "UPDATE whatsmeow_sessions SET session = CAST('{\"State\":{}}' AS BLOB) WHERE our_jid LIKE '6281100001001:%'",
+    );
+    assert_eq!(doubts(), ["None of the conversations of 6281100001001 has keys that can be read."]);
+    assert!(go(&["--yes"]).await.is_err() && !moved());
+    // The same for a new kind of address.
+    edit("whatsapp.db", "UPDATE whatsmeow_sessions SET their_id = 'person-' || rowid");
+    assert_eq!(doubts().len(), 3);
+
+    std::fs::remove_dir_all(old.path().join("storages")).unwrap();
+    gowa(old.path());
+    edit("whatsapp.db", "UPDATE whatsmeow_version SET version = 17");
+    edit("chatstorage.db", "INSERT INTO schema_info (version) VALUES (99)");
+    let said = doubts();
+    assert!(said.len() == 2 && said[0].contains("17") && said[1].contains("99"), "{said:?}");
+    go(&["--dry-run"]).await.unwrap();
+    assert!(go(&["--yes"]).await.is_err() && !moved());
+    go(&["--yes", "--untested"]).await.unwrap();
+    assert!(moved());
 }

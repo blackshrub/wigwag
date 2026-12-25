@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use whatsapp_rust::Jid;
 use whatsapp_rust::bytes::Bytes;
 use whatsapp_rust::store::traits::{AppStateSyncKey, Backend, LidPnMappingEntry, MsgSecretEntry, TcTokenEntry};
@@ -41,6 +41,8 @@ pub struct Keys {
     pub nct_salt: Option<Vec<u8>>,
     pub identities: Vec<(Peer, Vec<u8>)>,
     pub sessions: Vec<(Peer, Vec<u8>)>,
+    /// Conversations left out because their address has a form we do not know.
+    pub strangers: usize,
     /// The group, the writer and the record.
     pub sender_keys: Vec<(String, Peer, Vec<u8>)>,
     /// The number of the key, its private half, and whether WhatsApp has it.
@@ -205,16 +207,35 @@ fn device(keys: &Keys) -> Result<Device> {
     Ok(device)
 }
 
+/// Fails also for a record without any keys, because a form we do not know may read as nothing.
+fn check_session(record: &[u8]) -> Result<()> {
+    let record = SessionRecord::deserialize(record)?;
+    ensure!(record.session_state().is_some() || record.previous_session_count() > 0, "there are no keys in it");
+    Ok(())
+}
+
+fn check_writer(record: &[u8]) -> Result<()> {
+    ensure!(!SenderKeyRecord::deserialize(record)?.is_empty(), "there are no keys in it");
+    Ok(())
+}
+
+/// How many conversations and how many group writers have keys that cannot be read. Known before anything moves.
+pub fn unreadable(keys: &Keys) -> (usize, usize) {
+    let sessions = keys.sessions.iter().filter(|(_, record)| check_session(record).is_err()).count();
+    let writers = keys.sender_keys.iter().filter(|(_, _, record)| check_writer(record).is_err()).count();
+    (sessions + keys.strangers, writers)
+}
+
 /// Fills an empty session with the keys of another gateway. Returns how many conversations came along.
 pub(super) async fn store(keys: &Keys, to: &dyn Backend) -> Result<(usize, usize)> {
     // The device comes last: until it is there, the session counts as empty and the move can start again.
     let ready = device(keys)?;
-    let mut unreadable = 0;
+    let mut unreadable = keys.strangers;
     let mut sessions = Vec::with_capacity(keys.sessions.len());
     for (peer, record) in &keys.sessions {
         // A broken record would stop every message of that person. Without one, WhatsApp makes a new session by itself.
-        match SessionRecord::deserialize(record) {
-            Ok(_) => sessions.push((peer.jid()?.to_protocol_address_string().into(), Bytes::from(record.clone()))),
+        match check_session(record) {
+            Ok(()) => sessions.push((peer.jid()?.to_protocol_address_string().into(), Bytes::from(record.clone()))),
             Err(e) => {
                 unreadable += 1;
                 tracing::warn!(error = %e, "left out a conversation whose keys cannot be read");
@@ -230,7 +251,7 @@ pub(super) async fn store(keys: &Keys, to: &dyn Backend) -> Result<(usize, usize
     let mut groups = Vec::with_capacity(keys.sender_keys.len());
     for (group, writer, record) in &keys.sender_keys {
         let Ok(group) = group.parse::<Jid>() else { continue };
-        if let Err(e) = SenderKeyRecord::deserialize(record) {
+        if let Err(e) = check_writer(record) {
             unreadable += 1;
             tracing::warn!(error = %e, "left out a group writer whose keys cannot be read");
             continue;

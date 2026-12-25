@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::Row;
 
 use super::{Copy, Number, Old, know, maybe, signal};
@@ -12,6 +12,9 @@ use crate::engine::{Known, Past, PastChat};
 use crate::webhook::Wish;
 
 const NUMBER: &str = "s.whatsapp.net";
+
+/// The newest tables that a test moves: of whatsmeow, and of GOWA's own history.
+const TESTED: [i64; 2] = [16, 67];
 
 /// The databases of GOWA under this folder, or beside a file somebody named.
 pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
@@ -28,15 +31,37 @@ pub(super) fn read(folder: &Path, scratch: &Path) -> Result<Option<Old>> {
         return Ok(None);
     }
     let history = files.get(1).map(|f| Copy::open(f, scratch)).transpose()?;
+    let newer = newer(&keys, history.as_ref())?;
+    let numbers = numbers(&keys, history.as_ref()).with_context(|| match newer.is_empty() {
+        true => format!("could not read {}", files[0].display()),
+        false => format!("{} Look for an update of Wigwag", newer.join(" ")),
+    })?;
+    let (settings, left) = settings(&env(folder, &files[0]));
+    Ok(Some(Old { name: "GOWA", folder: folder.into(), container: None, numbers, settings, left, newer }))
+}
+
+/// What of these databases is newer than the ones we tested.
+fn newer(keys: &Copy, history: Option<&Copy>) -> Result<Vec<String>> {
+    let version = |db: Option<&Copy>, table| -> Result<i64> {
+        let Some(db) = db.filter(|db| db.has(table).unwrap_or_default()) else { return Ok(0) };
+        Ok(db.query_row(&format!("SELECT coalesce(max(version), 0) FROM {table}"), [], |r| r.get(0))?)
+    };
+    let found = [version(Some(keys), "whatsmeow_version")?, version(history, "schema_info")?];
+    let what = ["the keys", "the history"].iter().zip(found.iter().zip(TESTED));
+    let new = what.filter(|(_, (found, tested))| *found > tested);
+    let say = |(what, (found, tested))| {
+        format!("GOWA keeps {what} in version {found} of its tables. Wigwag was tested up to version {tested}.")
+    };
+    Ok(new.map(say).collect())
+}
+
+fn numbers(keys: &Copy, history: Option<&Copy>) -> Result<Vec<Number>> {
     let hidden = keys.all("whatsmeow_lid_map", "WHERE ?1 = ''", "", |r| Ok((r.get("lid")?, r.get("pn")?)))?;
     let hidden: HashMap<String, String> = hidden.into_iter().collect();
-    let mut numbers = Vec::new();
-    for keys_of in whatsmeow(&keys, &hidden)? {
-        numbers.push(number(keys_of, &keys, history.as_ref(), &hidden)?);
-    }
-    let (settings, left) = settings(&env(folder, &files[0]));
-    Ok(Some(Old { name: "GOWA", folder: folder.into(), container: None, numbers, settings, left }))
+    whatsmeow(keys, &hidden)?.into_iter().map(|of| number(of, keys, history, &hidden)).collect()
 }
+
+type Records = Vec<(Peer, Vec<u8>)>;
 
 /// Every linked number in whatsmeow's tables, with whether its phone runs WhatsApp Business.
 fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<Vec<(Keys, bool)>> {
@@ -67,12 +92,17 @@ fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<Vec<(Keys, b
     })?;
     for (keys, _) in &mut found {
         let own = keys.jid.clone();
-        let peers = |table, rest: &str, value: &'static str| -> Result<Vec<(Peer, Vec<u8>)>> {
+        let peers = |table, rest: &str, value: &'static str| -> Result<(Records, usize)> {
             let rows = db.all(table, rest, &own, |r| Ok((r.get::<_, String>("their_id")?, r.get(value)?)))?;
-            Ok(rows.into_iter().filter_map(|(id, bytes)| Some((Peer::from_signal(&id)?, bytes))).collect())
+            let all = rows.len();
+            let known: Records =
+                rows.into_iter().filter_map(|(id, bytes)| Some((Peer::from_signal(&id)?, bytes))).collect();
+            let strangers = all - known.len();
+            Ok((known, strangers))
         };
-        keys.identities = peers("whatsmeow_identity_keys", "WHERE our_jid = ?1", "identity")?;
-        keys.sessions = peers("whatsmeow_sessions", "WHERE our_jid = ?1 AND session IS NOT NULL", "session")?;
+        (keys.identities, _) = peers("whatsmeow_identity_keys", "WHERE our_jid = ?1", "identity")?;
+        (keys.sessions, keys.strangers) =
+            peers("whatsmeow_sessions", "WHERE our_jid = ?1 AND session IS NOT NULL", "session")?;
         // One that cannot be read stays as it is. The session store counts it and leaves it out.
         for (_, record) in &mut keys.sessions {
             *record = signal::session(record).unwrap_or_else(|_| record.clone());
@@ -318,6 +348,18 @@ pub fn settings(env: &HashMap<String, String>) -> (Vec<(&'static str, String)>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tested_versions_are_the_ones_in_the_tests() {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/moves/gowa/storages");
+        let newest =
+            [("whatsapp.sql", "whatsmeow_version"), ("chatstorage.sql", "schema_info")].map(|(file, table)| {
+                let db = rusqlite::Connection::open_in_memory().unwrap();
+                db.execute_batch(&std::fs::read_to_string(home.join(file)).unwrap()).unwrap();
+                db.query_row(&format!("SELECT max(version) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap()
+            });
+        assert_eq!(newest, TESTED);
+    }
 
     #[test]
     fn times_of_every_version() {
