@@ -71,15 +71,19 @@ KEY=$(cat data/api-key)       # in a second terminal
 
 </details>
 
-Add a device and send something:
+The first build compiles everything and takes a few minutes. Then add a device, link it and send something:
 
 ```sh
 curl -X POST localhost:3000/v1/devices -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' -d '{"id": "shop"}'
 
+# With a real number you would scan this code. The pretend phone scans it by itself.
+curl localhost:3000/v1/devices/shop/qr -H "Authorization: Bearer $KEY"
+
 curl -X POST localhost:3000/v1/devices/shop/messages/text -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"to": "6281200000001", "text": "Your order is ready.", "metadata": {"order": 1042}, "wait_seconds": 5}'
+  -d '{"to": "6281200000001", "text": "Your order is ready.",
+       "metadata": {"order": 1042}, "wait_seconds": 5}'
 ```
 
 ```json
@@ -120,7 +124,8 @@ This uses its own volume, so the demo from above does not get mixed in. Remove t
 
 </details>
 
-It reads a copy of the files, so GOWA's own folder stays as it was. Stop GOWA first, and never run a number in both. It brings:
+It reads a copy of the files, so GOWA's own folder stays as it was. Stop GOWA first, and never run a number in both. Once Wigwag has used
+a number, going back to GOWA needs a new QR code. It brings:
 
 - the keys of every number and the session of every conversation
 - chats, contacts and message history
