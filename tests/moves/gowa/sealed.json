@@ -1,0 +1,39 @@
+[
+ {
+  "to": "6281100001001:7@s.whatsapp.net",
+  "from": "100000000001002:7@lid",
+  "kind": "msg",
+  "sealed": "MwohBcdBZk0tTe7u8KeA/vHS8AvkxPsm6df/KHM6okJv/bB9EAEYACIgIwQCptXTTl1+kUyN7+bOEqkqbM3AQSzfDN27Fww/cNkOLConERgoCA==",
+  "text": "sent early, arrives late"
+ },
+ {
+  "to": "6281100001001:7@s.whatsapp.net",
+  "from": "100000000001002:7@lid",
+  "kind": "msg",
+  "sealed": "MwohBcdBZk0tTe7u8KeA/vHS8AvkxPsm6df/KHM6okJv/bB9EAMYACIw1Ydb5VGUp3GWpHddzriYzviko7DU/qAJmeE3UTjlnBzatKufEsQx9Qyig/u5XiOUco0qlwuyh2A=",
+  "text": "written while the old gateway was off"
+ },
+ {
+  "to": "6281100001001:7@s.whatsapp.net",
+  "from": "100000000001003:7@lid",
+  "kind": "pkmsg",
+  "sealed": "MwgJEiEFC+vTQr9LseYteZFES68w6Z6GpFUPisenfKPT/r5iMngaIQWj4L62BEm/dfJJ0mwVzHZ/8NtDeEv4zqLq6zIwgYINDyJSMwohBVvVLM0bi/Jf7r2IODgxeSnSYKMCROJaYD9od0ZnqgFoEAAYACIgkD/eaW4YS0v7TE2Frya4ssNTDSvU8mlcGkG4NkFDOiXMN5eUiEFPpiiGy8/XCTAB",
+  "text": "first message from somebody new"
+ },
+ {
+  "to": "6281100001001:7@s.whatsapp.net",
+  "from": "100000000001002:7@lid",
+  "group": "120363000000001001@g.us",
+  "kind": "skmsg",
+  "sealed": "MwjE1KyMDhABGiDtCNjT3bmd7928HZOlfnP7YMV3Xip+nBWuiPsDGWyUlYUOK1xUQI1w4EjPnXgTlSf8l9BpaV1lkaHxqkrUumi12X31ymPgQgvxIbs6+kh/rYy0L6yflSsCM1W/Sh7NRQ0=",
+  "text": "two, still missing"
+ },
+ {
+  "to": "6281100001001:7@s.whatsapp.net",
+  "from": "100000000001002:7@lid",
+  "group": "120363000000001001@g.us",
+  "kind": "skmsg",
+  "sealed": "MwjE1KyMDhADGhA0lbdAClv8z/812ao8J7pmmY/vAiIZ3OYcVOr9Oy4W6Xy3uqceKyU7rJaNySDlqoRMCPrQa/m25Gcd/jG1m2QBGAFjSucWcTgROfK6gHUfAg==",
+  "text": "four"
+ }
+]

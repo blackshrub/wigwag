@@ -1,15 +1,12 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use wigwag::core::{Core, Settings};
 use wigwag::engine::{Engine, fake::Fake, linked::Linked};
 use wigwag::http::router;
+use wigwag::settings::env;
 use wigwag::store::Store;
-
-fn env(names: &[&str]) -> Option<String> {
-    names.iter().find_map(|n| std::env::var(n).ok()).filter(|v| !v.trim().is_empty())
-}
 
 fn random_secret() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
@@ -33,14 +30,19 @@ fn kept_secret(path: &Path, prefix: &str) -> Result<(String, bool)> {
 const THREADS: usize = 8;
 
 fn main() -> Result<()> {
+    wigwag::settings::load(&wigwag::cli::data());
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let threads = env(&["WIGWAG_THREADS"]).map_or(Ok(cores.min(THREADS)), |v| v.parse())?;
     tokio::runtime::Builder::new_multi_thread().worker_threads(threads.max(1)).enable_all().build()?.block_on(run())
 }
 
 async fn run() -> Result<()> {
-    tracing_subscriber::fmt().with_env_filter(env(&["WIGWAG_LOG"]).unwrap_or_else(|| "wigwag=info,warn".into())).init();
-    if std::env::args().nth(1).as_deref() == Some("check") {
+    let command = std::env::args().nth(1);
+    let moving = command.as_deref() == Some("move");
+    // Somebody reads what `move` prints, and it says itself what went wrong.
+    let usual = if moving { "off" } else { "wigwag=info,warn" };
+    tracing_subscriber::fmt().with_env_filter(env(&["WIGWAG_LOG"]).unwrap_or_else(|| usual.into())).init();
+    if command.as_deref() == Some("check") {
         let folder = std::env::temp_dir().join(format!("check-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&folder)?;
         let report = wigwag::engine::linked::check(&folder, std::time::Duration::from_secs(40)).await;
@@ -50,17 +52,16 @@ async fn run() -> Result<()> {
         std::process::exit(i32::from(!report.ok));
     }
     let demo = std::env::args().any(|a| a == "--demo");
-    let data = PathBuf::from(env(&["WIGWAG_DATA"]).unwrap_or_else(|| "data".into()));
+    let data = wigwag::cli::data();
     std::fs::create_dir_all(&data).with_context(|| format!("create {}", data.display()))?;
     #[cfg(unix)]
     std::fs::set_permissions(&data, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
 
     // Side by side, because making both files one after the other is most of the first start.
     let file = data.join("wigwag.db");
-    let opened = tokio::task::spawn_blocking(move || Store::open(&file));
+    let opened = (!moving).then(|| tokio::task::spawn_blocking(move || Store::open(&file)));
     let engine: Arc<dyn Engine> =
         if demo { Arc::new(Fake::default()) } else { Arc::new(Linked::open(&data.join("sessions.db")).await?) };
-    let store = opened.await??;
     let webhook_secret = match env(&["WIGWAG_WEBHOOK_SECRET", "WHATSAPP_WEBHOOK_SECRET"]) {
         Some(secret) => secret,
         None => kept_secret(&data.join("webhook-secret"), "")?.0,
@@ -82,7 +83,11 @@ async fn run() -> Result<()> {
             .unwrap_or_default(),
         proxy: env(&["WIGWAG_PROXY", "WHATSAPP_PROXY"]),
     };
-    let core = Core::start(store, engine, settings).await?;
+    let Some(opened) = opened else {
+        let args: Vec<String> = std::env::args().skip(2).filter(|a| a != "--demo").collect();
+        return wigwag::cli::moving(&args, &data, engine, settings).await;
+    };
+    let core = Core::start(opened.await??, engine, settings).await?;
 
     let listen = env(&["WIGWAG_LISTEN"]).unwrap_or_else(|| "127.0.0.1:3000".into());
     let socket = tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("listen on {listen}"))?;

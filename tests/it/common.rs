@@ -15,6 +15,7 @@ pub struct Api {
     pub http: reqwest::Client,
     pub called: BTreeSet<String>,
     pub whatsapp: Arc<Fake>,
+    pub core: Arc<Core>,
     _dir: TempDir,
 }
 
@@ -31,10 +32,11 @@ impl Api {
         let store = Store::open(&dir.path().join("t.db")).unwrap();
         let whatsapp = Arc::new(Fake::default());
         let core = Core::start(store, whatsapp.clone(), settings).await.unwrap();
+        let shared = core.clone();
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", socket.local_addr().unwrap());
-        tokio::spawn(async { axum::serve(socket, router(core)).await });
-        Self { base, http: reqwest::Client::new(), called: BTreeSet::new(), whatsapp, _dir: dir }
+        tokio::spawn(async { axum::serve(socket, router(shared)).await });
+        Self { base, http: reqwest::Client::new(), called: BTreeSet::new(), whatsapp, core, _dir: dir }
     }
 
     pub async fn ask(&self, key: &str, method: &str, path: &str, body: Value) -> (u16, Value) {

@@ -1,0 +1,337 @@
+//! GOWA (go-whatsapp-web-multidevice). Its keys are whatsmeow's tables, its history is a database of its own.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use rusqlite::Row;
+
+use super::{Copy, Number, Old, know, maybe, signal};
+use crate::engine::moved::{Earlier, Keys, Peer, Signed, SyncKey, earlier};
+use crate::engine::{Known, Past, PastChat};
+use crate::webhook::Wish;
+
+const NUMBER: &str = "s.whatsapp.net";
+
+/// The databases of GOWA under this folder, or beside a file somebody named.
+pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
+    let inside = ["", "storages", "src/storages"].map(|part| folder.join(part));
+    let Some(home) = inside.iter().find(|f| f.join("whatsapp.db").is_file()) else { return Vec::new() };
+    ["whatsapp.db", "chatstorage.db"].map(|f| home.join(f)).into_iter().filter(|f| f.is_file()).collect()
+}
+
+pub(super) fn read(folder: &Path, scratch: &Path) -> Result<Option<Old>> {
+    let files = files(folder);
+    let Some(keys) = files.first() else { return Ok(None) };
+    let keys = Copy::open(keys, scratch)?;
+    if !keys.has("whatsmeow_device")? {
+        return Ok(None);
+    }
+    let history = files.get(1).map(|f| Copy::open(f, scratch)).transpose()?;
+    let hidden = keys.all("whatsmeow_lid_map", "WHERE ?1 = ''", "", |r| Ok((r.get("lid")?, r.get("pn")?)))?;
+    let hidden: HashMap<String, String> = hidden.into_iter().collect();
+    let mut numbers = Vec::new();
+    for keys_of in whatsmeow(&keys, &hidden)? {
+        numbers.push(number(keys_of, &keys, history.as_ref(), &hidden)?);
+    }
+    let (settings, left) = settings(&env(folder, &files[0]));
+    Ok(Some(Old { name: "GOWA", folder: folder.into(), container: None, numbers, settings, left }))
+}
+
+/// Every linked number in whatsmeow's tables, with whether its phone runs WhatsApp Business.
+fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<Vec<(Keys, bool)>> {
+    let mut found = db.all("whatsmeow_device", "WHERE ?1 = ''", "", |r| {
+        let fixed = |column| -> rusqlite::Result<[u8; 32]> { r.get(column) };
+        let keys = Keys {
+            jid: r.get("jid")?,
+            lid: maybe(r, "lid"),
+            name: maybe(r, "push_name").unwrap_or_default(),
+            registration_id: r.get("registration_id")?,
+            noise: fixed("noise_key")?,
+            identity: fixed("identity_key")?,
+            signed_pre_key: fixed("signed_pre_key")?,
+            signed_pre_key_id: r.get("signed_pre_key_id")?,
+            signed_pre_key_signature: r.get("signed_pre_key_sig")?,
+            adv_secret: r.get("adv_key")?,
+            account: Signed {
+                details: r.get("adv_details")?,
+                account_signature: r.get("adv_account_sig")?,
+                account_key: r.get("adv_account_sig_key")?,
+                device_signature: r.get("adv_device_sig")?,
+            },
+            hidden_ids: maybe::<i64>(r, "lid_migration_ts").unwrap_or_default() > 0,
+            ..Keys::default()
+        };
+        let business = maybe::<String>(r, "platform").is_some_and(|p| p.starts_with("smb"));
+        Ok((keys, business))
+    })?;
+    for (keys, _) in &mut found {
+        let own = keys.jid.clone();
+        let peers = |table, rest: &str, value: &'static str| -> Result<Vec<(Peer, Vec<u8>)>> {
+            let rows = db.all(table, rest, &own, |r| Ok((r.get::<_, String>("their_id")?, r.get(value)?)))?;
+            Ok(rows.into_iter().filter_map(|(id, bytes)| Some((Peer::from_signal(&id)?, bytes))).collect())
+        };
+        keys.identities = peers("whatsmeow_identity_keys", "WHERE our_jid = ?1", "identity")?;
+        keys.sessions = peers("whatsmeow_sessions", "WHERE our_jid = ?1 AND session IS NOT NULL", "session")?;
+        // One that cannot be read stays as it is. The session store counts it and leaves it out.
+        for (_, record) in &mut keys.sessions {
+            *record = signal::session(record).unwrap_or_else(|_| record.clone());
+        }
+        let groups = db.all("whatsmeow_sender_keys", "WHERE our_jid = ?1", &own, |r| {
+            Ok((r.get("chat_id")?, r.get::<_, String>("sender_id")?, r.get("sender_key")?))
+        })?;
+        keys.sender_keys = groups
+            .into_iter()
+            .filter_map(|(g, w, k)| {
+                let k: Vec<u8> = k;
+                Some((g, Peer::from_signal(&w)?, signal::group(&k).unwrap_or(k)))
+            })
+            .collect();
+        keys.pre_keys = db.all("whatsmeow_pre_keys", "WHERE jid = ?1", &own, |r| {
+            Ok((r.get("key_id")?, r.get("key")?, r.get("uploaded")?))
+        })?;
+        keys.sync_keys = db.all("whatsmeow_app_state_sync_keys", "WHERE jid = ?1", &own, |r| {
+            Ok(SyncKey {
+                id: r.get("key_id")?,
+                data: r.get("key_data")?,
+                fingerprint: r.get("fingerprint")?,
+                at: r.get("timestamp")?,
+            })
+        })?;
+        keys.collections = db.all("whatsmeow_app_state_version", "WHERE jid = ?1", &own, |r| {
+            Ok((r.get("name")?, r.get::<_, i64>("version")? as u64, r.get("hash")?))
+        })?;
+        keys.macs =
+            db.all("whatsmeow_app_state_mutation_macs", "WHERE jid = ?1 ORDER BY name, version", &own, |r| {
+                Ok((r.get("name")?, r.get::<_, i64>("version")? as u64, r.get("index_mac")?, r.get("value_mac")?))
+            })?;
+        keys.hidden = hidden.iter().map(|(lid, number)| (lid.clone(), number.clone())).collect();
+        keys.secrets = db.all("whatsmeow_message_secrets", "WHERE our_jid = ?1", &own, |r| {
+            Ok((r.get("chat_jid")?, r.get("sender_jid")?, r.get("message_id")?, r.get("key")?))
+        })?;
+        keys.tokens = db.all("whatsmeow_privacy_tokens", "WHERE our_jid = ?1", &own, |r| {
+            Ok((r.get("their_jid")?, r.get("token")?, r.get("timestamp")?))
+        })?;
+        keys.nct_salt = db.all("whatsmeow_nct_salt", "WHERE our_jid = ?1", &own, |r| r.get("salt"))?.pop();
+    }
+    Ok(found)
+}
+
+/// GOWA writes times as text, older versions with a zone that SQLite does not know.
+fn seconds(row: &Row, column: &str) -> Option<i64> {
+    if let Some(number) = maybe::<i64>(row, column) {
+        return Some(number);
+    }
+    let text: String = maybe(row, column)?;
+    let text = text.trim();
+    let whole = text.get(..19)?.replace(' ', "T");
+    let zone = text.get(19..)?.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit()).trim_start();
+    let zone = match zone.get(..5) {
+        Some(z) if z.contains(':') => zone.get(..6)?.to_owned(),
+        Some(z) => format!("{}:{}", z.get(..3)?, z.get(3..)?),
+        None => "+00:00".into(),
+    };
+    format!("{whole}{zone}").parse::<jiff::Timestamp>().ok().map(|t| t.as_second())
+}
+
+fn number(
+    (keys, business): (Keys, bool),
+    db: &Copy,
+    history: Option<&Copy>,
+    hidden: &HashMap<String, String>,
+) -> Result<Number> {
+    let plain = format!("{}@{NUMBER}", keys.jid.split([':', '@']).next().unwrap_or_default());
+    // One person is one chat, also when the old gateway knew only the hidden id at first.
+    let one = |jid: String| match jid.strip_suffix("@lid").and_then(|lid| hidden.get(lid)) {
+        Some(number) => format!("{number}@{NUMBER}"),
+        None => jid,
+    };
+    let mut number = Number { id: plain.trim_end_matches("@s.whatsapp.net").into(), business, ..Number::default() };
+    let mut past = Past::default();
+    for person in db.all("whatsmeow_contacts", "WHERE our_jid = ?1", &keys.jid, |r| {
+        let name = |column| maybe::<String>(r, column).filter(|n| !n.is_empty());
+        Ok(Known {
+            id: r.get("their_jid")?,
+            saved_name: name("full_name").or_else(|| name("first_name")),
+            own_name: name("push_name").or_else(|| name("business_name")),
+            ..Known::default()
+        })
+    })? {
+        let lid = person.id.ends_with("@lid").then(|| person.id.clone());
+        know(&mut past.people, Known { id: one(person.id), lid, ..person });
+    }
+    for (lid, phone) in hidden {
+        let id = format!("{phone}@{NUMBER}");
+        if let Some(person) = past.people.iter_mut().find(|p| p.id == id) {
+            person.lid = Some(format!("{lid}@lid"));
+        }
+    }
+    let mut chats = BTreeMap::new();
+    if let Some(history) = history {
+        let row = history.all("devices", "WHERE ?1 IN (ad_jid, device_id, jid)", &keys.jid, device);
+        // Before version 9 there was one number and no table for it.
+        let row = match row.unwrap_or_default().pop() {
+            Some(row) => Some(row),
+            None => history.all("devices", "WHERE jid = ?1", &plain, device).unwrap_or_default().pop(),
+        };
+        if let Some(row) = row {
+            (number.id, number.webhook, number.proxy, number.linked_at) = row;
+        }
+        let own = [number.id.clone(), keys.jid.clone(), plain.clone()];
+        for id in &own {
+            for (chat, name, last_at, disappearing, archived) in
+                history.all("chats", "WHERE device_id = ?1", id, |r| {
+                    Ok((
+                        r.get::<_, String>("jid")?,
+                        maybe::<String>(r, "name").filter(|n| !n.is_empty()),
+                        seconds(r, "last_message_time"),
+                        maybe::<u32>(r, "ephemeral_expiration").unwrap_or_default(),
+                        maybe::<bool>(r, "archived").unwrap_or_default(),
+                    ))
+                })?
+            {
+                let id = one(chat);
+                let chat = PastChat { id: id.clone(), name, last_at, disappearing, archived, ..PastChat::default() };
+                chats.entry(id).or_insert(chat);
+            }
+            for message in history.all("messages", "WHERE device_id = ?1", id, |r| {
+                let text = |column| maybe::<String>(r, column).filter(|t| !t.is_empty());
+                let bytes = |column| maybe::<Vec<u8>>(r, column).filter(|b| !b.is_empty());
+                Ok(Earlier {
+                    id: r.get("id")?,
+                    chat: r.get("chat_jid")?,
+                    sender: maybe(r, "sender").unwrap_or_default(),
+                    from_me: maybe(r, "is_from_me").unwrap_or_default(),
+                    at: seconds(r, "timestamp").unwrap_or_default(),
+                    text: text("content"),
+                    kind: text("media_type"),
+                    file_name: text("filename"),
+                    url: text("url"),
+                    path: text("direct_path"),
+                    key: bytes("media_key"),
+                    sha256: bytes("file_sha256"),
+                    sealed_sha256: bytes("file_enc_sha256"),
+                    size: maybe::<i64>(r, "file_length").unwrap_or_default() as u64,
+                })
+            })? {
+                let sender = if message.sender.contains('@') || message.sender.is_empty() {
+                    message.sender.clone()
+                } else {
+                    format!("{}@{NUMBER}", message.sender)
+                };
+                let sender = if message.from_me { plain.clone() } else { one(sender) };
+                past.messages.extend(earlier(Earlier { chat: one(message.chat.clone()), sender, ..message }));
+            }
+        }
+        // The three names of a device may hold the same message.
+        past.messages.sort_by(|a, b| (&a.chat, &a.id).cmp(&(&b.chat, &b.id)));
+        past.messages.dedup_by(|a, b| a.chat == b.chat && a.id == b.id);
+    }
+    for (chat, muted, pinned, archived) in db.all("whatsmeow_chat_settings", "WHERE our_jid = ?1", &keys.jid, |r| {
+        let muted = maybe::<i64>(r, "muted_until").filter(|m| *m != 0);
+        Ok((r.get::<_, String>("chat_jid")?, muted, r.get::<_, bool>("pinned")?, r.get::<_, bool>("archived")?))
+    })? {
+        let id = one(chat);
+        let chat = chats.entry(id.clone()).or_insert_with(|| PastChat { id, ..PastChat::default() });
+        (chat.muted_until, chat.archived) = (muted, chat.archived || archived);
+        chat.pinned_at = pinned.then(|| chat.last_at.unwrap_or(1));
+    }
+    past.chats = chats.into_values().collect();
+    Ok(Number { keys, past, ..number })
+}
+
+type Row4 = (String, Option<Wish>, Option<String>, Option<i64>);
+
+fn device(r: &Row) -> rusqlite::Result<Row4> {
+    let text = |column| maybe::<String>(r, column).filter(|t| !t.trim().is_empty());
+    let headers = text("webhook_headers").and_then(|h| serde_json::from_str(&h).ok()).unwrap_or_default();
+    let webhook = text("webhook_url").map(|url| Wish {
+        url,
+        secret: text("webhook_secret"),
+        events: words(text("webhook_events")),
+        headers,
+        accept_invalid_certificate: maybe(r, "webhook_insecure_skip_verify").unwrap_or_default(),
+        ..Wish::default()
+    });
+    Ok((r.get("device_id")?, webhook, text("proxy_url"), seconds(r, "paired_at").or_else(|| seconds(r, "created_at"))))
+}
+
+fn words(list: Option<String>) -> Vec<String> {
+    list.iter().flat_map(|l| l.split(',')).map(|w| w.trim().to_owned()).filter(|w| !w.is_empty()).collect()
+}
+
+/// The settings file of GOWA, which lies in the folder, above its databases or in `src`.
+fn env(folder: &Path, database: &Path) -> HashMap<String, String> {
+    let above = database.parent().and_then(Path::parent);
+    let places = [Some(folder.join(".env")), Some(folder.join("src/.env")), above.map(|a| a.join(".env"))];
+    let text = places.into_iter().flatten().find_map(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    pairs(text.lines())
+}
+
+/// `NAME=value` lines, the way a settings file and a container write them.
+pub(super) fn pairs<'a>(lines: impl Iterator<Item = &'a str>) -> HashMap<String, String> {
+    let pair = |line: &str| {
+        let (name, value) = line.trim().trim_start_matches("export ").split_once('=')?;
+        if name.starts_with('#') {
+            return None;
+        }
+        let value = value.trim();
+        let bare = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+        let bare = bare.or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')));
+        Some((name.trim().to_owned(), bare.unwrap_or(value).to_owned()))
+    };
+    lines.filter_map(pair).collect()
+}
+
+/// What of its settings we have under another name, and what we have not.
+pub fn settings(env: &HashMap<String, String>) -> (Vec<(&'static str, String)>, Vec<String>) {
+    let get = |name: &str| env.get(name).filter(|v| !v.trim().is_empty());
+    let mut ours = Vec::new();
+    for (theirs, name) in [
+        ("APP_BASIC_AUTH", "WIGWAG_BASIC_AUTH"),
+        ("WHATSAPP_WEBHOOK", "WIGWAG_WEBHOOK"),
+        ("WHATSAPP_WEBHOOK_SECRET", "WIGWAG_WEBHOOK_SECRET"),
+        ("WHATSAPP_WEBHOOK_EVENTS", "WIGWAG_WEBHOOK_EVENTS"),
+        ("WHATSAPP_PROXY", "WIGWAG_PROXY"),
+    ] {
+        ours.extend(get(theirs).map(|value| (name, value.clone())));
+    }
+    if get("APP_PORT").is_some() || get("APP_HOST").is_some() {
+        let host = get("APP_HOST").map_or("0.0.0.0", String::as_str);
+        ours.push(("WIGWAG_LISTEN", format!("{host}:{}", get("APP_PORT").map_or("3000", String::as_str))));
+    }
+    let on = |name: &str| get(name).is_some_and(|v| v == "true" || v == "1");
+    let mut left = Vec::new();
+    let mut say = |yes: bool, what: &str| yes.then(|| left.push(what.to_owned()));
+    say(get("WHATSAPP_AUTO_REPLY").is_some(), "The automatic reply. Make a rule for it under automatic replies.");
+    say(on("WHATSAPP_AUTO_MARK_READ"), "Marking messages as read by itself. Turn it on in the settings of the device.");
+    say(on("WHATSAPP_AUTO_REJECT_CALL"), "Declining calls by itself. Turn it on in the settings of the device.");
+    say(get("APP_BASE_PATH").is_some(), "The path in front of every address (APP_BASE_PATH).");
+    say(on("CHATWOOT_ENABLED"), "The connection to Chatwoot.");
+    say(
+        env.get("DB_URI").is_some_and(|u| u.starts_with("postgres")),
+        "Numbers in PostgreSQL. Only the files in this folder were read.",
+    );
+    (ours, left)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_of_every_version() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let read = |text: &str| db.query_row("SELECT ?1 AS t", [text], |r| Ok(seconds(r, "t"))).unwrap();
+        for text in [
+            "2026-12-20 08:10:00.5+00:00",
+            "2026-12-20 15:10:00+07:00",
+            "2026-12-20 15:10:00.123456789 +0700 WIB",
+            "2026-12-20T08:10:00Z",
+            "2026-12-20 08:10:00",
+        ] {
+            assert_eq!(read(text), Some(1797754200), "{text}");
+        }
+        assert_eq!(read("yesterday"), None);
+    }
+}

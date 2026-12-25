@@ -287,7 +287,11 @@ impl Core {
         let _ = self.notices.send(Arc::new(Notice { event, device_id: device.into(), ids, data }));
     }
 
-    fn add_line(&self, id: &str, session: i32) -> Arc<Line> {
+    pub(crate) fn engine(&self) -> &dyn Engine {
+        &*self.engine
+    }
+
+    pub(crate) fn add_line(&self, id: &str, session: i32) -> Arc<Line> {
         let line = Arc::new(Line {
             session,
             link: tokio::sync::Mutex::new(None),

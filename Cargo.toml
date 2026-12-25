@@ -44,6 +44,7 @@ whatsapp-rust = { version = "0.9", default-features = false, features = ["aws-lc
 whatsapp-rust-tokio-transport = { version = "0.9", default-features = false, features = ["aws-lc-rs", "tcp"] }
 
 [dev-dependencies]
+rand = "0.10"
 reqwest = { version = "0.13.5", features = ["json", "multipart"] }
 serde_urlencoded = "0.7.1"
 tempfile = "3.27.0"

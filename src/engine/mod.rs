@@ -6,6 +6,7 @@ mod channel;
 mod compose;
 pub mod fake;
 pub mod linked;
+pub mod moved;
 mod news;
 pub mod proxy;
 mod read;
@@ -375,6 +376,8 @@ pub trait Link: Send + Sync {
 #[async_trait]
 pub trait Engine: Send + Sync {
     async fn create(&self) -> Result<i32>;
+    /// Makes a session from the keys of another gateway.
+    async fn adopt(&self, keys: &moved::Keys) -> Result<moved::Adopted>;
     async fn open(
         &self,
         device: &str,

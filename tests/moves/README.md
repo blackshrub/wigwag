@@ -1,0 +1,10 @@
+# Folders of other gateways
+
+Made-up numbers, so the tests can move a real folder without a phone.
+
+- `whatsmeow/` is a Go program that uses whatsmeow itself. It makes three numbers that write to each other and to a group,
+  and leaves five messages unread. `go run . <folder>` writes `whatsapp.db` and `sealed.json`.
+- `gowa/` is what GOWA 10.9.0 made of that folder when it started on it without a network, with a short history added.
+  The databases are kept as text (`sqlite3 whatsapp.db .dump`), and `env` is its `.env`.
+
+`src/engine/moved.rs` opens the unread messages with the keys that moved. `tests/it/moves.rs` moves the whole folder.

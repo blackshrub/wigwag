@@ -27,6 +27,7 @@ use crate::core::ApiError;
 use crate::ops::whatsapp::Action;
 
 use super::compose::{Uploaded, compose};
+use super::moved::{Adopted, Keys};
 use super::voice::{self, Offers};
 use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Proxy, Sealed, SendFailure, Sink, Talk, Wires};
 
@@ -69,7 +70,7 @@ const WATCHED: [EventKind; 33] = [
 type Version = (u32, u32, u32);
 
 pub struct Linked {
-    db: SqliteDatabase,
+    pub(super) db: SqliteDatabase,
     http: Arc<dyn HttpClient>,
     /// Set once WhatsApp refused a version. Until then the library reads the current one each day by itself.
     version: Mutex<Option<Version>>,
@@ -288,6 +289,18 @@ fn translate(event: &Event, client: &Client) -> Option<LinkEvent> {
 impl Engine for Linked {
     async fn create(&self) -> Result<i32> {
         Ok(self.db.create_device().await?.device_id())
+    }
+
+    async fn adopt(&self, keys: &Keys) -> Result<Adopted> {
+        let store = self.db.create_device().await?;
+        let session = store.device_id();
+        match super::moved::store(keys, &store).await {
+            Ok((conversations, unreadable)) => Ok(Adopted { session, conversations, unreadable }),
+            Err(e) => {
+                self.db.remove_device(session).await?;
+                Err(e)
+            }
+        }
     }
 
     async fn open(

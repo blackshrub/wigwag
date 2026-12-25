@@ -15,6 +15,7 @@ use crate::content::Content;
 use crate::core::ApiError;
 use crate::ops::whatsapp::Action;
 
+use super::moved::{Adopted, Keys};
 use super::world::World;
 use super::{
     CallNews, Engine, Inbound, Link, LinkEvent, Outgoing, Passkey, Past, PastChat, Proxy, Reach, Sealed, SendFailure,
@@ -36,6 +37,8 @@ pub struct Fake {
     /// How long an upload takes, in milliseconds.
     pub upload_ms: Arc<AtomicU64>,
     sinks: Arc<Mutex<HashMap<String, Arc<dyn Sink>>>>,
+    /// Numbers that were linked before they came here.
+    moved: Mutex<HashMap<i32, (String, String)>>,
     /// The other side of each call. Sending something hangs up there.
     peers: Peers,
     /// When set, "WhatsApp" refuses this version until it is renewed.
@@ -149,6 +152,13 @@ impl Engine for Fake {
         Ok(self.next.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
+    async fn adopt(&self, keys: &Keys) -> Result<Adopted> {
+        let session = self.create().await?;
+        let phone = keys.jid.split([':', '@']).next().unwrap_or_default();
+        self.moved.lock().unwrap().insert(session, (format!("{phone}@s.whatsapp.net"), keys.name.clone()));
+        Ok(Adopted { session, conversations: keys.sessions.len(), unreadable: 0 })
+    }
+
     async fn reach(&self, proxy: Option<&Proxy>) -> Reach {
         let refused = proxy.is_some_and(|p| p.whole().contains("unreachable"));
         let error = refused.then(|| "connection refused".to_owned());
@@ -162,9 +172,12 @@ impl Engine for Fake {
         _proxy: Option<&Proxy>,
         sink: Arc<dyn Sink>,
     ) -> Result<Arc<dyn Link>> {
+        let known = self.moved.lock().unwrap().get(&session).cloned();
+        let scan = known.is_none();
+        let (jid, name) = known.unwrap_or_else(|| (format!("62800000{session:04}@s.whatsapp.net"), "Demo".to_owned()));
         let link = Arc::new(FakeLink {
             device: device.into(),
-            jid: format!("62800000{session:04}@s.whatsapp.net"),
+            jid: jid.clone(),
             world: self.world.clone(),
             sink: sink.clone(),
             seen: self.seen.clone(),
@@ -180,12 +193,13 @@ impl Engine for Fake {
             if outdated {
                 return sink.event(&device, LinkEvent::Outdated).await;
             }
-            let code = format!("wigwag-demo-{session}");
-            sink.event(&device, LinkEvent::Qr { code, ttl: Duration::from_secs(20) }).await;
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let jid = format!("62800000{session:04}@s.whatsapp.net");
-            sink.event(&device, LinkEvent::Paired { business: true }).await;
-            sink.event(&device, LinkEvent::Online { jid, name: "Demo".into() }).await;
+            if scan {
+                let code = format!("wigwag-demo-{session}");
+                sink.event(&device, LinkEvent::Qr { code, ttl: Duration::from_secs(20) }).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                sink.event(&device, LinkEvent::Paired { business: true }).await;
+            }
+            sink.event(&device, LinkEvent::Online { jid, name }).await;
         });
         Ok(link)
     }

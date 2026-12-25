@@ -1,0 +1,6 @@
+APP_PORT=3000
+APP_BASIC_AUTH=admin:a-made-up-password,cashier:another-one
+WHATSAPP_WEBHOOK=https://example.com/all
+WHATSAPP_WEBHOOK_SECRET=a-made-up-secret
+WHATSAPP_AUTO_MARK_READ=true
+APP_BASE_PATH=/gowa

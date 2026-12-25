@@ -1,0 +1,60 @@
+# Roadmap
+
+Ticked means built and covered by a test. The order is the order of work. Reasons are in [scenarios.md](scenarios.md),
+the comparison with GOWA is in [comparison.md](comparison.md).
+
+## Moving here without risk
+
+- [x] Every GOWA path answers, except the eight for Chatwoot
+- [x] `wigwag move` for GOWA with SQLite: numbers without a new QR code, history, contacts, webhooks, logins
+- [ ] The same tried with a real number. The tests use made-up numbers, so WhatsApp has not seen a moved session yet
+- [ ] `wigwag move` for GOWA with PostgreSQL, WuzAPI and Evolution Go, which keep the same tables
+- [ ] Baileys keys: Evolution API, OpenWA and WAHA
+- [ ] One QR code and the rest by itself, for gateways that run a browser
+- [ ] The routes most apps use of OpenWA, Evolution API, WAHA and WuzAPI, with their webhook payloads
+- [ ] Run beside the old gateway for a week, with a report of the differences
+- [ ] "Is my app supported?", from an access log or live requests
+- [ ] `wigwag move` stops and says so when the old gateway is newer than what we tested, or a key cannot be read
+- [ ] A watch on new releases of the other gateways: each one starts on made-up numbers and is then moved here
+- [ ] Export of everything to one file, at any time
+
+## Building faster
+
+- [ ] Test mode with numbers that deliver, read, stay silent, are restricted or do not exist
+- [ ] The story of a message: each step, its time, the next thing to do
+- [ ] Send all events again since a moment
+- [ ] Every request in the dashboard as curl, TypeScript, Python, PHP and Go
+
+## Keeping a business running
+
+- [ ] Number health in words, with the facts behind it
+- [ ] Important messages through the official Cloud API while a number is restricted
+- [ ] One encrypted backup file, restored elsewhere without a QR code
+- [ ] An update that goes back by itself when the new version is not healthy
+- [ ] A second server that takes over
+- [ ] Rules for how long messages, events and files stay
+- [ ] Log of who did what, request limits, a path in front of every address, metrics
+
+## AI agents that can be trusted
+
+- [ ] A person approves what an agent wants to send
+- [ ] Limits per key: chats, messages a day, hours
+- [ ] Events over MCP, small answers
+
+## Privacy
+
+- [ ] Export or delete everything about one person
+- [ ] A mode that keeps states and no message text
+- [ ] Signed releases with a list of parts
+
+## Very easy to start
+
+- [ ] Dashboard: link, inbox, send, blast, schedules, webhooks, keys, calls, settings
+- [ ] `setup` and `doctor`
+- [ ] Docker image for Intel, AMD and ARM, files for Linux, Windows and macOS
+
+## Speed
+
+- [ ] Our own journal in place of SQLite for messages, queue and webhooks
+- [ ] Trials of HTTP server, allocator, JSON and session store on our workload
+- [ ] `bench` and the kill test as commands that anyone can run, for other gateways too
