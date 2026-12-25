@@ -29,7 +29,36 @@ fn kept_secret(path: &Path, prefix: &str) -> Result<(String, bool)> {
 /// More threads than this made nothing faster on a 64 core machine, and the slowest first requests 80 times slower.
 const THREADS: usize = 8;
 
+const HELP: &str = "Wigwag, a self-hosted WhatsApp gateway
+
+  wigwag                 Start. The API key is written to a file in the data folder
+  wigwag --demo          Start with a pretend WhatsApp: no phone needed, nothing is sent
+  wigwag check           Connect to WhatsApp once without a number and report what happened
+  wigwag move [folder]   Bring numbers here from GOWA. `wigwag move --help` says more
+
+Settings come from the environment or from settings.env in the data folder:
+  WIGWAG_LISTEN          Address and port (127.0.0.1:3000)
+  WIGWAG_DATA            Data folder (data)
+  WIGWAG_WEBHOOK         Where events go, more than one with commas between them
+
+All settings and the documentation: https://github.com/blackshrub/wigwag";
+
 fn main() -> Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        None | Some("--demo" | "check" | "move") => {}
+        Some("--help" | "-h" | "help") => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        Some("--version" | "-V") => {
+            println!("wigwag {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(other) => {
+            eprintln!("Wigwag does not know \"{other}\".\n\n{HELP}");
+            std::process::exit(2);
+        }
+    }
     wigwag::settings::load(&wigwag::cli::data());
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let threads = env(&["WIGWAG_THREADS"]).map_or(Ok(cores.min(THREADS)), |v| v.parse())?;
