@@ -136,6 +136,11 @@ impl Copy {
         Ok(self.conn.query_row(sql, [table], |_| Ok(())).optional()?.is_some())
     }
 
+    fn has_column(&self, table: &str, column: &str) -> Result<bool> {
+        let sql = "SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2";
+        Ok(self.conn.query_row(sql, [table, column], |_| Ok(())).optional()?.is_some())
+    }
+
     /// Reads rows of a table that may be missing or older than the columns we ask for.
     fn all<T>(&self, table: &str, rest: &str, by: &str, row: impl Fn(&Row) -> rusqlite::Result<T>) -> Result<Vec<T>> {
         if !self.has(table)? {
