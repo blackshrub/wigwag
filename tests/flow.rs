@@ -190,7 +190,9 @@ async fn the_http_api_is_closed_without_a_key_and_answers_like_gowa() {
     assert_eq!((&first["code"], &first["message"]), (&json!("SUCCESS"), &json!("Success")));
     let again: Value = call("/send/message", "order-1", body).await.unwrap().json().await.unwrap();
     assert_eq!(first["results"]["message_id"], again["results"]["message_id"], "one key, one message");
-    let other = call("/send/message", "order-1", json!({ "phone": "6281200000001", "message": "something else" })).await.unwrap();
+    let other = call("/send/message", "order-1", json!({ "phone": "6281200000001", "message": "something else" }))
+        .await
+        .unwrap();
     assert_eq!(other.status(), 409);
     let local = call("/v1/messages", "", json!({ "to": "0812000", "text": "hello" })).await.unwrap();
     assert_eq!(local.status(), 400);
