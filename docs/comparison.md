@@ -22,6 +22,8 @@ States: **ahead** and **level** are shown by a test or a number. **behind** mean
 
 Measured on 25 December 2026 with `bench/gateways/run.mjs`: both on the same machine (64 cores, most of them busy with
 other work at that moment, which slows both), no number linked, five rounds, middle value. Kabar was built without full link-time optimization. The load is `GET /devices` with a login, from 64 connections.
+Kabar's memory after start, ready time and program size were measured again after calls were added, by starting it five times. The load
+was not repeated then.
 
 | Part | GOWA | Kabar | State |
 | --- | --- | --- | --- |
