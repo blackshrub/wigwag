@@ -19,7 +19,7 @@ use whatsapp_rust::waproto::protobuf::MessageField;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::waproto::whatsapp::message as part;
 
-use crate::content::{Button, Content};
+use crate::content::{Button, Content, Font};
 use crate::ops::types::{Facts, Media};
 
 use super::{Outgoing, SendFailure};
@@ -31,15 +31,17 @@ const REUSE_FOR: Duration = Duration::from_secs(20 * 3600);
 
 /// Where an uploaded file is and how to open it.
 #[derive(Clone, Default)]
-struct Place {
-    url: String,
-    direct_path: String,
-    media_key: Vec<u8>,
-    file_sha256: Vec<u8>,
-    file_enc_sha256: Vec<u8>,
-    file_length: u64,
-    media_key_timestamp: i64,
-    streaming_sidecar: Option<Vec<u8>>,
+pub(super) struct Place {
+    pub url: String,
+    pub direct_path: String,
+    pub media_key: Vec<u8>,
+    pub file_sha256: Vec<u8>,
+    pub file_enc_sha256: Vec<u8>,
+    pub file_length: u64,
+    pub media_key_timestamp: i64,
+    pub streaming_sidecar: Option<Vec<u8>>,
+    /// The number of an upload to a channel. The message must name it.
+    pub handle: Option<String>,
 }
 
 impl From<UploadResponse> for Place {
@@ -53,6 +55,7 @@ impl From<UploadResponse> for Place {
             file_length: up.file_length,
             media_key_timestamp: up.media_key_timestamp,
             streaming_sidecar: up.streaming_sidecar,
+            handle: None,
         }
     }
 }
@@ -62,6 +65,19 @@ type Places = HashMap<(String, &'static str), (Place, Instant)>;
 
 #[derive(Default)]
 pub(super) struct Uploaded(Mutex<Places>);
+
+impl Uploaded {
+    /// The number of the upload this message carries.
+    pub fn handle(&self, body: &wa::Message) -> Option<String> {
+        macro_rules! path_of {
+            ($($part:ident),*) => { None $( .or(body.$part.as_option().and_then(|m| m.direct_path.as_ref())) )* };
+        }
+        let path =
+            path_of!(image_message, video_message, ptv_message, audio_message, document_message, sticker_message)?;
+        let kept = self.0.lock().unwrap();
+        kept.values().find(|(p, _)| p.direct_path == *path).and_then(|(p, _)| p.handle.clone())
+    }
+}
 
 struct Encrypted(PathBuf, u64);
 
@@ -83,11 +99,11 @@ impl UploadSource for Encrypted {
     }
 }
 
-fn permanent(code: &'static str, reason: impl Into<String>) -> SendFailure {
+pub(super) fn permanent(code: &'static str, reason: impl Into<String>) -> SendFailure {
     SendFailure::Permanent { code, reason: reason.into() }
 }
 
-fn again(e: impl std::fmt::Display) -> SendFailure {
+pub(super) fn again(e: impl std::fmt::Display) -> SendFailure {
     SendFailure::Retry(e.to_string())
 }
 
@@ -95,13 +111,30 @@ fn gone(_: std::io::Error) -> SendFailure {
     permanent("MEDIA_NOT_FOUND", "The file of this message is no longer on this server.")
 }
 
-async fn upload(client: &Client, uploaded: &Uploaded, media: &Media, kind: MediaType) -> Result<Place, SendFailure> {
+async fn upload(
+    client: &Client,
+    uploaded: &Uploaded,
+    media: &Media,
+    kind: MediaType,
+    open: bool,
+) -> Result<Place, SendFailure> {
     let path = media.file.clone().ok_or_else(|| permanent("MEDIA_NOT_FOUND", "The message has no file."))?;
-    let key = (media.id.clone().unwrap_or_default(), kind.app_info());
+    let key = (media.id.clone().unwrap_or_default(), if open { kind.mms_type() } else { kind.app_info() });
     let earlier =
         uploaded.0.lock().unwrap().get(&key).filter(|(_, at)| at.elapsed() < REUSE_FOR).map(|(u, _)| u.clone());
     if let Some(earlier) = earlier {
         return Ok(earlier);
+    }
+    let keep = |done: &Place| {
+        let mut kept = uploaded.0.lock().unwrap();
+        kept.retain(|_, (_, at)| at.elapsed() < REUSE_FOR);
+        kept.insert(key, (done.clone(), Instant::now()));
+    };
+    if open {
+        let bytes = tokio::fs::read(&path).await.map_err(gone)?;
+        let done = super::channel::upload(client, bytes, kind.mms_type()).await?;
+        keep(&done);
+        return Ok(done);
     }
     let size = tokio::fs::metadata(&path).await.map_err(gone)?.len();
     let result = if size <= IN_MEMORY {
@@ -122,9 +155,7 @@ async fn upload(client: &Client, uploaded: &Uploaded, media: &Media, kind: Media
         client.upload_stream(source, info, kind).await
     };
     let done = Place::from(result.map_err(again)?);
-    let mut kept = uploaded.0.lock().unwrap();
-    kept.retain(|_, (_, at)| at.elapsed() < REUSE_FOR);
-    kept.insert(key, (done.clone(), Instant::now()));
+    keep(&done);
     Ok(done)
 }
 
@@ -142,19 +173,35 @@ macro_rules! located {
         let (upload, mut out) = ($upload, <$Kind>::default());
         out.url = Some(upload.url);
         out.direct_path = Some(upload.direct_path);
-        out.media_key = Some(upload.media_key);
+        // A file for a channel has no key.
+        out.media_key = Some(upload.media_key).filter(|k| !k.is_empty());
         out.file_sha256 = Some(upload.file_sha256);
-        out.file_enc_sha256 = Some(upload.file_enc_sha256);
+        out.file_enc_sha256 = Some(upload.file_enc_sha256).filter(|h| !h.is_empty());
         out.file_length = Some(upload.file_length);
-        out.media_key_timestamp = Some(upload.media_key_timestamp);
+        out.media_key_timestamp = Some(upload.media_key_timestamp).filter(|t| *t > 0);
         out.mimetype = $media.mime.clone();
         (out, upload.streaming_sidecar)
     }};
 }
 
+fn font(font: Font) -> part::extended_text_message::FontType {
+    use part::extended_text_message::FontType as F;
+    match font {
+        Font::System => F::SYSTEM_TEXT,
+        Font::Bold => F::SYSTEM_BOLD,
+        Font::Script => F::FB_SCRIPT,
+        Font::Handwritten => F::MORNINGBREEZE_REGULAR,
+        Font::Serif => F::CALISTOGA_REGULAR,
+        Font::Heavy => F::EXO2_EXTRABOLD,
+        Font::Typewriter => F::COURIERPRIME_BOLD,
+    }
+}
+
 struct Composer<'a> {
     client: &'a Client,
     uploaded: &'a Uploaded,
+    /// For a channel, where files are not encrypted.
+    open: bool,
     context: wa::ContextInfo,
 }
 
@@ -164,7 +211,7 @@ impl Composer<'_> {
     }
 
     async fn image(&self, media: &Media, caption: Option<&String>) -> Result<part::ImageMessage, SendFailure> {
-        let up = upload(self.client, self.uploaded, media, MediaType::Image).await?;
+        let up = upload(self.client, self.uploaded, media, MediaType::Image, self.open).await?;
         let (mut out, _) = located!(part::ImageMessage, up, media);
         let facts = facts(media);
         (out.width, out.height, out.jpeg_thumbnail) = (facts.width, facts.height, decoded(facts.thumbnail));
@@ -179,7 +226,7 @@ impl Composer<'_> {
         caption: Option<&String>,
         kind: MediaType,
     ) -> Result<part::VideoMessage, SendFailure> {
-        let up = upload(self.client, self.uploaded, media, kind).await?;
+        let up = upload(self.client, self.uploaded, media, kind, self.open).await?;
         let (mut out, sidecar) = located!(part::VideoMessage, up, media);
         let facts = facts(media);
         (out.width, out.height, out.jpeg_thumbnail) = (facts.width, facts.height, decoded(facts.thumbnail));
@@ -192,7 +239,7 @@ impl Composer<'_> {
 
     async fn audio(&self, media: &Media, voice: bool) -> Result<part::AudioMessage, SendFailure> {
         let kind = if voice { MediaType::Ptt } else { MediaType::Audio };
-        let up = upload(self.client, self.uploaded, media, kind).await?;
+        let up = upload(self.client, self.uploaded, media, kind, self.open).await?;
         let (mut out, sidecar) = located!(part::AudioMessage, up, media);
         let facts = facts(media);
         out.seconds = facts.seconds;
@@ -320,15 +367,21 @@ pub(super) async fn compose(
     uploaded: &Uploaded,
     message: &Outgoing,
 ) -> Result<wa::Message, SendFailure> {
-    let with = Composer { client, uploaded, context: context(message) };
+    let open = message.chat.ends_with("@newsletter");
+    let with = Composer { client, uploaded, open, context: context(message) };
     let mut out = wa::Message::default();
-    let plain = with.context == wa::ContextInfo::default();
+    let style = message.extras.style.as_ref();
+    let plain = style.is_none() && with.context == wa::ContextInfo::default();
     let mut once = false;
     match &message.content {
         Content::Text { text, .. } if plain => out.conversation = Some(text.clone()),
         Content::Text { text, .. } => {
             let mut body = part::ExtendedTextMessage::default();
             body.text = Some(text.clone());
+            if let Some(style) = style {
+                (body.background_argb, body.text_argb) = (Some(style.background), Some(style.color));
+                body.font = Some(font(style.font));
+            }
             body.context_info = with.context();
             out.extended_text_message = MessageField::some(body);
         }
@@ -342,7 +395,7 @@ pub(super) async fn compose(
             (body.matched_text, body.title, body.description) = (Some(url.clone()), title.clone(), description.clone());
             if let Some(picture) = picture {
                 body.jpeg_thumbnail = decoded(facts(picture).thumbnail);
-                let up = upload(client, uploaded, picture, MediaType::LinkThumbnail).await?;
+                let up = upload(client, uploaded, picture, MediaType::LinkThumbnail, open).await?;
                 body.thumbnail_direct_path = Some(up.direct_path);
                 body.thumbnail_sha256 = Some(up.file_sha256.to_vec());
                 body.thumbnail_enc_sha256 = Some(up.file_enc_sha256.to_vec());
@@ -381,7 +434,7 @@ pub(super) async fn compose(
         }
         Content::Audio { file } => out.audio_message = MessageField::some(with.audio(file, false).await?),
         Content::Document { file, caption } => {
-            let up = upload(client, uploaded, file, MediaType::Document).await?;
+            let up = upload(client, uploaded, file, MediaType::Document, open).await?;
             let (mut document, _) = located!(part::DocumentMessage, up, file);
             document.file_name = file.name.clone();
             document.title = file.name.clone();
@@ -399,7 +452,7 @@ pub(super) async fn compose(
             }
         }
         Content::Sticker { file } => {
-            let up = upload(client, uploaded, file, MediaType::Sticker).await?;
+            let up = upload(client, uploaded, file, MediaType::Sticker, open).await?;
             let (mut sticker, _) = located!(part::StickerMessage, up, file);
             let facts = facts(file);
             (sticker.width, sticker.height, sticker.is_animated) = (facts.width, facts.height, Some(facts.animated));

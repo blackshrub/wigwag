@@ -2,9 +2,11 @@
 //! fake one used in tests all sit behind these traits.
 
 mod actions;
+mod channel;
 mod compose;
 pub mod fake;
 pub mod linked;
+mod news;
 mod read;
 mod world;
 
@@ -59,6 +61,97 @@ pub enum LinkEvent {
         until: Option<i64>,
         reason: Option<String>,
     },
+    /// A watched person came online or went away.
+    Presence {
+        who: String,
+        online: bool,
+        last_seen: Option<i64>,
+    },
+    /// `state` is `composing`, `recording` or `paused`.
+    Typing {
+        chat: String,
+        who: String,
+        state: &'static str,
+    },
+    /// `event` is `group.participants`, `group.info` or `group.joined`, `data` what changed.
+    Group {
+        event: &'static str,
+        data: Value,
+    },
+    Call(CallNews),
+    People(Vec<Known>),
+    Chat {
+        chat: String,
+        change: ChatChange,
+    },
+    Past(Past),
+}
+
+#[derive(Debug, Clone)]
+pub struct CallNews {
+    pub id: String,
+    pub from: String,
+    /// WhatsApp's own address of the one who started the call, needed to decline it.
+    pub creator: String,
+    pub by: String,
+    pub group: Option<String>,
+    /// `offer`, `accept`, `reject` or `terminate`.
+    pub step: &'static str,
+    pub video: bool,
+    pub reason: Option<String>,
+    pub platform: Option<String>,
+    pub version: Option<String>,
+    pub at: i64,
+    /// It rang while this number was not connected.
+    pub missed: bool,
+}
+
+/// What WhatsApp knows about the name of a person.
+#[derive(Debug, Clone, Default)]
+pub struct Known {
+    pub id: String,
+    pub lid: Option<String>,
+    /// From the address book of the phone.
+    pub saved_name: Option<String>,
+    /// The name the person chose.
+    pub own_name: Option<String>,
+    pub username: Option<String>,
+    /// No longer in the address book.
+    pub removed: bool,
+}
+
+/// Something done to a chat on the phone or on another linked device.
+#[derive(Debug, Clone)]
+pub enum ChatChange {
+    Archived(bool),
+    Pinned(bool),
+    /// Unix seconds, 0 for not muted, -1 for always.
+    Muted(i64),
+    Read(bool),
+    Cleared,
+    Deleted,
+}
+
+/// Chats and messages from before this device was linked, or asked for later.
+#[derive(Debug, Clone, Default)]
+pub struct Past {
+    pub chats: Vec<PastChat>,
+    pub messages: Vec<Inbound>,
+    pub people: Vec<Known>,
+    /// 0 to 100 while the phone sends the first copy.
+    pub progress: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PastChat {
+    pub id: String,
+    pub name: Option<String>,
+    pub last_at: Option<i64>,
+    pub unread: u32,
+    pub archived: bool,
+    pub pinned_at: Option<i64>,
+    pub muted_until: Option<i64>,
+    pub disappearing: u32,
 }
 
 /// A change to an earlier message.

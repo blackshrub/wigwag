@@ -19,6 +19,20 @@ pub struct World {
     labels: BTreeMap<String, Label>,
     blocked: BTreeMap<String, u64>,
     pictures: BTreeMap<String, String>,
+    privacy: Privacy,
+    business: Business,
+    /// The calls this number declined.
+    pub declined: Vec<String>,
+}
+
+fn mug() -> Product {
+    Product {
+        id: "P1".into(),
+        name: Some("Mug".into()),
+        price: Some(Price { amount_1000: 12_500, currency: Some("USD".into()) }),
+        in_stock: Some(true),
+        ..Product::default()
+    }
 }
 
 type Answer = Result<Value, ApiError>;
@@ -399,6 +413,55 @@ impl World {
                 Ok(DONE)
             }
 
+            A::PrivacyGet(_) => return answer(&self.privacy),
+            A::PrivacyChange(a) => {
+                let (p, value) = (&mut self.privacy, Some(a.value));
+                match a.setting {
+                    PrivacySetting::LastSeen => p.last_seen = value,
+                    PrivacySetting::Online => p.online = value,
+                    PrivacySetting::Picture => p.picture = value,
+                    PrivacySetting::About => p.about = value,
+                    PrivacySetting::GroupAdd => p.group_add = value,
+                    PrivacySetting::ReadReceipts => p.read_receipts = value,
+                    PrivacySetting::Calls => p.calls = value,
+                    PrivacySetting::Messages => p.messages = value,
+                    PrivacySetting::Defense => p.defense = value,
+                }
+                Ok(DONE)
+            }
+            A::BusinessGet(a) => {
+                let id = a.business.0;
+                let known = if id == me { self.business.clone() } else { Business::default() };
+                return answer(Business { id, ..known });
+            }
+            A::BusinessChange(a) => {
+                let b = &mut self.business;
+                b.description = a.description.or(b.description.take());
+                b.email = a.email.or(b.email.take());
+                b.address = a.address.or(b.address.take());
+                b.websites = a.websites.unwrap_or_else(|| std::mem::take(&mut b.websites));
+                Ok(DONE)
+            }
+            A::BusinessProducts(_) => return answer(Products { products: vec![mug()], next: None }),
+            A::BusinessCollections(_) => {
+                let one = Collection { id: Some("1".into()), name: Some("Kitchen".into()), products: vec![mug()] };
+                return answer(Collections { collections: vec![one], next: None });
+            }
+            A::BusinessOrder(_) => {
+                let (mug, price) = (mug(), Price { amount_1000: 12_500, currency: Some("USD".into()) });
+                let line = OrderLine { id: Some(mug.id), name: mug.name, price: mug.price, quantity: Some(1) };
+                let (subtotal, total) = (Some(price.clone()), Some(price));
+                return answer(Order { lines: vec![line], subtotal, total, created_at: Some(now()) });
+            }
+            A::CallLink(a) => {
+                let kind = if a.video { "video" } else { "voice" };
+                return answer(Link { link: format!("https://call.whatsapp.com/{kind}/DEMOCALL") });
+            }
+            A::Decline(a) => {
+                self.declined.push(a.call);
+                Ok(DONE)
+            }
+            A::StatusRevoke(a) => return answer(Sent { id: format!("D{}", a.id) }),
             A::Edit(a) => return answer(Sent { id: a.key.id }),
             A::Revoke(a) => return answer(Sent { id: a.key.id }),
             A::React(a) => return answer(Sent { id: format!("R{}", a.key.id) }),

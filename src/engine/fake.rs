@@ -11,11 +11,12 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::content::Content;
 use crate::core::ApiError;
 use crate::ops::whatsapp::Action;
 
 use super::world::World;
-use super::{Engine, Inbound, Link, LinkEvent, Outgoing, Sealed, SendFailure, Sink};
+use super::{Engine, Inbound, Link, LinkEvent, Outgoing, Past, PastChat, Sealed, SendFailure, Sink};
 
 #[derive(Default)]
 pub struct Fake {
@@ -38,6 +39,14 @@ impl Fake {
     /// A new process talking to the same "WhatsApp".
     pub fn remembering(earlier: &Fake) -> Self {
         Self { seen: earlier.seen.clone(), world: earlier.world.clone(), ..Self::default() }
+    }
+
+    /// Anything else "WhatsApp" can tell a device.
+    pub async fn tell(&self, device: &str, event: LinkEvent) {
+        let sink = self.sinks.lock().unwrap().get(device).cloned();
+        if let Some(sink) = sink {
+            sink.event(device, event).await;
+        }
     }
 
     /// Lets something arrive on a device, as if someone had sent it.
@@ -162,6 +171,26 @@ impl Link for FakeLink {
     }
 
     async fn act(&self, action: Action) -> Result<Value, ApiError> {
+        if let Action::AskHistory(ask) = &action {
+            // The phone knows one message from a minute earlier.
+            let (sink, device, chat, at) = (self.sink.clone(), self.device.clone(), ask.chat.clone(), ask.at - 60);
+            let earlier = Inbound {
+                id: format!("BEFORE-{}", ask.id),
+                sender: chat.clone(),
+                chat: chat.clone(),
+                from_me: false,
+                name: String::new(),
+                content: Content::Text { text: "An older message".into(), link_preview: false },
+                change: None,
+                reply_to: None,
+                mentions: vec![],
+                raw: None,
+                at,
+            };
+            let chat = PastChat { id: chat, last_at: Some(at), ..PastChat::default() };
+            let past = Past { chats: vec![chat], messages: vec![earlier], ..Past::default() };
+            tokio::spawn(async move { sink.event(&device, LinkEvent::Past(past)).await });
+        }
         self.world.lock().unwrap().act(&self.jid, action)
     }
 

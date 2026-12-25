@@ -10,7 +10,7 @@ use super::whatsapp::{DeleteForMe, Edit, MarkRead, PinMessage, React, Revoke, St
 use super::{Context, DONE, Done, Nothing, Op, Scope, Verb, op};
 use crate::access::{Key, NewKey};
 use crate::content::{self, Content, Extras, SendAny};
-use crate::core::{ApiError, Device, Login, Message, NewDevice, NewMessage, now};
+use crate::core::{ApiError, Device, Login, Message, NewDevice, NewMessage, STATUS, now};
 use crate::engine::Change;
 use crate::webhook::Wish;
 
@@ -452,6 +452,9 @@ fn messages() -> Vec<Op> {
             "Delete a message for everyone. Group admins can delete messages of others.",
             |cx, i: OneMessage| async move {
                 let (key, m) = target(&cx, &i.id).await?;
+                if m.chat == STATUS {
+                    return super::people::revoke_status(&cx, i.id).await;
+                }
                 let by_admin = !key.from_me;
                 let sent = cx.core.act(&cx.device, Revoke { key }).await?;
                 note(&cx, &sent, &m, Change::Revoke { target: i.id, by_admin }).await?;

@@ -276,3 +276,141 @@ pub enum Presence {
     Online,
     Offline,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Link {
+    pub link: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacySetting {
+    LastSeen,
+    Online,
+    Picture,
+    About,
+    GroupAdd,
+    ReadReceipts,
+    Calls,
+    Messages,
+    /// Extra protection against unknown people.
+    Defense,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyValue {
+    Everyone,
+    Contacts,
+    /// Contacts apart from those left out on the phone.
+    ContactsExcept,
+    Nobody,
+    /// Only for `online`.
+    SameAsLastSeen,
+    /// Only for `calls`.
+    Known,
+    /// Only for `defense`.
+    Off,
+    /// Only for `defense`.
+    On,
+}
+
+/// Nothing where WhatsApp did not name the setting.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Privacy {
+    pub last_seen: Option<PrivacyValue>,
+    pub online: Option<PrivacyValue>,
+    pub picture: Option<PrivacyValue>,
+    pub about: Option<PrivacyValue>,
+    pub group_add: Option<PrivacyValue>,
+    pub read_receipts: Option<PrivacyValue>,
+    pub calls: Option<PrivacyValue>,
+    pub messages: Option<PrivacyValue>,
+    pub defense: Option<PrivacyValue>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Business {
+    pub id: String,
+    pub description: Option<String>,
+    pub email: Option<String>,
+    pub address: Option<String>,
+    pub websites: Vec<String>,
+    pub categories: Vec<Category>,
+    pub timezone: Option<String>,
+    pub hours: Vec<Opening>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Opening {
+    /// `mon` to `sun`.
+    pub day: String,
+    /// `specific_hours`, `open_24h` or `appointment_only`.
+    pub mode: String,
+    /// Minutes after midnight.
+    pub opens: Option<u32>,
+    pub closes: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Price {
+    /// In thousandths: 12500 is 12.5.
+    pub amount_1000: i64,
+    pub currency: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Product {
+    pub id: String,
+    /// The number the business itself uses.
+    pub code: Option<String>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub url: Option<String>,
+    pub price: Option<Price>,
+    pub sale_price: Option<Price>,
+    pub in_stock: Option<bool>,
+    pub hidden: bool,
+    pub pictures: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Products {
+    pub products: Vec<Product>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Collection {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub products: Vec<Product>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Collections {
+    pub collections: Vec<Collection>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OrderLine {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub price: Option<Price>,
+    pub quantity: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Order {
+    pub lines: Vec<OrderLine>,
+    pub subtotal: Option<Price>,
+    pub total: Option<Price>,
+    pub created_at: Option<i64>,
+}

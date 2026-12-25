@@ -20,6 +20,7 @@ use crate::media::MediaStore;
 use crate::ops::whatsapp::Act;
 use crate::outbox::{ACCEPTED, DELIVERED, READ, run_queue};
 pub use crate::outbox::{Message, NewMessage};
+use crate::people::{self, Echo};
 use crate::store::Store;
 use crate::webhook::{self, Webhooks};
 
@@ -129,6 +130,9 @@ pub struct Core {
     notices: broadcast::Sender<Arc<Notice>>,
     me: Weak<Core>,
 }
+
+/// The chat every status update belongs to.
+pub const STATUS: &str = "status@broadcast";
 
 /// Turns what people type into a WhatsApp address, the way GOWA does.
 pub fn address(phone: &str) -> Result<String, ApiError> {
@@ -258,9 +262,13 @@ impl Core {
             self.media.fill(media).await?;
         }
         let name = action.name();
+        let echo = people::echo(&action);
         let answer = timeout(Duration::from_secs(60), link.act(action))
             .await
             .map_err(|_| ApiError::new(504, "WA_NO_ANSWER", "WhatsApp did not answer in time. Try again."))??;
+        if let Some(echo) = echo {
+            self.apply_echo(device, echo).await?;
+        }
         serde_json::from_value(answer).map_err(|e| anyhow::Error::from(e).context(name).into())
     }
 
@@ -521,6 +529,29 @@ impl Core {
                 self.advance(device, ids, to, Some(("message.ack", payload))).await?;
             }
             LinkEvent::Restricted { until, reason } => self.restrict(device, until, reason).await?,
+            LinkEvent::Presence { who, online, last_seen } => {
+                let state = if online { "available" } else { "unavailable" };
+                let mut data = json!({ "from": who, "state": state });
+                if let Some(at) = last_seen {
+                    data["last_seen"] = webhook::rfc3339(at).into();
+                }
+                self.device_event(device, "presence", data).await?;
+            }
+            LinkEvent::Typing { chat, who, state } => {
+                let name = self.name_of(device, &who).unwrap_or_default();
+                let media = if state == "recording" { "audio" } else { "" };
+                let state = if state == "recording" { "composing" } else { state };
+                let data = json!({
+                    "from": who, "sender_display_name": name, "chat_id": chat, "state": state, "media": media,
+                    "is_group": chat.ends_with("@g.us"),
+                });
+                self.device_event(device, "chat_presence", data).await?;
+            }
+            LinkEvent::Group { event, data } => self.device_event(device, event, data).await?,
+            LinkEvent::Call(news) => self.call_news(device, news).await?,
+            LinkEvent::People(people) => self.learn_people(device, people).await?,
+            LinkEvent::Chat { chat, change } => self.apply_echo(device, Echo::Chat(chat, change)).await?,
+            LinkEvent::Past(past) => self.remember(device, past).await?,
         }
         Ok(())
     }

@@ -27,7 +27,7 @@ use crate::ops::whatsapp::Action;
 use super::compose::{Uploaded, compose};
 use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Sealed, SendFailure, Sink};
 
-const WATCHED: [EventKind; 10] = [
+const WATCHED: [EventKind; 25] = [
     EventKind::PairingQrCode,
     EventKind::PairingQrCodesExhausted,
     EventKind::Connected,
@@ -38,6 +38,21 @@ const WATCHED: [EventKind; 10] = [
     EventKind::Receipt,
     EventKind::ReachoutTimelockUpdate,
     EventKind::TemporaryBan,
+    EventKind::Presence,
+    EventKind::ChatPresence,
+    EventKind::GroupUpdate,
+    EventKind::IncomingCall,
+    EventKind::MissedCall,
+    EventKind::CallEndedElsewhere,
+    EventKind::ContactUpdate,
+    EventKind::ContactRemoved,
+    EventKind::HistorySync,
+    EventKind::ArchiveUpdate,
+    EventKind::PinUpdate,
+    EventKind::MuteUpdate,
+    EventKind::MarkChatAsReadUpdate,
+    EventKind::ClearChatUpdate,
+    EventKind::DeleteChatUpdate,
 ];
 
 type Version = (u32, u32, u32);
@@ -123,7 +138,7 @@ struct Durable {
 
 /// WhatsApp names one person by phone number or by a hidden id (LID). Kabar uses the number whenever it is known, so
 /// one person stays one chat.
-fn person(jid: &Jid, other: Option<&Jid>) -> String {
+pub(super) fn person(jid: &Jid, other: Option<&Jid>) -> String {
     let plain = jid.to_non_ad().to_string();
     match other {
         Some(other) if plain.ends_with("@lid") => other.to_non_ad().to_string(),
@@ -133,6 +148,39 @@ fn person(jid: &Jid, other: Option<&Jid>) -> String {
 
 pub(super) fn readable(body: &wa::Message) -> Option<String> {
     super::read::content(body).text().map(str::to_owned)
+}
+
+/// One message as WhatsApp sent it, now or long ago.
+pub(super) struct Raw<'a> {
+    pub id: String,
+    pub chat: String,
+    pub sender: String,
+    pub from_me: bool,
+    pub name: String,
+    pub at: i64,
+    pub body: &'a wa::Message,
+}
+
+/// Nothing for what people never see.
+pub(super) fn read(raw: Raw) -> Option<Inbound> {
+    let change = super::read::change(raw.body);
+    if matches!(change, Some(Change::Nothing)) {
+        return None;
+    }
+    let (reply_to, mentions) = super::read::reply_to(raw.body);
+    Some(Inbound {
+        id: raw.id,
+        chat: raw.chat,
+        sender: raw.sender,
+        from_me: raw.from_me,
+        name: raw.name,
+        content: super::read::content(raw.body),
+        change,
+        reply_to,
+        mentions,
+        raw: Some(raw.body.encode_to_vec()),
+        at: raw.at,
+    })
 }
 
 fn inbound(m: &InboundMessage) -> Inbound {
@@ -202,7 +250,7 @@ fn translate(event: &Event, client: &Client) -> Option<LinkEvent> {
             until: Some(crate::core::now() + b.expire.as_secs() as i64),
             reason: Some(format!("temporary ban: {:?}", b.code)),
         },
-        _ => return None,
+        other => return super::news::translate(other),
     })
 }
 
@@ -274,6 +322,12 @@ impl Link for Session {
             Some(raw) => wa::Message::decode_from_slice(raw).map_err(|e| permanent("BROKEN_MESSAGE", e.to_string()))?,
             None => compose(&self.client, &self.uploaded, message).await?,
         };
+        if message.chat.ends_with("@newsletter") && !message.content.clone().files().is_empty() {
+            return super::channel::send(&self.client, &self.uploaded, message, to, body).await;
+        }
+        if message.chat == "status@broadcast" {
+            return super::channel::status(&self.client, message, body).await;
+        }
         let mut options = SendOptions::default().with_message_id(id);
         if let Some(seconds) = message.extras.disappearing_seconds {
             options = options.with_ephemeral_expiration(seconds);

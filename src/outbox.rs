@@ -16,7 +16,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
 use crate::content::{Content, Extras};
-use crate::core::{ApiError, Core, Line, Settings, address, now};
+use crate::core::{ApiError, Core, Line, STATUS, Settings, address, now};
 use crate::engine::{Link, Outgoing, Quote, SendFailure};
 use crate::ops::types::{Address, Media};
 use crate::{convert, preview, rules, webhook};
@@ -169,9 +169,9 @@ impl Core {
         if new.extras.mention_all && !group {
             return Err(ApiError::new(400, "VALIDATION_ERROR", "mention_all: only a group has everyone to mention."));
         }
-        if chat.ends_with("@newsletter") && !new.content.files().is_empty() {
-            let text = "Files cannot be sent to a channel yet. Text, links and polls work.";
-            return Err(ApiError::new(501, "CHANNEL_FILES_NOT_READY", text));
+        if chat == STATUS && !new.content.fits_status() {
+            let text = "A status update is a text, a link, an image, a video or a voice note.";
+            return Err(ApiError::new(422, "NOT_FOR_STATUS", text));
         }
         if new.send_at.is_some_and(|at| at > now() + YEAR) {
             return Err(ApiError::new(400, "VALIDATION_ERROR", "send_at: at most one year from now, in unix seconds."));
@@ -183,6 +183,13 @@ impl Core {
             && let Some(earlier) = self.sent_before(&new.device, key, &asked)?
         {
             return Ok(earlier);
+        }
+        if chat == STATUS && new.extras.audience.is_empty() {
+            new.extras.audience = self.audience(&new.device).await?;
+            if new.extras.audience.is_empty() {
+                let text = "Nobody would see this status: the address book is empty. Name people in \"audience\".";
+                return Err(ApiError::new(422, "NO_AUDIENCE", text));
+            }
         }
         convert::prepare(&self.media, &mut new.content).await?;
         preview::fill(&self.media, &mut new.content).await?;
@@ -506,7 +513,7 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
         .prepare_cached(
             "SELECT m.id, m.chat, m.content, m.extras, m.reply_to, m.attempts, m.seq, m.raw,
                 coalesce(q.sender, q.chat), q.raw, q.body,
-                m.chat NOT LIKE '%@g.us' AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.device_id = m.device_id AND k.chat = m.chat)
+                m.chat NOT LIKE '%@g.us' AND m.chat NOT LIKE '%@broadcast' AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.device_id = m.device_id AND k.chat = m.chat)
              FROM messages m LEFT JOIN messages q ON m.reply_to IS NOT NULL
                 AND q.seq = (SELECT seq FROM messages WHERE device_id = m.device_id AND id = m.reply_to LIMIT 1)
              WHERE m.device_id = ?1 AND m.from_me = 1 AND m.state IN (0, 1) AND m.not_before <= ?2

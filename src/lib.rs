@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod blast;
+pub mod calls;
 pub mod content;
 mod convert;
 pub mod core;
@@ -14,6 +15,7 @@ pub mod mcp;
 pub mod media;
 pub mod ops;
 pub mod outbox;
+pub mod people;
 mod preview;
 pub mod rules;
 pub mod schedule;

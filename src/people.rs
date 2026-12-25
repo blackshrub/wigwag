@@ -1,0 +1,411 @@
+//! The people and chats of a device: what the phone, the history and the messages say about them.
+
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::json;
+
+use crate::content::Extras;
+use crate::core::{ApiError, Core, Message, STATUS, now};
+use crate::engine::{ChatChange, Known, Past};
+use crate::inbox;
+use crate::ops::types::Address;
+use crate::ops::whatsapp::Action;
+use crate::outbox::{MESSAGE, message};
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Contact {
+    pub id: String,
+    /// WhatsApp's hidden id of this person.
+    pub lid: Option<String>,
+    /// The best name known: from the address book, or else the one the person chose.
+    pub name: Option<String>,
+    /// From the address book of the phone.
+    pub saved_name: Option<String>,
+    /// The name the person chose.
+    pub own_name: Option<String>,
+    pub username: Option<String>,
+    /// Your own note. WhatsApp never sees it.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Chat {
+    pub id: String,
+    /// `person`, `group`, `channel` or `list`.
+    pub kind: &'static str,
+    pub name: Option<String>,
+    pub last_at: Option<i64>,
+    pub unread: i64,
+    pub archived: bool,
+    pub pinned: bool,
+    /// -1 for always.
+    pub muted_until: Option<i64>,
+    pub disappearing_seconds: i64,
+    /// The start of the newest message.
+    pub last_text: Option<String>,
+    pub last_kind: Option<String>,
+    pub last_from_me: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Wanted {
+    pub query: Option<String>,
+    pub archived: Option<bool>,
+    pub unread: bool,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+fn kind(id: &str) -> &'static str {
+    match id.rsplit_once('@').map(|(_, server)| server) {
+        Some("g.us") => "group",
+        Some("newsletter") => "channel",
+        Some("broadcast") => "list",
+        _ => "person",
+    }
+}
+
+fn contact(r: &Row) -> rusqlite::Result<Contact> {
+    let (saved_name, own_name): (Option<String>, Option<String>) = (r.get(2)?, r.get(3)?);
+    Ok(Contact {
+        id: r.get(0)?,
+        lid: r.get(1)?,
+        name: saved_name.clone().or_else(|| own_name.clone()),
+        saved_name,
+        own_name,
+        username: r.get(4)?,
+        note: r.get(5)?,
+    })
+}
+
+fn chat(r: &Row) -> rusqlite::Result<Chat> {
+    let id: String = r.get(0)?;
+    Ok(Chat {
+        kind: kind(&id),
+        id,
+        name: r.get(1)?,
+        last_at: r.get(2)?,
+        unread: r.get(3)?,
+        archived: r.get(4)?,
+        pinned: r.get::<_, Option<i64>>(5)?.is_some(),
+        muted_until: r.get::<_, Option<i64>>(6)?.filter(|t| *t == -1 || *t > now()),
+        disappearing_seconds: r.get(7)?,
+        last_kind: r.get(8)?,
+        last_text: r.get(9)?,
+        last_from_me: r.get(10)?,
+    })
+}
+
+const CONTACT: &str = "id, lid, saved_name, own_name, username, note";
+const CHAT: &str = "c.chat, coalesce(p.saved_name, c.name, p.own_name), c.last_at, c.unread, c.archived, c.pinned_at,
+    c.muted_until, c.disappearing, m.kind, substr(m.body, 1, 200), m.from_me
+    FROM chats c LEFT JOIN people p ON p.device_id = c.device_id AND p.id = c.chat
+    LEFT JOIN messages m ON m.seq = (SELECT seq FROM messages WHERE device_id = c.device_id AND chat = c.chat
+        ORDER BY seq DESC LIMIT 1)";
+
+pub(crate) fn learn(c: &Connection, device: &str, known: &Known) -> rusqlite::Result<()> {
+    c.prepare_cached(
+        "INSERT INTO people (device_id, id, lid, saved_name, own_name, username, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8)
+         ON CONFLICT DO UPDATE SET lid = coalesce(excluded.lid, lid),
+            saved_name = iif(?7, NULL, coalesce(excluded.saved_name, saved_name)),
+            own_name = coalesce(excluded.own_name, own_name), username = coalesce(excluded.username, username),
+            updated_at = excluded.updated_at",
+    )?
+    .execute(params![
+        device,
+        known.id,
+        known.lid,
+        known.saved_name,
+        known.own_name,
+        known.username,
+        known.removed,
+        now()
+    ])?;
+    Ok(())
+}
+
+fn set_chat(c: &Connection, device: &str, chat: &str, change: &ChatChange) -> rusqlite::Result<()> {
+    if matches!(change, ChatChange::Cleared | ChatChange::Deleted) {
+        c.prepare_cached("DELETE FROM messages WHERE device_id = ?1 AND chat = ?2 AND state NOT IN (0, 1)")?
+            .execute([device, chat])?;
+        // The row stays, because it also says that this person has written before.
+        c.prepare_cached(
+            "UPDATE chats SET unread = 0, last_at = iif(?3, NULL, last_at) WHERE device_id = ?1 AND chat = ?2",
+        )?
+        .execute(params![device, chat, matches!(change, ChatChange::Deleted)])?;
+        return Ok(());
+    }
+    c.prepare_cached("INSERT OR IGNORE INTO chats (device_id, chat) VALUES (?1, ?2)")?.execute([device, chat])?;
+    let (field, value) = match change {
+        ChatChange::Archived(on) => ("archived", Some(i64::from(*on))),
+        ChatChange::Pinned(on) => ("pinned_at", on.then(now)),
+        ChatChange::Muted(until) => ("muted_until", Some(*until).filter(|t| *t != 0)),
+        ChatChange::Read(true) => ("unread", Some(0)),
+        ChatChange::Read(false) => ("unread", Some(1)),
+        ChatChange::Cleared | ChatChange::Deleted => return Ok(()),
+    };
+    c.prepare_cached(&format!("UPDATE chats SET {field} = ?3 WHERE device_id = ?1 AND chat = ?2"))?
+        .execute(params![device, chat, value])?;
+    Ok(())
+}
+
+/// What an operation of this number changed, so the lists here agree with the phone at once.
+pub(crate) enum Echo {
+    Chat(String, ChatChange),
+    Timer(String, u32),
+    Person(Known),
+}
+
+pub(crate) fn echo(action: &Action) -> Option<Echo> {
+    let chat = |a: &Address, change| Some(Echo::Chat(a.0.clone(), change));
+    match action {
+        Action::ChatArchive(a) => chat(&a.chat, ChatChange::Archived(true)),
+        Action::ChatUnarchive(a) => chat(&a.chat, ChatChange::Archived(false)),
+        Action::ChatPin(a) => chat(&a.chat, ChatChange::Pinned(true)),
+        Action::ChatUnpin(a) => chat(&a.chat, ChatChange::Pinned(false)),
+        Action::ChatMute(a) => chat(&a.chat, ChatChange::Muted(a.seconds.map_or(-1, |s| now() + i64::from(s)))),
+        Action::ChatUnmute(a) => chat(&a.chat, ChatChange::Muted(0)),
+        Action::ChatRead(a) => chat(&a.chat, ChatChange::Read(true)),
+        Action::ChatUnread(a) => chat(&a.chat, ChatChange::Read(false)),
+        Action::ChatClear(a) => chat(&a.chat, ChatChange::Cleared),
+        Action::ChatDelete(a) => chat(&a.chat, ChatChange::Deleted),
+        Action::ChatDisappearing(a) => Some(Echo::Timer(a.chat.0.clone(), a.seconds)),
+        Action::ContactSave(a) => {
+            Some(Echo::Person(Known { id: a.contact.0.clone(), saved_name: Some(a.name.clone()), ..Known::default() }))
+        }
+        Action::ContactRemove(a) => {
+            Some(Echo::Person(Known { id: a.contact.0.clone(), removed: true, ..Known::default() }))
+        }
+        _ => None,
+    }
+}
+
+/// Words a person typed, as a search that finds the beginnings of words. Quotes keep signs from being read as commands.
+fn words(query: &str) -> String {
+    let word = |w: &str| format!("\"{}\"*", w.replace('"', "\"\""));
+    query.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
+}
+
+impl Core {
+    pub(crate) async fn apply_echo(&self, device: &str, echo: Echo) -> Result<()> {
+        let device = device.to_owned();
+        self.store
+            .write(move |c| match &echo {
+                Echo::Chat(chat, change) => set_chat(c, &device, chat, change),
+                Echo::Timer(chat, seconds) => c
+                    .execute(
+                        "INSERT INTO chats (device_id, chat, disappearing) VALUES (?1, ?2, ?3)
+                         ON CONFLICT DO UPDATE SET disappearing = ?3",
+                        params![device, chat, seconds],
+                    )
+                    .map(drop),
+                Echo::Person(known) => learn(c, &device, known),
+            })
+            .await
+    }
+
+    pub(crate) async fn learn_people(&self, device: &str, people: Vec<Known>) -> Result<()> {
+        let device = device.to_owned();
+        self.store.write(move |c| people.iter().try_for_each(|p| learn(c, &device, p))).await
+    }
+
+    /// Takes over what the phone remembers. Nothing here counts as new, so no webhooks and no answers.
+    pub(crate) async fn remember(&self, device: &str, mut past: Past) -> Result<()> {
+        // Newest first, because each one is filed below the one before.
+        past.messages.sort_by_key(|m| std::cmp::Reverse(m.at));
+        let (chats, messages) = (past.chats.len(), past.messages.len());
+        let row = device.to_owned();
+        self.store
+            .write(move |c| {
+                // A name in the history may be older than the one a person uses now.
+                for known in &past.people {
+                    let sql = "SELECT own_name FROM people WHERE device_id = ?1 AND id = ?2";
+                    let now: Option<Option<String>> =
+                        c.prepare_cached(sql)?.query_row([&row, &known.id], |r| r.get(0)).optional()?;
+                    let own_name = now.flatten().or_else(|| known.own_name.clone());
+                    learn(c, &row, &Known { own_name, ..known.clone() })?;
+                }
+                for chat in &past.chats {
+                    c.prepare_cached(
+                        "INSERT INTO chats (device_id, chat, name, last_at, unread, archived, pinned_at, muted_until,
+                            disappearing, last_in_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, coalesce(?4, 1))
+                         ON CONFLICT DO UPDATE SET name = coalesce(name, excluded.name),
+                            last_at = max(coalesce(last_at, 0), coalesce(excluded.last_at, 0)),
+                            last_in_at = coalesce(last_in_at, excluded.last_in_at)",
+                    )?
+                    .execute(params![
+                        row,
+                        chat.id,
+                        chat.name,
+                        chat.last_at,
+                        chat.unread,
+                        chat.archived,
+                        chat.pinned_at,
+                        chat.muted_until,
+                        chat.disappearing
+                    ])?;
+                }
+                past.messages.iter().try_for_each(|m| inbox::remember(c, &row, m))
+            })
+            .await?;
+        tracing::info!(device, chats, messages, "took over history from the phone");
+        let data = json!({ "chats": chats, "messages": messages, "progress": past.progress });
+        self.device_event(device, "history.received", data).await
+    }
+
+    pub async fn contacts(
+        &self,
+        device: &str,
+        query: Option<String>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<Contact>, i64), ApiError> {
+        let device = device.to_owned();
+        let like = query.filter(|q| !q.trim().is_empty()).map(|q| format!("%{}%", q.trim()));
+        let fits = "device_id = ?1 AND (saved_name IS NOT NULL OR own_name IS NOT NULL OR note IS NOT NULL)
+            AND (?2 IS NULL OR saved_name LIKE ?2 OR own_name LIKE ?2 OR username LIKE ?2 OR id LIKE ?2)";
+        let read = move |c: &Connection| {
+            let total = c
+                .prepare_cached(&format!("SELECT count(*) FROM people WHERE {fits}"))?
+                .query_row(params![device, like], |r| r.get(0))?;
+            let rows = c
+                .prepare_cached(&format!(
+                    "SELECT {CONTACT} FROM people WHERE {fits}
+                     ORDER BY coalesce(saved_name, own_name) COLLATE NOCASE, id LIMIT ?3 OFFSET ?4"
+                ))?
+                .query_map(params![device, like, limit.clamp(1, 1000), offset.max(0)], contact)?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok((rows, total))
+        };
+        Ok(self.store.read(read).await?)
+    }
+
+    pub fn contact(&self, device: &str, id: &str) -> Result<Option<Contact>, ApiError> {
+        let sql = format!("SELECT {CONTACT} FROM people WHERE device_id = ?1 AND id = ?2");
+        Ok(self.store.read_now(|c| c.prepare_cached(&sql)?.query_row([device, id], contact).optional())?)
+    }
+
+    pub async fn set_note(&self, device: &str, id: String, note: String) -> Result<(), ApiError> {
+        let (device, note) = (device.to_owned(), Some(note).filter(|n| !n.trim().is_empty()));
+        let sql = "INSERT INTO people (device_id, id, note, updated_at) VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT DO UPDATE SET note = ?3";
+        self.store.write(move |c| c.execute(sql, params![device, id, note, now()])).await?;
+        Ok(())
+    }
+
+    /// The people who can see a status when nobody is named: everyone in the address book.
+    pub(crate) async fn audience(&self, device: &str) -> Result<Vec<Address>, ApiError> {
+        let device = device.to_owned();
+        let sql =
+            "SELECT id FROM people WHERE device_id = ?1 AND saved_name IS NOT NULL AND id LIKE '%@s.whatsapp.net'";
+        let read =
+            move |c: &Connection| c.prepare_cached(sql)?.query_map([device], |r| r.get(0).map(Address))?.collect();
+        Ok(self.store.read(read).await?)
+    }
+
+    pub async fn chats(&self, device: &str, wanted: Wanted) -> Result<(Vec<Chat>, i64), ApiError> {
+        let device = device.to_owned();
+        let like = wanted.query.filter(|q| !q.trim().is_empty()).map(|q| format!("%{}%", q.trim()));
+        let read = move |c: &Connection| {
+            let fits = "WHERE c.device_id = ?1 AND c.last_at IS NOT NULL AND c.chat NOT LIKE '%@broadcast'
+                AND (?2 IS NULL OR c.archived = ?2) AND (NOT ?3 OR c.unread > 0)
+                AND (?4 IS NULL OR c.name LIKE ?4 OR p.saved_name LIKE ?4 OR p.own_name LIKE ?4 OR c.chat LIKE ?4)";
+            let filter = params![device, wanted.archived, wanted.unread, like];
+            let count = format!(
+                "SELECT count(*) FROM chats c LEFT JOIN people p ON p.device_id = c.device_id AND p.id = c.chat {fits}"
+            );
+            let total = c.prepare_cached(&count)?.query_row(filter, |r| r.get(0))?;
+            let rows = c
+                .prepare_cached(&format!(
+                    "SELECT {CHAT} {fits} ORDER BY c.pinned_at IS NULL, c.last_at DESC, c.chat LIMIT ?5 OFFSET ?6"
+                ))?
+                .query_map(
+                    params![
+                        device,
+                        wanted.archived,
+                        wanted.unread,
+                        like,
+                        wanted.limit.clamp(1, 500),
+                        wanted.offset.max(0)
+                    ],
+                    chat,
+                )?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok((rows, total))
+        };
+        Ok(self.store.read(read).await?)
+    }
+
+    pub fn chat(&self, device: &str, id: &str) -> Result<Chat, ApiError> {
+        let sql = format!("SELECT {CHAT} WHERE c.device_id = ?1 AND c.chat = ?2");
+        let found = self.store.read_now(|c| c.prepare_cached(&sql)?.query_row([device, id], chat).optional())?;
+        found.ok_or_else(|| ApiError::new(404, "CHAT_NOT_FOUND", "This device has no such chat."))
+    }
+
+    pub async fn search(
+        &self,
+        device: &str,
+        query: &str,
+        chat: Option<String>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<(Vec<Message>, Option<i64>), ApiError> {
+        let (device, find, limit) = (device.to_owned(), words(query), limit.clamp(1, 200));
+        if find.is_empty() {
+            return Err(ApiError::new(400, "VALIDATION_ERROR", "query: write at least one word."));
+        }
+        let sql = format!(
+            "SELECT {MESSAGE} FROM messages WHERE seq IN (SELECT rowid FROM words WHERE words MATCH ?2)
+                AND device_id = ?1 AND (?3 IS NULL OR chat = ?3) AND seq < ?4 AND deleted_at IS NULL
+             ORDER BY seq DESC LIMIT ?5"
+        );
+        let read = move |c: &Connection| {
+            c.prepare_cached(&sql)?
+                .query_map(params![device, find, chat, before.unwrap_or(i64::MAX), limit], message)?
+                .collect::<rusqlite::Result<Vec<Message>>>()
+        };
+        let rows = self.store.read(read).await?;
+        let next = (rows.len() as i64 == limit).then(|| rows.last().map(|m| m.seq)).flatten();
+        Ok((rows, next))
+    }
+
+    /// The status updates people can still see: WhatsApp shows them for a day.
+    pub async fn statuses(&self, device: &str, who: Option<String>) -> Result<Vec<Message>, ApiError> {
+        let device = device.to_owned();
+        let sql = format!(
+            "SELECT {MESSAGE} FROM messages WHERE device_id = ?1 AND chat = ?2 AND created_at > ?3 AND deleted_at IS NULL
+                AND (?4 IS NULL OR sender = ?4) ORDER BY created_at DESC, seq DESC LIMIT 500"
+        );
+        let read = move |c: &Connection| {
+            c.prepare_cached(&sql)?.query_map(params![device, STATUS, now() - 86_400, who], message)?.collect()
+        };
+        Ok(self.store.read(read).await?)
+    }
+
+    /// Who a status update went to.
+    pub fn audience_of(&self, device: &str, id: &str) -> Result<Vec<Address>, ApiError> {
+        let sql = "SELECT extras FROM messages WHERE device_id = ?1 AND id = ?2";
+        let extras: String = self.store.read_now(|c| c.prepare_cached(sql)?.query_row([device, id], |r| r.get(0)))?;
+        Ok(serde_json::from_str::<Extras>(&extras).map_err(anyhow::Error::from)?.audience)
+    }
+
+    /// The oldest message known of a chat, from where the phone continues backwards.
+    pub fn oldest(&self, device: &str, chat: &str) -> Result<Option<(String, bool, i64)>, ApiError> {
+        let sql = "SELECT id, from_me, created_at FROM messages WHERE device_id = ?1 AND chat = ?2 AND state >= 2
+            ORDER BY seq LIMIT 1";
+        let read = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+        Ok(self.store.read_now(|c| c.prepare_cached(sql)?.query_row([device, chat], read).optional())?)
+    }
+
+    pub(crate) fn name_of(&self, device: &str, id: &str) -> Option<String> {
+        let sql = "SELECT coalesce(p.saved_name, p.own_name) FROM people p WHERE device_id = ?1 AND id = ?2";
+        self.store
+            .read_now(|c| c.prepare_cached(sql)?.query_row([device, id], |r| r.get(0)).optional())
+            .ok()
+            .flatten()
+            .flatten()
+    }
+}

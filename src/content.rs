@@ -120,6 +120,27 @@ pub struct AlbumItem {
     pub caption: Option<String>,
 }
 
+/// How the text of a status update looks. Colours are 0xAARRGGBB.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+pub struct Style {
+    pub background: u32,
+    pub color: u32,
+    pub font: Font,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Font {
+    #[default]
+    System,
+    Bold,
+    Script,
+    Handwritten,
+    Serif,
+    Heavy,
+    Typewriter,
+}
+
 /// What every kind of message can carry besides its content.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Extras {
@@ -134,6 +155,11 @@ pub struct Extras {
     /// The album this picture belongs to, and its place in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<(String, u32)>,
+    /// Who can see a status update.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audience: Vec<Address>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Style>,
     /// Decrypts the votes of a poll and the answers to an event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
@@ -548,6 +574,18 @@ impl Content {
     }
 
     /// Finds what WhatsApp would refuse or show wrongly, before anything is stored.
+    pub fn fits_status(&self) -> bool {
+        matches!(
+            self,
+            Self::Text { .. }
+                | Self::Link { .. }
+                | Self::Image { .. }
+                | Self::Video { .. }
+                | Self::Gif { .. }
+                | Self::Voice { .. }
+        )
+    }
+
     pub fn check(&self) -> Result<(), ApiError> {
         if let Some(text) = self.text()
             && text.chars().count() > 65_536

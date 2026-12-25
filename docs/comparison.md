@@ -15,7 +15,7 @@ States: **ahead** and **level** are shown by a test or a number. **behind** mean
 | Repeated request | Idempotency key for REST sends, 24 hours in memory, then the message history | Key stored with the message | level |
 | WhatsApp refuses an old version | Wait for a GOWA release | Reads the live version and reconnects by itself | ahead (fake WhatsApp only) |
 | Protocol tables | From the whatsmeow library | Made from the live WhatsApp Web by `scripts/protocol-tables.mjs`, last from 2.3000.1060759078 | ahead, renewed every three hours, no linked number yet |
-| Pacing | Opt-in daily limits per device, 429 when over the limit | New chats paced by default, the message waits in the queue. No daily limits yet | behind |
+| Pacing | Opt-in daily limits per device, 429 when over the limit | New chats paced by default, per minute and per day. The daily limit grows with the age of the link, and the message waits in the queue | ahead (fake WhatsApp only) |
 | Real number in use | Years, many users | None linked yet | behind |
 
 ## Speed
@@ -53,12 +53,13 @@ uses more than that cannot switch yet. "fake WhatsApp only" means a test calls e
 | Schedules and blasts | part of Send | 17, with a preview, a result for each person and a list of people who opted out | ahead (fake WhatsApp only) |
 | Webhooks and events | part of Devices | 10, with a log of every delivery, resend, and a stream that continues where it stopped | ahead |
 | Automatic replies, templates, device settings | part of Devices | 12 | ahead (fake WhatsApp only) |
-| Message actions | 13 | 18, with forward, cancel, vote counts and file download | fake WhatsApp only |
-| User and contacts | 19 | 20 | fake WhatsApp only |
-| Chats, labels, quick replies | 14 | 20 | fake WhatsApp only |
+| Message actions | 13 | 19, with forward, cancel, vote counts, file download and search by words | fake WhatsApp only |
+| User, contacts, privacy, business | 19 | 30, with notes, catalogs and orders | fake WhatsApp only |
+| Chats, labels, quick replies | 14 | 23, with older messages from the phone | fake WhatsApp only |
+| Status updates | part of Send | 6, with an audience for each update | ahead (fake WhatsApp only) |
 | Groups and communities | 22 | 34 | fake WhatsApp only |
 | Channels | 13 | 18 | fake WhatsApp only |
-| Calls | 10 | 0 | behind |
+| Calls | 10 | 4: list, one call, decline, call link. Talking is not possible yet | behind |
 | Chatwoot | 5 | 0 | behind |
 | Files and API keys | none | 5 | ahead |
 | Status of one message by id | none | `/v1/devices/{device}/messages/{id}` | ahead |
@@ -72,11 +73,10 @@ original is stored once, and one conversion and one upload serve everyone who ge
 refused, except for hosts named in `KABAR_MEDIA_HOSTS`.
 
 What the tests show: 16 real files reach the fake WhatsApp in the right format, and 27 messages built for the real protocol read back
-the same. What they do not show is a phone that receives them. That needs a linked number. Files to a channel answer with a clear
-error, because channels take files without encryption and that upload is not written yet.
+the same. What they do not show is a phone that receives them. That needs a linked number. Channels take files
+without encryption. The library has no such upload, so Kabar has its own, and no real channel has received one yet.
 
 ## Beyond the routes
 
-GOWA has these and Kabar does not yet: dashboard, OAuth for the MCP server, voice and video calls, a proxy per device, media
-storage on S3, files to channels, status updates, call rejection, full history sync, PostgreSQL, Prometheus metrics, base path, an
-n8n node, Docker images for ARM and AMD64. All of them are **behind** today and on the list to build.
+GOWA has these and Kabar does not yet: dashboard, OAuth for the MCP server, voice and video calls, a proxy per device, linking
+with a passkey, media storage on S3, PostgreSQL, Prometheus metrics, base path, an n8n node, Docker images for ARM and AMD64. All of them are **behind** today and on the list to build.

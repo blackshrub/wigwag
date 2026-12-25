@@ -85,6 +85,47 @@ CREATE TABLE IF NOT EXISTS chats (
     disappearing INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (device_id, chat)
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS people (
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    lid TEXT,
+    saved_name TEXT,
+    own_name TEXT,
+    username TEXT,
+    note TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (device_id, id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS calls (
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    caller TEXT NOT NULL,
+    creator TEXT NOT NULL,
+    group_id TEXT,
+    video INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    auto_rejected INTEGER NOT NULL,
+    reason TEXT,
+    platform TEXT,
+    version TEXT,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    PRIMARY KEY (device_id, id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS calls_recent ON calls (device_id, started_at DESC);
+-- The words of messages, for search. It holds only the index and reads the text from the messages themselves.
+CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(body, content='messages', content_rowid='seq',
+    tokenize='unicode61 remove_diacritics 2');
+CREATE TRIGGER IF NOT EXISTS words_new AFTER INSERT ON messages WHEN new.body IS NOT NULL BEGIN
+    INSERT INTO words (rowid, body) VALUES (new.seq, new.body);
+END;
+CREATE TRIGGER IF NOT EXISTS words_gone AFTER DELETE ON messages WHEN old.body IS NOT NULL BEGIN
+    INSERT INTO words (words, rowid, body) VALUES ('delete', old.seq, old.body);
+END;
+CREATE TRIGGER IF NOT EXISTS words_changed AFTER UPDATE OF body ON messages BEGIN
+    INSERT INTO words (words, rowid, body) SELECT 'delete', old.seq, old.body WHERE old.body IS NOT NULL;
+    INSERT INTO words (rowid, body) SELECT new.seq, new.body WHERE new.body IS NOT NULL;
+END;
 CREATE TABLE IF NOT EXISTS reactions (
     device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
     message TEXT NOT NULL,

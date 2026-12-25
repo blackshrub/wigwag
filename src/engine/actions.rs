@@ -12,6 +12,8 @@ use whatsapp_rust::prelude::*;
 use whatsapp_rust::request::IqError;
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus};
 use whatsapp_rust::wacore::iq::groups as wire;
+use whatsapp_rust::wacore::iq::privacy::{PrivacyCategory, PrivacyValue};
+use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
 use whatsapp_rust::wacore::types::message_ref::MessageRef;
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -97,6 +99,56 @@ fn text(jid: impl ToString) -> String {
 fn code_of(link: &str) -> &str {
     let last = link.trim().trim_end_matches('/').rsplit('/').next().unwrap_or_default();
     last.split('?').next().unwrap_or(last)
+}
+
+/// Our words for WhatsApp's.
+const PRIVACY: [(t::PrivacyValue, &str); 8] = [
+    (t::PrivacyValue::Everyone, "all"),
+    (t::PrivacyValue::Contacts, "contacts"),
+    (t::PrivacyValue::ContactsExcept, "contact_blacklist"),
+    (t::PrivacyValue::Nobody, "none"),
+    (t::PrivacyValue::SameAsLastSeen, "match_last_seen"),
+    (t::PrivacyValue::Known, "known"),
+    (t::PrivacyValue::Off, "off"),
+    (t::PrivacyValue::On, "on_standard"),
+];
+
+fn privacy_value(word: &str) -> Option<t::PrivacyValue> {
+    PRIVACY.iter().find(|(_, w)| *w == word).map(|(value, _)| *value)
+}
+
+fn privacy_name(setting: t::PrivacySetting) -> &'static str {
+    match setting {
+        t::PrivacySetting::LastSeen => "last",
+        t::PrivacySetting::Online => "online",
+        t::PrivacySetting::Picture => "profile",
+        t::PrivacySetting::About => "status",
+        t::PrivacySetting::GroupAdd => "groupadd",
+        t::PrivacySetting::ReadReceipts => "readreceipts",
+        t::PrivacySetting::Calls => "calladd",
+        t::PrivacySetting::Messages => "messages",
+        t::PrivacySetting::Defense => "defense",
+    }
+}
+
+fn price(p: &Price) -> t::Price {
+    t::Price { amount_1000: p.amount_1000, currency: p.currency.clone() }
+}
+
+fn product(p: &Product) -> t::Product {
+    let picture = |i: &ProductImage| i.original_image_url.clone().or_else(|| i.request_image_url.clone());
+    t::Product {
+        id: p.id.clone(),
+        code: p.retailer_id.clone(),
+        name: p.name.clone(),
+        description: p.description.clone(),
+        url: p.url.clone(),
+        price: p.price.as_ref().map(price),
+        sale_price: p.sale_price.as_ref().map(|s| price(&s.price)),
+        in_stock: p.availability.as_ref().map(|a| matches!(a, ProductAvailability::InStock)),
+        hidden: p.is_hidden.unwrap_or(false),
+        pictures: p.images.iter().filter_map(picture).collect(),
+    }
 }
 
 fn participant(p: &GroupParticipant) -> t::Participant {
@@ -711,6 +763,127 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 _ => PinDuration::Days30,
             };
             sent(client.pin_message(&target, duration).await.map_err(failed)?)
+        }
+        A::ChatRead(a) => chats.mark_chat_as_read(&jid(&a.chat.0)?, true, None).await.map_err(failed).and_then(done),
+        A::Decline(a) => {
+            client.voip().reject_call(&a.call, &jid(&a.from)?, &jid(&a.creator)?).await.map_err(failed).and_then(done)
+        }
+        A::AskHistory(a) => {
+            let count = i32::try_from(a.count).unwrap_or(50);
+            let chat = jid(&a.chat)?;
+            client.fetch_message_history(&chat, &a.id, a.from_me, a.at * 1000, count).await.map_err(failed)?;
+            answer(DONE)
+        }
+        A::StatusRevoke(a) => {
+            let id = a.id.try_into().map_err(failed)?;
+            let audience = jids(&a.audience)?;
+            sent(client.status().revoke(id, &audience, StatusSendOptions::default()).await.map_err(failed)?)
+        }
+        A::CallLink(a) => {
+            let media = if a.video { CallLinkMedia::Video } else { CallLinkMedia::Audio };
+            let link = client.voip().create_call_link(media).await.map_err(failed)?;
+            answer(t::Link { link: link.url() })
+        }
+        A::PrivacyGet(_) => {
+            let now = client.fetch_privacy_settings().await.map_err(failed)?;
+            let read = |setting| {
+                let name = privacy_name(setting);
+                let found = now.settings.iter().find(|s| s.category.as_str() == name)?;
+                privacy_value(found.value.as_str())
+            };
+            use t::PrivacySetting as S;
+            answer(t::Privacy {
+                last_seen: read(S::LastSeen),
+                online: read(S::Online),
+                picture: read(S::Picture),
+                about: read(S::About),
+                group_add: read(S::GroupAdd),
+                read_receipts: read(S::ReadReceipts),
+                calls: read(S::Calls),
+                messages: read(S::Messages),
+                defense: read(S::Defense),
+            })
+        }
+        A::PrivacyChange(a) => {
+            let category = PrivacyCategory::from(privacy_name(a.setting));
+            let word = PRIVACY.iter().find(|(v, _)| *v == a.value).map_or("all", |(_, word)| word);
+            let value = PrivacyValue::from(word);
+            if !category.is_valid_value(&value) {
+                let text = "value: WhatsApp does not offer this choice for this setting.";
+                return Err(ApiError::new(400, "VALIDATION_ERROR", text));
+            }
+            client.set_privacy_setting(category, value).await.map_err(failed)?;
+            answer(DONE)
+        }
+        A::BusinessGet(a) => {
+            let id = jid(&a.business.0)?;
+            let Some(b) = client.get_business_profile(&id).await.map_err(failed)? else {
+                return Err(ApiError::new(404, "NOT_A_BUSINESS", "This is not a WhatsApp Business account."));
+            };
+            let hours = b.business_hours.business_config.unwrap_or_default();
+            answer(t::Business {
+                id: text(&id),
+                description: Some(b.description).filter(|d| !d.is_empty()),
+                email: b.email,
+                address: b.address,
+                websites: b.website,
+                categories: b.categories.into_iter().map(|c| t::Category { id: c.id, name: c.name }).collect(),
+                timezone: b.business_hours.timezone,
+                hours: hours
+                    .iter()
+                    .map(|h| t::Opening {
+                        day: h.day_of_week.as_str().into(),
+                        mode: h.mode.as_str().into(),
+                        opens: h.open_time,
+                        closes: h.close_time,
+                    })
+                    .collect(),
+            })
+        }
+        A::BusinessChange(a) => {
+            let mut update = BusinessProfileUpdate::default();
+            (update.description, update.email) = (a.description, a.email);
+            (update.address, update.websites) = (a.address, a.websites);
+            client.business().update_profile(&update).await.map_err(failed)?;
+            answer(DONE)
+        }
+        A::BusinessProducts(a) => {
+            let mut options = CatalogOptions::default().with_limit(a.limit.unwrap_or(20).clamp(1, 100));
+            if let Some(after) = a.after {
+                options = options.with_after(after);
+            }
+            let page = client.business().get_catalog(&jid(&a.business.0)?, &options).await.map_err(failed)?;
+            answer(t::Products { products: page.products.iter().map(product).collect(), next: page.after_cursor })
+        }
+        A::BusinessCollections(a) => {
+            let mut options = CollectionOptions::default().with_collection_limit(a.limit.unwrap_or(20).clamp(1, 100));
+            if let Some(after) = a.after {
+                options = options.with_after(after);
+            }
+            let page = client.business().get_collections(&jid(&a.business.0)?, &options).await.map_err(failed)?;
+            let one = |c: &Collection| t::Collection {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                products: c.products.iter().map(product).collect(),
+            };
+            answer(t::Collections { collections: page.collections.iter().map(one).collect(), next: page.after_cursor })
+        }
+        A::BusinessOrder(a) => {
+            let business = jid(&a.business.0)?;
+            let order = client.business().get_order(&business, &a.order, &a.token).await.map_err(failed)?;
+            let lines = order.products.iter().map(|p| t::OrderLine {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                price: p.price.as_ref().map(price),
+                quantity: p.quantity,
+            });
+            let sums = order.price_details.as_ref();
+            answer(t::Order {
+                lines: lines.collect(),
+                subtotal: sums.and_then(|s| s.subtotal.as_ref()).map(price),
+                total: sums.and_then(|s| s.total.as_ref()).map(price),
+                created_at: order.creation_timestamp,
+            })
         }
         A::MarkRead(a) => {
             let (chat, sender) = (jid(&a.chat)?, a.sender.as_deref().map(jid).transpose()?);

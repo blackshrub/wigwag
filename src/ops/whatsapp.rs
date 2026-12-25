@@ -282,6 +282,47 @@ actions! {
         /// Show this number as online or offline.
         "profile.presence" Put "/profile/presence" Privacy ProfilePresence { presence: Presence } -> Done;
 
+        // Privacy
+        /// Read who can see what of this number.
+        "privacy.get" Get "/privacy" Read PrivacyGet {} -> Privacy;
+        /// Change who can see or do one thing.
+        "privacy.change" Put "/privacy/{setting}" Privacy PrivacyChange {
+            setting: PrivacySetting, value: PrivacyValue,
+        } -> Done;
+
+        // Business
+        /// Read the business profile of a contact or of this number.
+        "business.get" Get "/business/{business}" Read BusinessGet { business: Address } -> Business;
+        /// Change the business profile of this number. Only the fields you send change.
+        "business.change" Patch "/business" Privacy BusinessChange {
+            description: Option<String>,
+            email: Option<String>,
+            address: Option<String>,
+            websites: Option<Vec<String>>,
+        } -> Done;
+        /// List the products a business sells on WhatsApp.
+        "business.products" Get "/business/{business}/products" Read BusinessProducts {
+            business: Address,
+            /// 1 to 100, 20 when left out.
+            limit: Option<u32>,
+            /// `next` of the previous page.
+            after: Option<String>,
+        } -> Products;
+        /// List the collections of a business with their products.
+        "business.collections" Get "/business/{business}/collections" Read BusinessCollections {
+            business: Address,
+            limit: Option<u32>,
+            after: Option<String>,
+        } -> Collections;
+        /// Read what someone ordered. The order message holds the `order` id and the `token`.
+        "business.order" Get "/business/{business}/orders/{order}" Read BusinessOrder {
+            business: Address, order: String, token: String,
+        } -> Order;
+
+        // Calls
+        /// Make a link that starts a call for whoever opens it.
+        "calls.link" Post "/calls/link" Send CallLink { #[serde(default)] video: bool } -> Link;
+
         // Channels
         /// List the channels this number follows or owns.
         "channels.list" Get "/channels" Read ChannelList {} -> Vec<Channel>;
@@ -384,6 +425,8 @@ actions! {
         "chats.lock" Post "/chats/{chat}/lock" Privacy ChatLock { chat: Address } -> Done;
         /// Take a chat out of the locked chats.
         "chats.unlock" Delete "/chats/{chat}/lock" Privacy ChatUnlock { chat: Address } -> Done;
+        /// Mark a chat as read. Read receipts are a separate operation, `messages.read`.
+        "chats.read" Delete "/chats/{chat}/unread" Manage ChatRead { chat: Address } -> Done;
         /// Mark a chat as unread.
         "chats.unread" Post "/chats/{chat}/unread" Manage ChatUnread { chat: Address } -> Done;
         /// Remove the messages of a chat on all devices of this number.
@@ -414,6 +457,12 @@ actions! {
         PinMessage { key: Key, seconds: Option<u32> } -> Sent;
         /// Send read receipts.
         MarkRead { chat: String, sender: Option<String>, ids: Vec<String>, played: bool } -> Done;
+        /// Decline a call that is ringing.
+        Decline { call: String, from: String, creator: String } -> Done;
+        /// Ask the phone for older messages. They arrive later.
+        AskHistory { chat: String, id: String, from_me: bool, at: i64, count: u32 } -> Done;
+        /// Delete a status update for everyone who got it.
+        StatusRevoke { id: String, audience: Vec<Address> } -> Sent;
     }
 }
 

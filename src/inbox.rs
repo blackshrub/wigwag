@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::content::{Content, Extras};
-use crate::core::{ApiError, Core, now};
+use crate::core::{ApiError, Core, STATUS, now};
 use crate::engine::{Change, Inbound, Sealed};
 use crate::outbox;
 use crate::rules::{self, DeviceSettings};
@@ -70,6 +70,13 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
         ])?;
     if new == 0 {
         return Ok(None);
+    }
+    if !m.from_me && !m.name.is_empty() && !m.sender.is_empty() {
+        c.prepare_cached(
+            "INSERT INTO people (device_id, id, own_name, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO UPDATE SET own_name = ?3, updated_at = ?4 WHERE own_name IS NOT ?3",
+        )?
+        .execute(params![device, m.sender, m.name, m.at])?;
     }
     // In a group the name belongs to the writer, not to the chat.
     let own = !m.from_me && !m.chat.ends_with("@g.us") && !m.name.is_empty();
@@ -174,6 +181,42 @@ fn changed(
     })
 }
 
+/// A message from before, as if it had always been here. Its number is below all others, so it is listed as older.
+pub(crate) fn remember(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<()> {
+    if let Some(change) = &m.change {
+        // Votes are left out: opening them needs the poll, which may come later.
+        if !matches!(change, Change::Vote { .. } | Change::Answer { .. }) {
+            changed(c, device, m, change, &[])?;
+        }
+        return Ok(());
+    }
+    let extras = Extras { mentions: m.mentions.clone(), ..Extras::default() };
+    let sender = Some(&m.sender).filter(|s| !s.is_empty());
+    let state = if m.from_me { 3 } else { 2 };
+    c.prepare_cached(
+        "INSERT OR IGNORE INTO messages (seq, id, device_id, chat, sender, from_me, kind, body, content, extras, reply_to,
+            raw, state, created_at, updated_at)
+         VALUES ((SELECT min(0, coalesce(min(seq), 0)) - 1 FROM messages), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+            ?12, ?13, ?13)",
+    )?
+    .execute(params![
+        m.id,
+        device,
+        m.chat,
+        sender,
+        m.from_me,
+        m.content.kind(),
+        m.content.text(),
+        text_of(&m.content),
+        text_of(&extras),
+        m.reply_to,
+        m.raw,
+        state,
+        m.at
+    ])?;
+    Ok(())
+}
+
 fn store_one(
     c: &Connection,
     hooks: &Webhooks,
@@ -266,7 +309,7 @@ impl Core {
                 for (index, m) in batch.iter().enumerate() {
                     let ignored = (settings.ignore_groups && m.chat.ends_with("@g.us"))
                         || (settings.ignore_channels && m.chat.ends_with("@newsletter"))
-                        || (settings.ignore_statuses && m.chat == "status@broadcast");
+                        || (settings.ignore_statuses && m.chat == STATUS);
                     if ignored {
                         continue;
                     }
