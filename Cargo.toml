@@ -63,9 +63,6 @@ panic = "abort"
 [profile.release.package.diesel]
 opt-level = "s"
 
-[profile.release.package.diesel_migrations]
-opt-level = "s"
-
 [profile.release.package.r2d2]
 opt-level = "s"
 
