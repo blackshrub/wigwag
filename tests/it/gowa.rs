@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use kabar::content::Content;
-use kabar::engine::{Inbound, LinkEvent, Passkey};
-use kabar::ops::types::Media;
+use kabar::engine::{CallNews, Inbound, Known, LinkEvent, Passkey};
+use kabar::ops::types::{Facts, Media, Origin};
 use serde_json::{Value, json};
 
 use crate::common::Api;
@@ -36,8 +36,37 @@ const LATER: [&str; 13] = [
     "GET /chatwoot/configs",
 ];
 
-/// Fields of the answers that we never fill, because they describe a Go program or are nowhere else either.
-const NEVER: [&str; 5] = ["go_version", "heap_alloc_bytes", "runtime_sys_bytes", "goroutines", "gc_cycles"];
+/// Fields of the answers that this test never sees, by the end of their path.
+const NEVER: [&str; 20] = [
+    // Only for who asks with `include_sender_ref`, which the contract does not name. The plans below do ask.
+    "GET /devices.results.data.sender_ref",
+    // They describe a Go program.
+    "go_version",
+    "heap_alloc_bytes",
+    "runtime_sys_bytes",
+    "goroutines",
+    "gc_cycles",
+    // Only inside a container.
+    "container_bytes",
+    "container_limit_bytes",
+    // Calls with sound come later, and past calls are in /call/logs, not between the messages.
+    "voip.version",
+    "messages.results.data.call_metadata",
+    // WhatsApp tells it only when asked about one person. /user/info has it.
+    "contacts/detailed.results.data.business_name",
+    // WhatsApp sends new counts without the message they belong to.
+    "message-updates.results.data.message_id",
+    "message-updates.results.data.text",
+    // Every send can be planned and has these then. /send/message and /send/image show it.
+    "results.schedule_id",
+    "results.scheduled_at",
+    "results.next_run_at",
+    // Nothing fails or runs here. automation.rs has plans that do.
+    "results.last_error",
+    "results.data.last_error",
+    "last_message_id",
+    "last_run_at",
+];
 
 fn is_later(path: &str) -> bool {
     LATER.contains(&path) || path.contains("/chatwoot/")
@@ -53,6 +82,12 @@ fn compare(shape: &Value, value: &Value, at: &str, had: &mut BTreeSet<String>, w
     match shape {
         Value::Object(fields) => {
             must(value.is_object());
+            // GOWA's client for Go refuses an answer with a field it does not know.
+            for name in value.as_object().into_iter().flat_map(|v| v.keys()).filter(|_| !fields.is_empty()) {
+                if !fields.contains_key(name) && !fields.contains_key(&format!("{name}*")) {
+                    wrong.push(format!("{at}.{name} is not in the contract"));
+                }
+            }
             for (name, shape) in fields {
                 let (name, needed) = (name.trim_end_matches('*'), name.ends_with('*'));
                 let at = format!("{at}.{name}");
@@ -192,7 +227,7 @@ impl Client {
         let mut shape = shape.clone();
         // Where the contract only says "text", GOWA sends nothing or an object.
         if shape["results"] == "s" {
-            shape.as_object_mut().unwrap().remove("results");
+            shape["results"] = Value::Null;
         }
         compare(&shape, &answer, &at, &mut self.had, &mut self.wrong);
         (status, answer)
@@ -244,8 +279,8 @@ async fn every_path_answers_as_in_the_contract() {
     }
     let missing: Vec<_> = all.difference(&c.called).collect();
     assert!(missing.is_empty(), "never called: {missing:#?}");
-    let empty: Vec<_> = fields.difference(&c.had).filter(|f| !NEVER.contains(&f.rsplit('.').next().unwrap())).collect();
-    println!("fields no answer had: {empty:#?}");
+    let empty: Vec<_> = fields.difference(&c.had).filter(|f| !NEVER.iter().any(|end| f.ends_with(end))).collect();
+    assert!(empty.is_empty(), "fields no answer had: {empty:#?}");
 
     // docs/parity.md says the same as this test.
     let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/parity.md")).unwrap();
@@ -476,6 +511,13 @@ async fn plans(c: &mut Client) {
     let refused = c.ask("POST", "/send/blasts", blast.clone()).await;
     assert_eq!((refused.0, &refused.1["code"]), (400, &json!("VALIDATION_ERROR")));
     blast["recipients_csv"] = csv(good);
+    let devices = format!("{}/devices?include_sender_ref=true", c.api.base);
+    let devices = c.api.http.get(devices).bearer_auth("owner").send().await.unwrap().json::<Value>().await.unwrap();
+    let shop = devices["results"]["data"].as_array().unwrap().iter().find(|d| d["id"] == "shop").unwrap();
+    assert_eq!((shop["sender_ref"].is_string(), &shop["sender_ref"]), (true, &seen["sender_ref"]));
+    blast["sender_ref"] = "another number".into();
+    assert_eq!(c.ask("POST", "/send/blasts", blast.clone()).await.0, 409);
+    blast["sender_ref"] = seen["sender_ref"].clone();
     let made = c.call("POST", "/send/blasts", blast).await;
     let id = json!({ "id": made["id"] });
     assert_eq!(c.call("GET", "/send/blasts/{id}", id.clone()).await["status"], "queued");
@@ -502,9 +544,13 @@ async fn plans(c: &mut Client) {
 
 async fn messages(c: &mut Client) {
     let photo = base64::prelude::BASE64_STANDARD.decode(PNG).unwrap();
-    let media = Media { mime: Some("image/png".into()), name: Some("in.png".into()), ..Media::default() };
+    let facts = Some(Facts { size: photo.len() as u64, ..Facts::default() });
+    let media = Media { mime: Some("image/png".into()), name: Some("in.png".into()), facts, ..Media::default() };
     let content = Content::Image { file: media, caption: Some("Look".into()), view_once: false, compress: false };
-    let message = Inbound { raw: Some(photo), ..received("IN1", content, None) };
+    let ad = json!({ "ctwa_clid": "clid_123", "source_app": "instagram" }).as_object().cloned().unwrap();
+    let origin = Some(Origin { referral: ad, replied_to_sender: Some(FRIEND_JID.into()), ..Origin::default() });
+    let reply_to = Some("BEFORE".into());
+    let message = Inbound { raw: Some(photo), origin, reply_to, ..received("IN1", content, None) };
     c.api.whatsapp.deliver("shop", message).await.unwrap();
     let theirs = json!({ "message_id": "IN1", "phone": FRIEND });
     for name in ["read", "played", "star", "unstar", "pin", "unpin"] {
@@ -558,17 +604,25 @@ async fn people(c: &mut Client) {
     let page = json!({ "limit": 1, "offset": 0 });
     let list = c.call("GET", "/user/my/contacts", page.clone()).await;
     assert_eq!(list["data"].as_array().unwrap().len(), 1);
+    let friend_too = Known { id: FRIEND_JID.into(), lid: Some("77@lid".into()), ..Known::default() };
+    c.api.whatsapp.tell("shop", LinkEvent::People(vec![friend_too])).await;
     let all = c.call("GET", "/user/my/contacts/detailed", json!({})).await;
     let rina = all["data"].as_array().unwrap().iter().find(|p| p["jid"] == FRIEND_JID).unwrap();
     assert_eq!((&rina["full_name"], &rina["first_name"]), (&json!("Rina Putri"), &json!("Rina")));
     assert_eq!(c.call("POST", "/user/block", friend.clone()).await["data"][0]["pn"], FRIEND_JID);
     assert_eq!(c.call("GET", "/user/my/blocklist", page).await["pagination"]["total"], 1);
+    for hidden in ["6281200000021", "88@lid"] {
+        c.call("POST", "/user/block", json!({ "phone": hidden })).await;
+    }
     c.call("POST", "/user/unblock", friend.clone()).await;
     assert_eq!(c.call("GET", "/user/check", friend.clone()).await["is_on_whatsapp"], true);
     assert_eq!(c.call("GET", "/user/lid", friend.clone()).await["pn"], FRIEND_JID);
     c.call("GET", "/user/business-profile", friend).await;
 
-    c.api.whatsapp.tell("shop", LinkEvent::Call(ring("C1", "offer"))).await;
+    c.api
+        .whatsapp
+        .tell("shop", LinkEvent::Call(CallNews { group: Some("1@g.us".into()), ..ring("C1", "offer") }))
+        .await;
     c.call("POST", "/call/reject", json!({ "caller_jid": FRIEND_JID, "call_id": "C1" })).await;
     let calls = c.call("GET", "/call/logs", json!({ "limit": 10, "offset": 0, "chat_jid": FRIEND_JID })).await;
     assert_eq!(calls["data"][0]["call_metadata"]["remote_platform"], "android");
@@ -603,6 +657,9 @@ async fn chats(c: &mut Client) {
     let found = c.call("GET", "/chat/{chat_jid}/messages", chat(filter)).await;
     assert_eq!((&found["pagination"]["total"], &found["data"][0]["id"]), (&json!(1), &json!("IN1")));
     assert_eq!(found["data"][0]["reactions"][0]["emoji"], "👍");
+    let parsed = |field: &str| serde_json::from_str::<Value>(found["data"][0][field].as_str().unwrap()).unwrap();
+    assert_eq!(parsed("context_metadata"), json!({ "replied_to_id": "BEFORE", "replied_to_sender": FRIEND_JID }));
+    assert_eq!(parsed("referral_metadata")["ctwa_clid"], "clid_123");
     c.api.whatsapp.deliver("shop", received("IN2", words("Second"), None)).await.unwrap();
     let all = c.call("GET", "/chat/{chat_jid}/messages", chat(json!({ "limit": 1, "offset": 1 }))).await;
     assert!(all["pagination"]["total"].as_i64().unwrap() > 5);

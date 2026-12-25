@@ -112,7 +112,7 @@ fn sent(m: Value) -> Answer {
         "sending" => format!("Message to {to} was handed to WhatsApp, which has not confirmed it yet"),
         _ => format!("Message sent to {to} (server timestamp: {})", word(&time(&m["updated_at"]))),
     };
-    done(text.clone(), json!({ "message_id": m["id"], "status": text, "state": m["state"] }))
+    done(text.clone(), json!({ "message_id": m["id"], "status": text }))
 }
 
 async fn plan(ask: &Ask, to: &str, content: Value) -> Answer {
@@ -437,6 +437,7 @@ async fn new_blast(ask: &Ask) -> Result<Value, ApiError> {
 
 async fn preview_blast(ask: Ask) -> Answer {
     let seen = ask.call("blasts.preview", new_blast(&ask).await?).await?;
+    let from = super::sender_ref(&ask.call("devices.get", json!({})).await?);
     let text =
         |content: &Value| content["text"].as_str().or(content["caption"].as_str()).unwrap_or_default().to_owned();
     let samples: Vec<Value> = rows(seen["samples"].clone())
@@ -448,7 +449,7 @@ async fn preview_blast(ask: Ask) -> Answer {
     let results = json!({
         "total": seen["total"], "valid": seen["valid"], "invalid": seen["invalid"],
         "estimated_duration_seconds": seen["estimated_seconds"], "variables": seen["variables"], "previews": samples,
-        "errors": errors, "opted_out": seen["opted_out"],
+        "errors": errors, "sender_ref": from,
     });
     done("Blast preview generated", results)
 }
@@ -456,16 +457,23 @@ async fn preview_blast(ask: Ask) -> Answer {
 fn as_blast(b: &Value) -> Value {
     let status = if b["status"] == "waiting" { "queued" } else { word(&b["status"]) };
     let c = &b["counts"];
+    // GOWA has no word for people who opted out before their turn.
+    let cancelled = c["cancelled"].as_u64().unwrap_or(0) + c["skipped"].as_u64().unwrap_or(0);
     json!({
         "id": b["id"], "name": b["name"], "message_type": kind(&b["content"]), "interval_seconds": b["interval_seconds"],
         "scheduled_at": time(&b["starts_at"]), "created_at": time(&b["created_at"]), "updated_at": time(&b["updated_at"]),
         "status": status, "total": c["total"], "pending": c["pending"], "sending": c["sending"], "sent": c["sent"],
-        "failed": c["failed"], "unknown": 0, "cancelled": c["cancelled"], "skipped": c["skipped"],
+        "failed": c["failed"], "unknown": 0, "cancelled": cancelled,
         "last_error": b["last_error"],
     })
 }
 
 async fn add_blast(ask: Ask) -> Answer {
+    if let Some(seen) = ask.text("sender_ref")
+        && super::sender_ref(&ask.call("devices.get", json!({})).await?).as_ref() != Some(&seen)
+    {
+        return Err(ApiError::new(409, "DEVICE_NOT_READY", "Another number is linked now. Preview the blast again."));
+    }
     let made = ask.call("blasts.create", new_blast(&ask).await?).await;
     // GOWA has one status for everything that is wrong with the request.
     let made = made.map_err(|e| if e.status == 422 { wrong(e.message) } else { e })?;

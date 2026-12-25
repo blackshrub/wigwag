@@ -35,6 +35,10 @@ pub enum LinkEvent {
     },
     /// The code expired without a scan.
     QrExpired,
+    /// A phone was just linked. `business` when it runs WhatsApp Business.
+    Paired {
+        business: bool,
+    },
     Online {
         jid: String,
         name: String,

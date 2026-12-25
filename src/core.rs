@@ -83,6 +83,8 @@ pub struct Device {
     pub id: String,
     pub jid: Option<String>,
     pub name: Option<String>,
+    /// The number uses WhatsApp Business.
+    pub is_business: bool,
     pub state: &'static str,
     pub restricted_until: Option<i64>,
     pub restricted_reason: Option<String>,
@@ -456,7 +458,8 @@ impl Core {
             .read_now(|c| {
                 c.prepare_cached(
                     "SELECT id, jid, name, restricted_until, restricted_reason, created_at,
-                        (SELECT count(*) FROM messages m WHERE m.device_id = d.id AND m.from_me = 1 AND m.state IN (0, 1))
+                        (SELECT count(*) FROM messages m WHERE m.device_id = d.id AND m.from_me = 1 AND m.state IN (0, 1)),
+                        business
                      FROM devices d ORDER BY created_at, id",
                 )?
                 .query_map([], |r| {
@@ -469,6 +472,7 @@ impl Core {
                         restricted_reason: r.get(4)?,
                         created_at: r.get(5)?,
                         waiting: r.get(6)?,
+                        is_business: r.get(7)?,
                     })
                 })?
                 .collect()
@@ -601,6 +605,11 @@ impl Core {
                     link.stop().await;
                 }
                 self.tell("device.qr_expired", device, vec![], Value::Null);
+            }
+            LinkEvent::Paired { business } => {
+                let row = device.to_owned();
+                let sql = "UPDATE devices SET business = ?2 WHERE id = ?1";
+                self.store.write(move |c| c.execute(sql, params![row, business])).await?;
             }
             LinkEvent::Online { jid, name } => {
                 let row = device.to_owned();

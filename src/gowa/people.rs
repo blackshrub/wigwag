@@ -252,11 +252,9 @@ async fn business(ask: Ask) -> Answer {
             json!({ "day_of_week": h["day"], "mode": h["mode"], "open_time": open, "close_time": close })
         })
         .collect();
-    let websites = b["websites"].clone();
     let results = json!({
         "jid": b["id"], "email": word(&b["email"]), "address": word(&b["address"]), "categories": b["categories"],
         "profile_options": {}, "business_hours_timezone": word(&b["timezone"]), "business_hours": hours,
-        "description": b["description"], "websites": websites,
     });
     done("Success get business profile", results)
 }
@@ -302,7 +300,7 @@ fn as_chat(c: &Value, labels: Option<&BTreeMap<String, Vec<Value>>>) -> Value {
     let at = time(&c["last_at"]);
     json!({
         "jid": c["id"], "name": word(&c["name"]), "last_message_time": at, "created_at": at, "updated_at": at,
-        "ephemeral_expiration": c["disappearing_seconds"], "archived": c["archived"], "unread_count": c["unread"],
+        "ephemeral_expiration": c["disappearing_seconds"], "archived": c["archived"],
         "labels": labels.map(|l| l.get(word(&c["id"])).cloned().unwrap_or_default()),
     })
 }

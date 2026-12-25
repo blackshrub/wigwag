@@ -159,7 +159,10 @@ impl World {
             A::GroupRename(a) => self.group(&a.group).map(|g| g.name = Some(a.name)).map(|()| DONE),
             A::GroupDescribe(a) => self
                 .group(&a.group)
-                .map(|g| g.description = Some(a.description).filter(|d| !d.is_empty()))
+                .map(|g| {
+                    g.description = Some(a.description).filter(|d| !d.is_empty());
+                    g.described_at = Some(now() as u64);
+                })
                 .map(|()| DONE),
             A::GroupPicture(a) => return self.picture(&a.group.0),
             A::GroupSetPicture(a) => {

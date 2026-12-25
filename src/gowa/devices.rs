@@ -81,13 +81,15 @@ fn as_gowa(d: &Value) -> Value {
     let jid = word(&d["jid"]);
     json!({
         "id": d["id"], "phone_number": jid.split('@').next(), "display_name": word(&d["name"]), "state": d["state"],
-        "jid": jid, "created_at": time(&d["created_at"]), "waiting": d["waiting"],
-        "restricted_until": time(&d["restricted_until"]), "restricted_reason": d["restricted_reason"],
+        "jid": jid, "created_at": time(&d["created_at"]), "sender_ref": super::sender_ref(d),
     })
 }
 
 async fn list(ask: Ask) -> Answer {
-    let all = rows(ask.call("devices.list", json!({})).await?).iter().map(as_gowa).collect();
+    let mut all: Vec<Value> = rows(ask.call("devices.list", json!({})).await?).iter().map(as_gowa).collect();
+    if !ask.is("include_sender_ref") {
+        all.iter_mut().for_each(|d| d["sender_ref"] = Value::Null);
+    }
     done("List devices", ask.page(all)?)
 }
 
@@ -128,6 +130,7 @@ async fn add(mut ask: Ask) -> Answer {
     let input = json!({ "id": ask.text("device_id"), "webhook": wish, "proxy": ask.text("proxy_url") });
     let made = ask.call("devices.create", input).await?;
     let mut results = as_gowa(&made);
+    results["phone_number"] = Value::Null;
     ask.device = made["id"].as_str().map(str::to_owned);
     // A key that may add devices need not be allowed to read their webhook.
     if let Some(fields) = results.as_object_mut() {
@@ -157,7 +160,7 @@ async fn login(ask: Ask) -> Answer {
     }
     let left = (scan["expires_at"].as_i64().unwrap_or(0) - now()).max(1);
     let link = format!("{}{}", ask.base, word(&scan["picture"]));
-    let results = json!({ "device_id": device, "qr_link": link, "qr_code": scan["code"], "qr_duration": left });
+    let results = json!({ "device_id": device, "qr_link": link, "qr_duration": left });
     done("Login success", results)
 }
 
@@ -180,7 +183,7 @@ async fn status(ask: Ask) -> Answer {
     let d = ask.call("devices.get", json!({})).await?;
     let results = json!({
         "device_id": d["id"], "is_connected": d["state"] == "logged_in", "is_logged_in": d["jid"].is_string(),
-        "jid": word(&d["jid"]),
+        "jid": word(&d["jid"]), "is_business": d["is_business"],
     });
     done("Device status", results)
 }

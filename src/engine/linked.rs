@@ -29,7 +29,7 @@ use crate::ops::whatsapp::Action;
 use super::compose::{Uploaded, compose};
 use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Proxy, Sealed, SendFailure, Sink};
 
-const WATCHED: [EventKind; 31] = [
+const WATCHED: [EventKind; 33] = [
     EventKind::PairingQrCode,
     EventKind::PairingQrCodesExhausted,
     EventKind::Connected,
@@ -55,6 +55,8 @@ const WATCHED: [EventKind; 31] = [
     EventKind::MarkChatAsReadUpdate,
     EventKind::ClearChatUpdate,
     EventKind::DeleteChatUpdate,
+    EventKind::DeleteMessageForMeUpdate,
+    EventKind::PairSuccess,
     EventKind::PairPasskeyRequest,
     EventKind::PairPasskeyConfirmation,
     EventKind::PairPasskeyError,
@@ -240,6 +242,10 @@ fn translate(event: &Event, client: &Client) -> Option<LinkEvent> {
     Some(match event {
         Event::PairingQrCode(qr) => LinkEvent::Qr { code: qr.code.clone(), ttl: qr.timeout },
         Event::PairingQrCodesExhausted(_) => LinkEvent::QrExpired,
+        Event::PairSuccess(p) => {
+            // The phone says `smba` or `smbi` for WhatsApp Business.
+            LinkEvent::Paired { business: !p.business_name.is_empty() || p.platform.starts_with("smb") }
+        }
         Event::Connected(_) => {
             LinkEvent::Online { jid: client.pn()?.to_non_ad().to_string(), name: client.push_name() }
         }
@@ -401,6 +407,23 @@ impl Link for Session {
         if let Some(handle) = self.handle.lock().await.take() {
             // Called from inside this session's own event handler too, so it must not wait for that handler.
             tokio::spawn(async move { handle.shutdown().await });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The library sends only what is asked for, and a simulation cannot show that one is missing.
+    #[test]
+    fn every_event_we_read_is_asked_for() {
+        let asked: Vec<String> = WATCHED.iter().map(|kind| format!("{kind:?}")).collect();
+        for source in [include_str!("linked.rs"), include_str!("news.rs")] {
+            for part in source.split(" Event::").skip(1) {
+                let name: String = part.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                assert!(name.is_empty() || asked.contains(&name), "{name} is read but not in WATCHED");
+            }
         }
     }
 }

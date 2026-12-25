@@ -112,6 +112,7 @@ impl Engine for Fake {
             sink.event(&device, LinkEvent::Qr { code, ttl: Duration::from_secs(20) }).await;
             tokio::time::sleep(Duration::from_millis(50)).await;
             let jid = format!("62800000{session:04}@s.whatsapp.net");
+            sink.event(&device, LinkEvent::Paired { business: true }).await;
             sink.event(&device, LinkEvent::Online { jid, name: "Demo".into() }).await;
         });
         Ok(link)

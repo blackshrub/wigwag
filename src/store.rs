@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS devices (
     session INTEGER NOT NULL UNIQUE,
     jid TEXT,
     name TEXT,
+    business INTEGER NOT NULL DEFAULT 0,
     settings TEXT NOT NULL DEFAULT '{}',
     proxy TEXT,
     linked_at INTEGER,

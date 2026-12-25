@@ -10,7 +10,7 @@ mod send;
 use std::sync::Arc;
 
 use axum::extract::{FromRequest, Multipart, RawPathParams, Request};
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, on};
 use axum::{Extension, Json, Router};
@@ -65,6 +65,13 @@ fn known(value: Value) -> Value {
 /// Unix seconds as GOWA writes times.
 fn time(value: &Value) -> Value {
     value.as_i64().map_or(Value::Null, |at| crate::webhook::rfc3339(at).into())
+}
+
+/// Stands for the number that is linked now, without telling it. Another number on the same device gives another one.
+fn sender_ref(device: &Value) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let jid = device["jid"].as_str()?;
+    Some(hex::encode(Sha256::digest(format!("sender\n{}\n{jid}", word(&device["id"])))))
 }
 
 fn word(value: &Value) -> &str {
@@ -303,13 +310,14 @@ pub fn router(registry: Arc<Registry>, core: Arc<Core>) -> Router {
                 };
                 match answer {
                     Ok(Reply::Done(message, results)) => {
-                        let body = json!({
-                            "status": 200, "code": "SUCCESS", "message": message, "results": known(results),
-                        });
-                        Json(body).into_response()
+                        let body = json!({ "code": "SUCCESS", "message": message, "results": results });
+                        Json(known(body)).into_response()
                     }
                     Ok(Reply::Raw(answer)) => answer,
-                    Err(e) => e.into_response(),
+                    Err(e) => {
+                        let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                        (status, Json(json!({ "code": e.code, "message": e.message }))).into_response()
+                    }
                 }
             }
         };
