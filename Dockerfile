@@ -10,8 +10,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
     ./scripts/build.sh $BUILD && cp target/release/wigwag /wigwag
 
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 1000 --no-create-home wigwag && install -d -o wigwag -m 700 /data
+RUN useradd --uid 1000 --no-create-home wigwag && install -d -o wigwag -m 700 /data
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+# One file, where the package of Debian brings 180 others.
+COPY --from=mwader/static-ffmpeg:8.0 /ffmpeg /usr/local/bin/
 COPY --from=build /wigwag /usr/local/bin/wigwag
 USER wigwag
 ENV WIGWAG_DATA=/data WIGWAG_LISTEN=0.0.0.0:3000
