@@ -2,14 +2,17 @@
 
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, RawPathParams, Request};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, on};
 use axum::{Extension, Json, Router};
 use futures_util::StreamExt;
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
 
 use super::{Caller, Op, Registry, Verb};
 use crate::core::{ApiError, Core};
@@ -23,7 +26,14 @@ impl Fields {
     fn of(op: &Op) -> Self {
         let mut generator = SchemaSettings::draft2020_12().with(|s| s.inline_subschemas = true).into_generator();
         let schema = (op.input)(&mut generator).to_value();
-        Self(schema.get("properties").and_then(Value::as_object).cloned().unwrap_or_default())
+        let mut fields = schema.get("properties").and_then(Value::as_object).cloned().unwrap_or_default();
+        // An input with several forms has the fields of all of them.
+        for form in schema.get("oneOf").and_then(Value::as_array).into_iter().flatten() {
+            for (name, field) in form.get("properties").and_then(Value::as_object).into_iter().flatten() {
+                fields.entry(name).or_insert_with(|| field.clone());
+            }
+        }
+        Self(fields)
     }
 
     fn is(&self, name: &str, kind: &str) -> bool {
@@ -44,6 +54,10 @@ impl Fields {
                 "true" | "1" => return Value::Bool(true),
                 "false" | "0" => return Value::Bool(false),
                 _ => {}
+            }
+        } else if text.starts_with(['[', '{']) && !self.is(name, "string") {
+            if let Ok(value) = serde_json::from_str(text) {
+                return value;
             }
         } else if self.is(name, "array") {
             return text.split(',').filter(|v| !v.is_empty()).map(|v| Value::String(v.trim().into())).collect();
@@ -71,7 +85,15 @@ async fn body(fields: &Fields, core: &Core, request: Request) -> Result<Map<Stri
             let name = field.name().unwrap_or("file").to_owned();
             let value = if let Some(file) = field.file_name().map(str::to_owned) {
                 let id = core.media.receive(field.map(|piece| piece.map_err(|e| invalid(e.body_text())))).await?;
-                json!({ "id": id, "name": file })
+                let file = json!({ "id": id, "name": file });
+                if fields.is(&name, "array") {
+                    // Several files under one name are the items of an album.
+                    if let Value::Array(items) = input.entry(name).or_insert_with(|| json!([])) {
+                        items.push(json!({ "file": file }));
+                    }
+                    continue;
+                }
+                file
             } else {
                 fields.read(&name, &field.text().await.map_err(|e| invalid(e.body_text()))?)
             };
@@ -113,6 +135,43 @@ async fn gather(
     Ok(input)
 }
 
+/// The bytes of a stored file, whole or the part that was asked for.
+async fn file(core: &Core, about: &Value, asked: &HeaderMap) -> Response {
+    let text = |name: &str| about.get(name).and_then(Value::as_str);
+    let Some(path) = text("id").and_then(|id| core.media.path(id)) else {
+        return failure(&ApiError::new(404, "MEDIA_NOT_FOUND", "There is no such file."));
+    };
+    let mime = text("mime").unwrap_or("application/octet-stream");
+    let mut request = Request::new(Body::empty());
+    for name in [header::RANGE, header::IF_RANGE, header::IF_MODIFIED_SINCE, header::IF_UNMODIFIED_SINCE] {
+        if let Some(value) = asked.get(&name) {
+            request.headers_mut().insert(name, value.clone());
+        }
+    }
+    let Ok(answer) = ServeFile::new(path).oneshot(request).await;
+    let mut answer = answer.map(Body::new);
+    // Strangers choose these files, and a browser must never run one of them as a page of the gateway.
+    let kind = mime.split(';').next().unwrap_or_default();
+    let shown = ["image/", "video/", "audio/"].iter().any(|k| kind.starts_with(k)) && !kind.contains("svg");
+    let mut place = if shown { "inline" } else { "attachment" }.to_owned();
+    if let Some(name) = text("name") {
+        let safe = |b: u8| b.is_ascii_alphanumeric() || b"-._".contains(&b);
+        let name: String =
+            name.bytes().map(|b| if safe(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
+        place = format!("{place}; filename*=UTF-8''{name}");
+    }
+    let headers = answer.headers_mut();
+    let plain = HeaderValue::from_static("application/octet-stream");
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime).unwrap_or(plain));
+    if let Ok(place) = HeaderValue::from_str(&place) {
+        headers.insert(header::CONTENT_DISPOSITION, place);
+    }
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+    answer
+}
+
 fn filter(verb: Verb) -> MethodFilter {
     match verb {
         Verb::Get => MethodFilter::GET,
@@ -135,11 +194,14 @@ pub fn router(registry: Arc<Registry>, core: Arc<Core>) -> Router {
                 let key =
                     request.headers().get("idempotency-key").and_then(|v| v.to_str().ok()).filter(|k| !k.is_empty());
                 let key = key.map(str::to_owned);
+                let asked = if op.is_file { request.headers().clone() } else { HeaderMap::new() };
+                let kept = core.clone();
                 let result = match gather(&fields, &core, &path, request).await {
                     Ok(input) => registry.call(op, core, caller, key, input).await,
                     Err(e) => Err(e),
                 };
                 match result {
+                    Ok(about) if op.is_file => file(&kept, &about, &asked).await,
                     Ok(value) => {
                         (StatusCode::from_u16(op.status).unwrap_or(StatusCode::OK), Json(value)).into_response()
                     }

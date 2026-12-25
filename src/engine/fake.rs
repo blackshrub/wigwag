@@ -2,7 +2,8 @@
 //! Numbers that end in 463 are refused the way WhatsApp refuses a new chat from a restricted number.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use crate::core::ApiError;
 use crate::ops::whatsapp::Action;
 
 use super::world::World;
-use super::{Engine, Link, LinkEvent, Outgoing, SendFailure, Sink};
+use super::{Engine, Inbound, Link, LinkEvent, Outgoing, Sealed, SendFailure, Sink};
 
 #[derive(Default)]
 pub struct Fake {
@@ -24,6 +25,11 @@ pub struct Fake {
     /// When set, messages reach WhatsApp but its answer is lost, like a crash or a dead socket.
     pub lose_answers: Arc<AtomicBool>,
     pub world: Arc<Mutex<World>>,
+    /// Everything "WhatsApp" accepted, in order.
+    pub sent: Arc<Mutex<Vec<Outgoing>>>,
+    /// How long an upload takes, in milliseconds.
+    pub upload_ms: Arc<AtomicU64>,
+    sinks: Arc<Mutex<HashMap<String, Arc<dyn Sink>>>>,
     /// When set, "WhatsApp" refuses this version until it is renewed.
     pub outdated: AtomicBool,
 }
@@ -33,6 +39,15 @@ impl Fake {
     pub fn remembering(earlier: &Fake) -> Self {
         Self { seen: earlier.seen.clone(), world: earlier.world.clone(), ..Self::default() }
     }
+
+    /// Lets something arrive on a device, as if someone had sent it.
+    pub async fn deliver(&self, device: &str, message: Inbound) -> Result<()> {
+        let sink = self.sinks.lock().unwrap().get(device).cloned();
+        match sink {
+            Some(sink) => sink.inbound(device, vec![message]).await,
+            None => anyhow::bail!("the device {device} was never opened"),
+        }
+    }
 }
 
 struct FakeLink {
@@ -41,6 +56,8 @@ struct FakeLink {
     world: Arc<Mutex<World>>,
     sink: Arc<dyn Sink>,
     seen: Arc<Mutex<HashMap<String, u32>>>,
+    sent: Arc<Mutex<Vec<Outgoing>>>,
+    upload_ms: Arc<AtomicU64>,
     lose_answers: Arc<AtomicBool>,
 }
 
@@ -57,8 +74,11 @@ impl Engine for Fake {
             world: self.world.clone(),
             sink: sink.clone(),
             seen: self.seen.clone(),
+            sent: self.sent.clone(),
+            upload_ms: self.upload_ms.clone(),
             lose_answers: self.lose_answers.clone(),
         });
+        self.sinks.lock().unwrap().insert(device.into(), sink.clone());
         let device = device.to_owned();
         let outdated = self.outdated.load(Ordering::Relaxed);
         tokio::spawn(async move {
@@ -85,6 +105,31 @@ impl Engine for Fake {
 
 #[async_trait]
 impl Link for FakeLink {
+    async fn prepare(&self, message: &Outgoing) -> Result<Vec<u8>, SendFailure> {
+        tokio::time::sleep(Duration::from_millis(self.upload_ms.load(Ordering::Relaxed))).await;
+        let mut content = message.content.clone();
+        for media in content.files() {
+            let there = media.file.as_ref().is_some_and(|path| path.is_file());
+            if !there {
+                return Err(SendFailure::Permanent { code: "MEDIA_NOT_FOUND", reason: "The file is gone.".into() });
+            }
+        }
+        Ok(serde_json::to_vec(&content).unwrap_or_default())
+    }
+
+    /// The raw form of a simulated message is the file itself.
+    async fn download(&self, raw: &[u8], to: PathBuf) -> Result<(), ApiError> {
+        tokio::fs::write(to, raw).await.map_err(|e| anyhow::Error::from(e).into())
+    }
+
+    /// A simulated vote is not encrypted: it is the numbers of the chosen options.
+    async fn unseal(&self, vote: Sealed) -> Option<Vec<String>> {
+        if vote.is_event {
+            return String::from_utf8(vote.sealed).ok().map(|word| vec![word]);
+        }
+        Some(vote.sealed.iter().filter_map(|i| vote.options.get(usize::from(*i))).cloned().collect())
+    }
+
     async fn send(&self, message: &Outgoing) -> Result<(), SendFailure> {
         *self.seen.lock().unwrap().entry(message.id.clone()).or_default() += 1;
         if self.lose_answers.load(Ordering::Relaxed) {
@@ -92,6 +137,9 @@ impl Link for FakeLink {
         }
         let refused = message.chat.split('@').next().is_some_and(|n| n.ends_with("463")).then(|| "463".to_owned());
         let accepted = refused.is_none();
+        if accepted {
+            self.sent.lock().unwrap().push(message.clone());
+        }
         self.sink.event(&self.device, LinkEvent::Ack { id: message.id.clone(), refused }).await;
         if accepted {
             let (sink, device, id, chat) =

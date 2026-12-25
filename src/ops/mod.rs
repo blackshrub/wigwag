@@ -134,12 +134,26 @@ pub struct Op {
     pub status: u16,
     pub input: Describe,
     pub output: Describe,
+    /// REST answers with the bytes of the file, and everything else with the description of it.
+    pub is_file: bool,
+    /// Offered to language models. One tool must not repeat what others do better.
+    pub is_tool: bool,
     run: Run,
 }
 
 impl Op {
     pub fn status(mut self, status: u16) -> Self {
         self.status = status;
+        self
+    }
+
+    pub fn file(mut self) -> Self {
+        self.is_file = true;
+        self
+    }
+
+    pub fn not_a_tool(mut self) -> Self {
+        self.is_tool = false;
         self
     }
 
@@ -194,6 +208,8 @@ where
         status: 200,
         input: |g| g.subschema_for::<I>(),
         output: |g| g.subschema_for::<O>(),
+        is_file: false,
+        is_tool: true,
         run,
     }
 }

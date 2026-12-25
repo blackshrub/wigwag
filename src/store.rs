@@ -48,11 +48,19 @@ CREATE TABLE IF NOT EXISTS messages (
     from_me INTEGER NOT NULL,
     kind TEXT NOT NULL,
     body TEXT,
+    content TEXT,
+    extras TEXT,
+    raw BLOB,
+    metadata TEXT,
     reply_to TEXT,
     state INTEGER NOT NULL,
     error_code TEXT,
     error TEXT,
     idempotency_key TEXT,
+    request_hash BLOB,
+    send_at INTEGER,
+    edited_at INTEGER,
+    deleted_at INTEGER,
     not_before INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
@@ -70,6 +78,22 @@ CREATE TABLE IF NOT EXISTS chats (
     last_in_at INTEGER,
     last_out_at INTEGER,
     PRIMARY KEY (device_id, chat)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS reactions (
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    message TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    emoji TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (device_id, message, sender)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS votes (
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    message TEXT NOT NULL,
+    voter TEXT NOT NULL,
+    options TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (device_id, message, voter)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS hooks (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,

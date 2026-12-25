@@ -1,6 +1,6 @@
-//! The linked-device engine. This is the only file that knows the WhatsApp protocol library.
+//! The linked-device engine. Only this file, `actions`, `compose` and `read` know the WhatsApp protocol library.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,9 +14,9 @@ use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::store::{SqliteDatabase, SqliteDatabaseConfig};
 use whatsapp_rust::types::events::{Event, EventKind, InboundMessage};
+use whatsapp_rust::types::message::EditAttribute;
 use whatsapp_rust::types::presence::ReceiptType;
 use whatsapp_rust::version::fetch_latest_app_version;
-use whatsapp_rust::wacore::proto_helpers::{MessageExt, build_quote_context};
 use whatsapp_rust::wacore::version::WA_WEB_VERSION_STR;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{InboundDurabilityHook, Jid};
@@ -24,7 +24,8 @@ use whatsapp_rust::{InboundDurabilityHook, Jid};
 use crate::core::ApiError;
 use crate::ops::whatsapp::Action;
 
-use super::{Engine, Inbound, Link, LinkEvent, Outgoing, SendFailure, Sink};
+use super::compose::{Uploaded, compose};
+use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Sealed, SendFailure, Sink};
 
 const WATCHED: [EventKind; 10] = [
     EventKind::PairingQrCode,
@@ -111,6 +112,7 @@ pub async fn check(folder: &Path, wait: Duration) -> Result<Check> {
 
 struct Session {
     client: Arc<Client>,
+    uploaded: Uploaded,
     handle: tokio::sync::Mutex<Option<BotHandle>>,
 }
 
@@ -130,21 +132,28 @@ fn person(jid: &Jid, other: Option<&Jid>) -> String {
 }
 
 pub(super) fn readable(body: &wa::Message) -> Option<String> {
-    body.text_content().map(str::to_owned)
+    super::read::content(body).text().map(str::to_owned)
 }
 
 fn inbound(m: &InboundMessage) -> Inbound {
     let source = &m.info.source;
     let other = if source.is_from_me { source.recipient_alt.as_ref() } else { source.sender_alt.as_ref() };
-    let text = m.message.text_content().map(str::to_owned);
+    let (reply_to, mentions) = super::read::reply_to(&m.message);
+    let mut change = super::read::change(&m.message);
+    if let Some(Change::Revoke { by_admin, .. }) = &mut change {
+        *by_admin = m.info.edit == EditAttribute::AdminRevoke;
+    }
     Inbound {
         id: m.info.id.to_string(),
         chat: person(&source.chat, other.filter(|_| !source.is_group)),
         sender: person(&source.sender, source.sender_alt.as_ref()),
         from_me: source.is_from_me,
         name: m.info.push_name.to_string(),
-        kind: if text.is_some() { "text" } else { "other" }.into(),
-        text,
+        content: super::read::content(&m.message),
+        change,
+        reply_to,
+        mentions,
+        raw: Some(m.message.encode_to_vec()),
         at: m.info.timestamp.as_secs(),
     }
 }
@@ -225,7 +234,11 @@ impl Engine for Linked {
             .build()
             .await?;
         let client = bot.client();
-        Ok(Arc::new(Session { client, handle: tokio::sync::Mutex::new(Some(bot.spawn())) }))
+        Ok(Arc::new(Session {
+            client,
+            uploaded: Uploaded::default(),
+            handle: tokio::sync::Mutex::new(Some(bot.spawn())),
+        }))
     }
 
     async fn remove(&self, session: i32) -> Result<()> {
@@ -238,28 +251,34 @@ impl Engine for Linked {
     }
 }
 
-fn content(message: &Outgoing) -> wa::Message {
-    let mut out = wa::Message::default();
-    match &message.reply_to {
-        None => out.conversation = Some(message.text.clone()),
-        Some((id, author)) => {
-            let mut text = wa::message::ExtendedTextMessage::default();
-            text.text = Some(message.text.clone());
-            text.context_info = build_quote_context(id.as_str(), author.as_str(), &wa::Message::default()).into();
-            out.extended_text_message = text.into();
-        }
-    }
-    out
-}
-
 #[async_trait]
 impl Link for Session {
+    async fn prepare(&self, message: &Outgoing) -> Result<Vec<u8>, SendFailure> {
+        Ok(compose(&self.client, &self.uploaded, message).await?.encode_to_vec())
+    }
+
+    async fn download(&self, raw: &[u8], to: PathBuf) -> Result<(), ApiError> {
+        super::read::download(&self.client, raw, to).await
+    }
+
+    async fn unseal(&self, vote: Sealed) -> Option<Vec<String>> {
+        super::read::unseal(&self.client, vote).await
+    }
+
     async fn send(&self, message: &Outgoing) -> Result<(), SendFailure> {
         let permanent = |code, reason: String| SendFailure::Permanent { code, reason };
         let to: Jid = message.chat.parse().map_err(|_| permanent("INVALID_JID", "The address is not valid.".into()))?;
         let id =
             message.id.clone().try_into().map_err(|_| permanent("INVALID_ID", "The message id is empty.".into()))?;
-        let request = SendRequest::new(&to, content(message)).with_options(SendOptions::default().with_message_id(id));
+        let body = match &message.raw {
+            Some(raw) => wa::Message::decode_from_slice(raw).map_err(|e| permanent("BROKEN_MESSAGE", e.to_string()))?,
+            None => compose(&self.client, &self.uploaded, message).await?,
+        };
+        let mut options = SendOptions::default().with_message_id(id);
+        if let Some(seconds) = message.extras.disappearing_seconds {
+            options = options.with_ephemeral_expiration(seconds);
+        }
+        let request = SendRequest::new(&to, body).with_options(options);
         match self.client.send(request).await {
             Ok(_) => Ok(()),
             Err(e @ SendError::NoRecipientDevice(_)) => Err(permanent("NOT_ON_WHATSAPP", e.to_string())),

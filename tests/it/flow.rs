@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
+use kabar::content::Content;
 use kabar::core::{Core, NewDevice, NewMessage, Settings};
 use kabar::engine::fake::Fake;
 use kabar::http::router;
@@ -44,7 +45,16 @@ async fn until<F: Future<Output = bool>>(check: impl Fn() -> F) {
 }
 
 fn to(chat: &str, text: &str) -> NewMessage {
-    NewMessage { device: "shop".into(), chat: chat.into(), text: text.into(), reply_to: None, idempotency_key: None }
+    NewMessage {
+        device: "shop".into(),
+        chat: chat.into(),
+        content: Content::Text { text: text.into(), link_preview: false },
+        extras: Default::default(),
+        reply_to: None,
+        idempotency_key: None,
+        send_at: None,
+        metadata: None,
+    }
 }
 
 async fn state(core: &Core, id: &str) -> &'static str {
@@ -195,6 +205,6 @@ async fn the_http_api_is_closed_without_a_key_and_answers_like_gowa() {
         .await
         .unwrap();
     assert_eq!(other.status(), 409);
-    let local = call("/v1/messages", "", json!({ "to": "0812000", "text": "hello" })).await.unwrap();
+    let local = call("/v1/devices/shop/messages/text", "", json!({ "to": "0812000", "text": "hello" })).await.unwrap();
     assert_eq!(local.status(), 400);
 }

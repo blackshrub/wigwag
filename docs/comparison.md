@@ -20,17 +20,17 @@ States: **ahead** and **level** are shown by a test or a number. **behind** mean
 
 ## Speed
 
-Measured on 25 December 2026 with `bench/gateways/run.mjs`: both on the same machine (64 cores, in use by other work), no number linked,
-five rounds, middle value. The load is `GET /devices` with a login, from 64 connections.
+Measured on 25 December 2026 with `bench/gateways/run.mjs`: both on the same machine (64 cores, most of them busy with
+other work at that moment, which slows both), no number linked, three rounds, middle value. The load is `GET /devices` with a login, from 64 connections.
 
 | Part | GOWA | Kabar | State |
 | --- | --- | --- | --- |
-| Requests per second | 96,123 | 101,326 | ahead |
-| Slowest 1% of requests | 3.11 ms | 1.50 ms | ahead |
-| Memory after start | 42.8 MB | 16.9 MB | ahead |
-| Memory after the load | 61.0 MB | 19.6 MB | ahead |
-| Ready after start | 180 ms | 177 ms | level |
-| Program size | 44.5 MB | 34.6 MB | ahead |
+| Requests per second | 70,819 | 90,678 | ahead |
+| Slowest 1% of requests | 6.41 ms | 4.03 ms | ahead |
+| Memory after start | 42.6 MB | 21.3 MB | ahead |
+| Memory after the load | 60.7 MB | 24.4 MB | ahead |
+| Ready after start | 240 ms | 205 ms | ahead |
+| Program size | 44.5 MB | 38.7 MB | ahead |
 | Sending, receiving and media | not measured | not measured | needs a linked number |
 
 The first run of this comparison went to GOWA: 82,599 requests per second against its 99,872, and 48 ms for the slowest 1% against 2.97 ms.
@@ -49,21 +49,32 @@ uses more than that cannot switch yet. "fake WhatsApp only" means a test calls e
 | --- | --- | --- | --- |
 | Health, app, metrics | 4 | 1 | behind |
 | Devices | 20 | 7 | behind |
-| Send | 26 | 1 (text) | behind |
-| Message actions | 13 | 13 | fake WhatsApp only |
+| Send | 26 | 24 kinds of message and one general route. No blast, no repeating schedule | ahead on kinds, behind on blasts (fake WhatsApp only) |
+| Message actions | 13 | 18, with forward, cancel, vote counts and file download | fake WhatsApp only |
 | User and contacts | 19 | 20 | fake WhatsApp only |
 | Chats, labels, quick replies | 14 | 20 | fake WhatsApp only |
 | Groups and communities | 22 | 34 | fake WhatsApp only |
 | Channels | 13 | 18 | fake WhatsApp only |
 | Calls | 10 | 0 | behind |
 | Chatwoot | 5 | 0 | behind |
-| Files and API keys | none | 4 | ahead |
-| Message status by id, message list by state | none | `/v1/messages` | ahead |
+| Files and API keys | none | 5 | ahead |
+| Status of one message by id | none | `/v1/devices/{device}/messages/{id}` | ahead |
 | Event stream over plain HTTP | WebSocket only | `/v1/events` | level |
+
+## Files
+
+Every kind of message takes its file as a link, base64, a form upload or the id of a stored file. A file WhatsApp cannot show is converted:
+WebP pictures to JPEG, WebM and GIF to MP4, any sound to a voice note with its waveform, and pictures or clips to stickers. The
+original is stored once, and one conversion and one upload serve everyone who gets it. Links to addresses inside the own network are
+refused, except for hosts named in `KABAR_MEDIA_HOSTS`.
+
+What the tests show: 16 real files reach the fake WhatsApp in the right format, and 27 messages built for the real protocol read back
+the same. What they do not show is a phone that receives them. That needs a linked number. Files to a channel answer with a clear
+error, because channels take files without encryption and that upload is not written yet.
 
 ## Beyond the routes
 
-GOWA has these and Kabar does not yet: dashboard, scheduled and repeating sends, CSV blast, OAuth for the MCP server, voice and video
-calls, per-device webhooks and proxy, webhook event and chat filters per device, media storage on disk or S3, stickers and media
-compression, status updates, interactive messages, auto reply, auto read, call rejection, full history sync, PostgreSQL, Prometheus
+GOWA has these and Kabar does not yet: dashboard, repeating sends, CSV blast, OAuth for the MCP server, voice and video
+calls, per-device webhooks and proxy, webhook event and chat filters per device, media storage on S3, files to channels, status
+updates, auto reply, auto read, call rejection, full history sync, PostgreSQL, Prometheus
 metrics, base path, an n8n node, Docker images for ARM and AMD64. All of them are **behind** today and on the list to build.

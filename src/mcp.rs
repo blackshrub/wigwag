@@ -107,7 +107,7 @@ fn tool(op: &Op) -> Value {
 
 async fn call(registry: &Registry, core: Arc<Core>, caller: Caller, params: &Value) -> Result<Value, Refusal> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
-    let op = registry.ops().iter().find(|op| tool_name(op) == name);
+    let op = registry.ops().iter().find(|op| op.is_tool && tool_name(op) == name);
     let op = op.ok_or_else(|| Refusal::new(StatusCode::OK, -32602, format!("There is no tool \"{name}\".")))?;
     let input = params.get("arguments").and_then(Value::as_object).cloned().unwrap_or_default();
     Ok(match registry.call(op, core, caller, None, input).await {
@@ -152,7 +152,9 @@ async fn result(
         "tools/list" => {
             let areas: Option<Vec<&str>> = choice.areas.as_deref().map(|a| a.split(',').map(str::trim).collect());
             let shown = registry.ops().iter().filter(|op| {
-                caller.may(op.scope).is_ok() && areas.as_ref().is_none_or(|areas| areas.contains(&op.area()))
+                op.is_tool
+                    && caller.may(op.scope).is_ok()
+                    && areas.as_ref().is_none_or(|areas| areas.contains(&op.area()))
             });
             let mut list = json!({ "tools": shown.map(tool).collect::<Vec<_>>() });
             if current {

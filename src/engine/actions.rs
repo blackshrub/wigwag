@@ -674,8 +674,13 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
 
         A::Edit(a) => {
             let target = Target::of(a.key)?;
-            let mut body = wa::Message::default();
-            body.conversation = Some(a.text);
+            // A file keeps everything and gets a new caption. Anything else is text.
+            let file = a.raw.as_deref().and_then(|raw| super::read::with_caption(raw, &a.text));
+            let body = file.unwrap_or_else(|| {
+                let mut body = wa::Message::default();
+                body.conversation = Some(a.text);
+                body
+            });
             sent(client.edit_message(EditRequest::new(target.get()?, body)).await.map_err(failed)?)
         }
         A::Revoke(a) => sent(client.revoke_message(&Target::of(a.key)?.get()?).await.map_err(failed)?),

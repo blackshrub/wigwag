@@ -9,7 +9,9 @@ use super::types::{Address, Key as MessageKey, Media, Sent};
 use super::whatsapp::{DeleteForMe, Edit, MarkRead, PinMessage, React, Revoke, Star};
 use super::{Context, DONE, Done, Nothing, Op, Scope, Verb, op};
 use crate::access::{Key, NewKey};
+use crate::content::{self, Content, Extras, SendAny};
 use crate::core::{ApiError, Device, Login, Message, NewDevice, NewMessage, now};
+use crate::engine::Change;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -48,14 +50,31 @@ struct PairCode {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SendText {
+struct Forward {
+    id: String,
+    /// Phone number with country code, or the address of a group or channel.
     to: Address,
-    text: String,
-    /// The id of the message this one answers.
-    reply_to: Option<String>,
-    /// Wait up to this many seconds for WhatsApp's answer. Without it the reply comes as soon as the message is safe on disk.
+    /// Your own data about the new message.
+    metadata: Option<serde_json::Value>,
+    /// Wait up to this many seconds for WhatsApp's answer.
     #[serde(default)]
     wait_seconds: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OneFile {
+    id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct FileInfo {
+    id: String,
+    name: Option<String>,
+    mime: String,
+    size: u64,
+    /// Where to download it, with the same API key.
+    url: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -163,13 +182,60 @@ async fn mark(cx: Context, id: String, played: bool) -> Result<Done, ApiError> {
     cx.core.act(&cx.device, MarkRead { chat: key.chat, sender, ids: vec![key.id], played }).await
 }
 
-async fn own(cx: &Context, id: &str) -> Result<MessageKey, ApiError> {
-    let (key, _) = target(cx, id).await?;
-    if key.from_me {
-        Ok(key)
-    } else {
-        Err(ApiError::new(403, "NOT_YOUR_MESSAGE", "Only messages sent by this number can be edited."))
+/// WhatsApp does not send our own changes back to us, so they are written down here.
+async fn note(cx: &Context, sent: &Sent, m: &Message, change: Change) -> Result<(), ApiError> {
+    cx.core.note_change(&cx.device, sent.id.clone(), &m.chat, change).await
+}
+
+async fn react(cx: &Context, id: String, emoji: String) -> Result<Sent, ApiError> {
+    let (key, m) = target(cx, &id).await?;
+    let sent = cx.core.act(&cx.device, React { key, emoji: emoji.clone() }).await?;
+    note(cx, &sent, &m, Change::Reaction { target: id, emoji }).await?;
+    Ok(sent)
+}
+
+async fn forward(cx: &Context, i: Forward) -> Result<Message, ApiError> {
+    let refuse = |text: &str| ApiError::new(422, "CANNOT_FORWARD", text);
+    let m = cx.core.message(&cx.device, &i.id).await?;
+    let mut content = m.content.ok_or_else(|| refuse("The content of this message is gone."))?;
+    match &content {
+        Content::Image { view_once: true, .. } | Content::Video { view_once: true, .. } => {
+            return Err(refuse("A view once message cannot be forwarded."));
+        }
+        Content::Other { .. } | Content::Choice { .. } | Content::Album { .. } => {
+            return Err(refuse("This kind of message cannot be forwarded. The pictures of an album can, one by one."));
+        }
+        _ => {}
     }
+    if content.file().is_some() {
+        let media = cx.core.message_file(&cx.device, &i.id).await?;
+        if let Some(file) = content.files().into_iter().next() {
+            *file = media;
+        }
+    }
+    let new = NewMessage {
+        device: cx.device.clone(),
+        chat: i.to.0,
+        content,
+        extras: Extras { forwarded: true, ..Extras::default() },
+        reply_to: None,
+        idempotency_key: cx.idempotency_key.clone(),
+        send_at: None,
+        metadata: i.metadata,
+    };
+    deliver(cx, new, i.wait_seconds).await
+}
+
+async fn described(cx: &Context, media: Media) -> Result<FileInfo, ApiError> {
+    let none = || ApiError::new(404, "MEDIA_NOT_FOUND", "There is no such file.");
+    let id = media.id.ok_or_else(none)?;
+    let path = cx.core.media.path(&id).ok_or_else(none)?;
+    let size = tokio::fs::metadata(&path).await.map_err(|_| none())?.len();
+    let mime = match media.mime {
+        Some(mime) => mime,
+        None => cx.core.media.kind(&path).await?.unwrap_or("application/octet-stream").into(),
+    };
+    Ok(FileInfo { url: format!("/v1/media/{id}"), id, name: media.name, mime, size })
 }
 
 fn devices() -> Vec<Op> {
@@ -250,32 +316,95 @@ fn devices() -> Vec<Op> {
     ]
 }
 
+async fn deliver(cx: &Context, new: NewMessage, wait: u64) -> Result<Message, ApiError> {
+    let sent = cx.core.send(new).await?;
+    if wait == 0 {
+        return Ok(sent);
+    }
+    let parts = sent.parts;
+    let done = cx.core.settle(&cx.device, &sent.id, Duration::from_secs(wait.min(60))).await?;
+    Ok(Message { parts, ..done })
+}
+
+/// One operation for every kind of message.
+fn sending() -> Vec<Op> {
+    macro_rules! send {
+        ($name:literal, $path:literal, $summary:literal, $Send:ident) => {
+            op($name, Verb::Post, $path, Scope::Send, $summary.trim_ascii(), |cx, i: content::$Send| async move {
+                let (new, wait) = i.split(cx.device.clone(), cx.idempotency_key.clone());
+                deliver(&cx, new, wait).await
+            })
+            .status(202)
+        };
+    }
+    content::each_kind!(send)
+}
+
 fn messages() -> Vec<Op> {
     use Scope::{Delete as Remove, Manage, Read, Send};
     use Verb::{Delete, Get, Post, Put};
     vec![
         op(
-            "messages.send_text",
+            "messages.send",
             Post,
-            "/devices/{device}/messages/text",
+            "/devices/{device}/messages",
             Send,
-            "Send a text message to a person, group or channel.",
-            |cx, i: SendText| async move {
-                let new = NewMessage {
-                    device: cx.device.clone(),
-                    chat: i.to.0,
-                    text: i.text,
-                    reply_to: i.reply_to,
-                    idempotency_key: cx.idempotency_key,
-                };
-                let sent = cx.core.send(new).await?;
-                if i.wait_seconds == 0 {
-                    return Ok(sent);
-                }
-                cx.core.settle(&cx.device, &sent.id, Duration::from_secs(i.wait_seconds.min(60))).await
+            "Send a message of any kind. `type` says which one.",
+            |cx, i: SendAny| async move {
+                let (new, wait) = i.split(cx.device.clone(), cx.idempotency_key.clone());
+                deliver(&cx, new, wait).await
             },
         )
+        .status(202)
+        .not_a_tool(),
+        op(
+            "messages.cancel",
+            Post,
+            "/devices/{device}/messages/{id}/cancel",
+            Send,
+            "Take back a message that is still waiting to be sent.",
+            |cx, i: OneMessage| async move { cx.core.cancel(&cx.device, &i.id).await },
+        ),
+        op(
+            "messages.forward",
+            Post,
+            "/devices/{device}/messages/{id}/forward",
+            Send,
+            "Forward a message with its files to another chat.",
+            |cx, i: Forward| async move { forward(&cx, i).await },
+        )
         .status(202),
+        op(
+            "messages.file",
+            Get,
+            "/devices/{device}/messages/{id}/file",
+            Read,
+            "Download the file of a message.",
+            |cx, i: OneMessage| async move {
+                let media = cx.core.message_file(&cx.device, &i.id).await?;
+                described(&cx, media).await
+            },
+        )
+        .file(),
+        op(
+            "messages.reactions",
+            Get,
+            "/devices/{device}/messages/{id}/reactions",
+            Read,
+            "List who reacted to a message and with what.",
+            |cx, i: OneMessage| async move {
+                cx.core.message(&cx.device, &i.id).await?;
+                cx.core.reactions(&cx.device, &i.id)
+            },
+        ),
+        op(
+            "messages.votes",
+            Get,
+            "/devices/{device}/messages/{id}/votes",
+            Read,
+            "Count the votes of a poll or quiz, or the answers to an event.",
+            |cx, i: OneMessage| async move { cx.core.votes(&cx.device, &i.id).await },
+        ),
         op(
             "messages.list",
             Get,
@@ -304,8 +433,17 @@ fn messages() -> Vec<Op> {
             Send,
             "Change the text of a sent message. WhatsApp allows this for 15 minutes.",
             |cx, i: EditMessage| async move {
-                let key = own(&cx, &i.id).await?;
-                cx.core.act(&cx.device, Edit { key, text: i.text }).await
+                let (key, m) = target(&cx, &i.id).await?;
+                if !key.from_me {
+                    let text = "Only messages sent by this number can be edited.";
+                    return Err(ApiError::new(403, "NOT_YOUR_MESSAGE", text));
+                }
+                let caption = m.content.as_ref().and_then(Content::file).is_some();
+                let raw = if caption { cx.core.raw_message(&cx.device, &i.id)? } else { None };
+                let sent = cx.core.act(&cx.device, Edit { key, text: i.text.clone(), raw }).await?;
+                let content = Box::new(Content::Text { text: i.text, link_preview: false });
+                note(&cx, &sent, &m, Change::Edit { target: i.id, content }).await?;
+                Ok(sent)
             },
         ),
         op(
@@ -315,8 +453,11 @@ fn messages() -> Vec<Op> {
             Remove,
             "Delete a message for everyone. Group admins can delete messages of others.",
             |cx, i: OneMessage| async move {
-                let (key, _) = target(&cx, &i.id).await?;
-                cx.core.act(&cx.device, Revoke { key }).await
+                let (key, m) = target(&cx, &i.id).await?;
+                let by_admin = !key.from_me;
+                let sent = cx.core.act(&cx.device, Revoke { key }).await?;
+                note(&cx, &sent, &m, Change::Revoke { target: i.id, by_admin }).await?;
+                Ok(sent)
             },
         ),
         op(
@@ -336,10 +477,7 @@ fn messages() -> Vec<Op> {
             "/devices/{device}/messages/{id}/reaction",
             Send,
             "React to a message with an emoji.",
-            |cx, i: ReactToMessage| async move {
-                let (key, _) = target(&cx, &i.id).await?;
-                cx.core.act(&cx.device, React { key, emoji: i.emoji }).await
-            },
+            |cx, i: ReactToMessage| async move { react(&cx, i.id, i.emoji).await },
         ),
         op(
             "messages.unreact",
@@ -347,10 +485,7 @@ fn messages() -> Vec<Op> {
             "/devices/{device}/messages/{id}/reaction",
             Send,
             "Take a reaction back.",
-            |cx, i: OneMessage| async move {
-                let (key, _) = target(&cx, &i.id).await?;
-                cx.core.act(&cx.device, React { key, emoji: String::new() }).await
-            },
+            |cx, i: OneMessage| async move { react(&cx, i.id, String::new()).await },
         ),
         op(
             "messages.star",
@@ -416,7 +551,7 @@ fn messages() -> Vec<Op> {
 }
 
 fn files_and_keys() -> Vec<Op> {
-    use Scope::{Admin, Send};
+    use Scope::{Admin, Read, Send};
     use Verb::{Delete, Get, Post};
     vec![
         op(
@@ -433,6 +568,11 @@ fn files_and_keys() -> Vec<Op> {
             },
         )
         .status(201),
+        op("media.get", Get, "/media/{id}", Read, "Download a stored file.", |cx, i: OneFile| async move {
+            let media = Media { id: Some(i.id), ..Media::default() };
+            described(&cx, media).await
+        })
+        .file(),
         op(
             "keys.list",
             Get,
@@ -484,5 +624,5 @@ fn files_and_keys() -> Vec<Op> {
 }
 
 pub fn ops() -> Vec<Op> {
-    [devices(), messages(), files_and_keys()].into_iter().flatten().collect()
+    [devices(), sending(), messages(), files_and_keys()].into_iter().flatten().collect()
 }

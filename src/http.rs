@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, Device, Login, NewDevice, NewMessage};
 use crate::ops::Scope;
 
@@ -69,8 +70,6 @@ pub fn router(core: Arc<Core>) -> Router {
         .route("/devices/{id}/logout", post(logout))
         .route("/devices/{id}/status", get(status))
         .route("/send/message", post(send_message))
-        .route("/v1/messages", get(list_messages).post(create_message))
-        .route("/v1/messages/{id}", get(get_message))
         .route("/v1/events", get(events))
         .with_state(core.clone())
         .nest("/v1", crate::ops::rest::router(registry.clone(), core.clone()))
@@ -81,8 +80,7 @@ pub fn router(core: Arc<Core>) -> Router {
                 if let Some(caller) = core.access.caller(request.headers()) {
                     // The routes below know nothing about permissions yet, so they stay with the owner.
                     let path = request.uri().path();
-                    let knows = path == "/mcp"
-                        || (path.starts_with("/v1/") && !path.starts_with("/v1/messages") && path != "/v1/events");
+                    let knows = path == "/mcp" || (path.starts_with("/v1/") && path != "/v1/events");
                     if !knows && let Err(e) = caller.may(Scope::Admin) {
                         return e.into_response();
                     }
@@ -233,9 +231,12 @@ async fn send_message(
         .send(NewMessage {
             device: device.clone(),
             chat: b.phone,
-            text: b.message,
+            content: Content::Text { text: b.message, link_preview: false },
+            extras: Extras::default(),
             reply_to: b.reply_message_id.filter(|r| !r.is_empty()),
             idempotency_key: key_of(&headers),
+            send_at: None,
+            metadata: None,
         })
         .await?;
     let m = core.settle(&device, &sent.id, Duration::from_secs(20)).await?;
@@ -250,49 +251,6 @@ async fn send_message(
         _ => format!("Message sent to {}", m.chat),
     };
     done("Success", json!({ "message_id": m.id, "status": text, "state": m.state }))
-}
-
-#[derive(Deserialize)]
-struct CreateMessage {
-    device: Option<String>,
-    to: String,
-    text: String,
-    reply_to: Option<String>,
-}
-
-/// Answers as soon as the message is on disk. Follow it with `GET /v1/messages/{id}`, the event stream or a webhook.
-async fn create_message(
-    State(core): App,
-    headers: HeaderMap,
-    Body(b): Body<CreateMessage>,
-) -> Result<Response, ApiError> {
-    let device = device_of(&core, &headers, b.device)?;
-    let new = NewMessage { device, chat: b.to, text: b.text, reply_to: b.reply_to, idempotency_key: key_of(&headers) };
-    Ok((StatusCode::ACCEPTED, Json(core.send(new).await?)).into_response())
-}
-
-async fn get_message(
-    State(core): App,
-    Path(id): Path<String>,
-    Query(q): Query<Selector>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    let device = device_of(&core, &headers, q.device_id)?;
-    Ok(Json(core.message(&device, &id).await?).into_response())
-}
-
-#[derive(Deserialize)]
-struct Page {
-    device_id: Option<String>,
-    chat: Option<String>,
-    before: Option<i64>,
-    limit: Option<i64>,
-}
-
-async fn list_messages(State(core): App, Query(q): Query<Page>, headers: HeaderMap) -> Answer {
-    let device = device_of(&core, &headers, q.device_id)?;
-    let (data, next) = core.messages(&device, q.chat, q.before, q.limit.unwrap_or(50)).await?;
-    Ok(Json(json!({ "data": data, "next_before": next })))
 }
 
 /// Everything that happens, live. After a gap the stream sends `resync`: read the current state again.

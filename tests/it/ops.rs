@@ -1,71 +1,9 @@
 //! Every operation, called over HTTP against the engine without WhatsApp. An operation without a line here fails the test.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
-use kabar::core::{Core, Settings};
-use kabar::engine::fake::Fake;
-use kabar::http::router;
-use kabar::store::Store;
+use crate::common::Api;
 use serde_json::{Value, json};
-use tempfile::TempDir;
-
-struct Api {
-    base: String,
-    http: reqwest::Client,
-    called: BTreeSet<String>,
-    _dir: TempDir,
-}
-
-impl Api {
-    async fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let settings = Settings {
-            owner_secrets: vec!["owner".into()],
-            new_chats_per_minute: 100,
-            answer_within: 30,
-            ..Default::default()
-        };
-        let store = Store::open(&dir.path().join("t.db")).unwrap();
-        let core = Core::start(store, Arc::new(Fake::default()), settings).await.unwrap();
-        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", socket.local_addr().unwrap());
-        tokio::spawn(async { axum::serve(socket, router(core)).await });
-        Self { base, http: reqwest::Client::new(), called: BTreeSet::new(), _dir: dir }
-    }
-
-    async fn ask(&self, key: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
-        let method = method.parse().unwrap();
-        let request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(key);
-        let request = if body.is_null() { request } else { request.json(&body) };
-        let answer = request.send().await.unwrap();
-        (answer.status().as_u16(), answer.json().await.unwrap_or_default())
-    }
-
-    /// Calls an operation by name, with the route taken from the registry.
-    async fn call(&mut self, name: &str, mut input: Value) -> Value {
-        let registry = kabar::ops::all();
-        let op = registry.find(name).unwrap_or_else(|| panic!("no operation {name}"));
-        let mut path = format!("/v1{}", op.path.replace("{device}", "shop"));
-        let mut body = input.as_object_mut().map(std::mem::take).unwrap_or_default();
-        for field in op.path.split('{').skip(1).filter_map(|p| p.split('}').next()).filter(|f| *f != "device") {
-            let value = body.remove(field).unwrap_or_else(|| panic!("{name} needs {field}"));
-            let text = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-            path = path.replace(&format!("{{{field}}}"), &text);
-        }
-        let bare = matches!(op.verb.name(), "get" | "delete");
-        if bare && !body.is_empty() {
-            let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-            let query: Vec<(String, String)> = body.iter().map(|(k, v)| (k.clone(), text(v))).collect();
-            path = format!("{path}?{}", serde_urlencoded::to_string(query).unwrap());
-        }
-        let body = if bare { Value::Null } else { Value::Object(body) };
-        let (status, answer) = self.ask("owner", &op.verb.name().to_uppercase(), &path, body).await;
-        assert_eq!(status, op.status, "{name}: {answer}");
-        self.called.insert(name.into());
-        answer
-    }
-}
 
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
@@ -92,6 +30,7 @@ async fn every_operation_answers() {
     assert_eq!(api.call("messages.list", json!({ "chat": friend, "limit": 10 })).await["messages"][0]["id"], id);
     assert_eq!(api.call("messages.get", json!({ "id": id })).await["text"], "Hello");
     api.call("messages.edit", json!({ "id": id, "text": "Hello there" })).await;
+    assert_eq!(api.call("messages.get", json!({ "id": id })).await["text"], "Hello there");
     api.call("messages.react", json!({ "id": id, "emoji": "👍" })).await;
     for name in ["unreact", "star", "unstar", "pin", "unpin", "delete_for_me", "revoke"] {
         api.call(&format!("messages.{name}"), json!({ "id": id })).await;
@@ -104,8 +43,59 @@ async fn every_operation_answers() {
         api.called.insert(format!("messages.{name}"));
     }
 
+    // What each kind looks like at WhatsApp is checked in tests/content.rs.
+    let file = json!({ "base64": PNG });
+    let button = json!({ "type": "reply", "id": "y", "text": "Yes" });
+    let card = json!({ "file": file, "text": "One", "buttons": [button] });
+    for (kind, mut body) in [
+        ("send", json!({ "type": "text", "text": "Hello" })),
+        ("send_link", json!({ "url": "https://localhost/x", "title": "A", "description": "B" })),
+        ("send_image", json!({ "file": file })),
+        ("send_document", json!({ "file": file })),
+        ("send_sticker", json!({ "file": file })),
+        ("send_location", json!({ "latitude": 1, "longitude": 2 })),
+        ("send_live_location", json!({ "latitude": 1, "longitude": 2 })),
+        ("send_contacts", json!({ "contacts": [{ "name": "Ana", "phone": friend }] })),
+        ("send_poll", json!({ "question": "Tea?", "options": ["Yes", "No"] })),
+        ("send_quiz", json!({ "question": "1 + 1?", "options": ["2", "3"], "correct": "2" })),
+        ("send_event", json!({ "name": "Opening", "starts_at": 4102444800i64 })),
+        ("send_list", json!({ "text": "a", "button": "b", "sections": [{ "rows": [{ "id": "1", "title": "One" }] }] })),
+        ("send_buttons", json!({ "text": "Sure?", "buttons": [button] })),
+        ("send_carousel", json!({ "text": "Offers", "cards": [card, card] })),
+        ("send_product", json!({ "owner": friend, "product_id": "9", "title": "Bag", "file": file })),
+        ("send_album", json!({ "items": [{ "file": file }, { "file": file }] })),
+        ("request_phone", json!({})),
+    ] {
+        body["to"] = friend.into();
+        assert_eq!(api.call(&format!("messages.{kind}"), body).await["from_me"], true);
+    }
+    let poll =
+        api.call("messages.send_poll", json!({ "to": friend, "question": "Tea?", "options": ["Yes", "No"] })).await;
+    assert_eq!(api.call("messages.votes", json!({ "id": poll["id"] })).await[0]["count"], 0);
+    assert_eq!(api.call("messages.reactions", json!({ "id": id })).await, json!([]));
+    let later = json!({ "to": friend, "text": "Later", "send_at": 4102444800i64 });
+    assert_eq!(api.ask("owner", "POST", "/v1/devices/shop/messages/text", later).await.0, 400, "more than a year away");
+    let later = json!({ "to": friend, "text": "Later", "send_at": kabar::core::now() + 600 });
+    let later = api.call("messages.send_text", later).await["id"].clone();
+    assert_eq!(api.call("messages.cancel", json!({ "id": later })).await["error_code"], "CANCELLED");
+    let forwarded = api.call("messages.forward", json!({ "id": poll["id"], "to": friend })).await;
+    assert_eq!(forwarded["kind"], "poll");
+    let image = api.call("messages.send_image", json!({ "to": friend, "file": file })).await;
+    api.call("messages.file", json!({ "id": image["id"] })).await;
+    api.call("media.get", json!({ "id": image["content"]["file"]["id"] })).await;
+    // These start from sound and video, which ffmpeg makes in tests/content.rs.
+    for kind in ["video", "gif", "video_note", "voice", "audio"] {
+        let path = format!("/v1/devices/shop/messages/{}", kind.replace('_', "-"));
+        let (status, answer) =
+            api.ask("owner", "POST", &path, json!({ "to": friend, "file": { "base64": "JVBERi0=" } })).await;
+        assert_eq!((status, &answer["error"]["code"]), (415, &json!("MEDIA_UNSUPPORTED")), "{kind}: {answer}");
+        api.called.insert(format!("messages.send_{kind}"));
+    }
+
     let group = api.call("groups.create", json!({ "name": "Team", "participants": [friend] })).await["id"].clone();
     assert_eq!(api.call("groups.list", json!({})).await[0]["name"], "Team");
+    let invite = json!({ "to": friend, "group": group, "code": "AbCdEf", "name": "Team" });
+    api.call("messages.send_group_invite", invite).await;
     api.call("groups.rename", json!({ "group": group, "name": "Crew" })).await;
     api.call("groups.describe", json!({ "group": group, "description": "Work" })).await;
     api.call("groups.settings", json!({ "group": group, "only_admins_send": true })).await;
@@ -286,7 +276,12 @@ async fn the_description_and_the_tools_list_every_operation() {
         api.ask("owner", "POST", "/mcp", rpc("initialize", json!({ "protocolVersion": "2025-06-18" }))).await;
     assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
     let (_, tools) = api.ask("owner", "POST", "/mcp", rpc("tools/list", json!({}))).await;
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), count);
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), count - 1);
+    for tool in tools {
+        // Language models refuse a tool whose input has several forms.
+        assert!(tool["inputSchema"].get("oneOf").is_none(), "{}", tool["name"]);
+    }
     let (_, few) = api.ask("owner", "POST", "/mcp?areas=devices", rpc("tools/list", json!({}))).await;
     assert!(few["result"]["tools"].as_array().unwrap().len() < 10);
     let create = rpc("tools/call", json!({ "name": "devices_create", "arguments": { "id": "shop" } }));

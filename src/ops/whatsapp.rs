@@ -401,7 +401,7 @@ actions! {
     }
     parts {
         /// Change the text of a message this number sent.
-        Edit { key: Key, text: String } -> Sent;
+        Edit { key: Key, text: String, raw: Option<Vec<u8>> } -> Sent;
         /// Delete a message for everyone.
         Revoke { key: Key } -> Sent;
         /// Delete a message on the devices of this number only.

@@ -13,6 +13,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
+use crate::convert::kind_in;
 use crate::core::ApiError;
 use crate::ops::types::Media;
 
@@ -60,14 +61,18 @@ fn is_private(ip: IpAddr) -> bool {
     }
 }
 
+/// The hosts inside the own network that the owner allows by name.
+type Trusted = Arc<Vec<String>>;
+
 /// Looks names up like the system does and drops private answers, so the check and the connection use one address.
-struct PublicOnly;
+struct PublicOnly(Trusted);
 
 impl Resolve for PublicOnly {
     fn resolve(&self, name: Name) -> Resolving {
+        let trusted = self.0.iter().any(|h| h.eq_ignore_ascii_case(name.as_str()));
         Box::pin(async move {
             let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let public: Vec<SocketAddr> = found.filter(|a| !is_private(a.ip())).collect();
+            let public: Vec<SocketAddr> = found.filter(|a| trusted || !is_private(a.ip())).collect();
             if public.is_empty() {
                 return Err(format!("{} is inside a private network", name.as_str()).into());
             }
@@ -76,26 +81,29 @@ impl Resolve for PublicOnly {
     }
 }
 
-fn allowed(url: &reqwest::Url) -> Result<(), String> {
+fn allowed(url: &reqwest::Url, trusted: &Trusted) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("only http and https addresses work".into());
     }
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
     match host.parse::<IpAddr>() {
-        Ok(ip) if is_private(ip) => Err(format!("{host} is inside a private network")),
+        Ok(ip) if is_private(ip) && !trusted.iter().any(|h| h == host) => {
+            Err(format!("{host} is inside a private network"))
+        }
         _ => Ok(()),
     }
 }
 
 /// An HTTP client for addresses that callers choose.
-fn outside() -> reqwest::Result<reqwest::Client> {
-    let hops = reqwest::redirect::Policy::custom(|hop| match allowed(hop.url()) {
+fn outside(trusted: &Trusted) -> reqwest::Result<reqwest::Client> {
+    let known = trusted.clone();
+    let hops = reqwest::redirect::Policy::custom(move |hop| match allowed(hop.url(), &known) {
         _ if hop.previous().len() > 5 => hop.error("too many redirects"),
         Ok(()) => hop.follow(),
         Err(why) => hop.error(why),
     });
     reqwest::Client::builder()
-        .dns_resolver(Arc::new(PublicOnly))
+        .dns_resolver(Arc::new(PublicOnly(trusted.clone())))
         .redirect(hops)
         .no_proxy()
         .connect_timeout(Duration::from_secs(10))
@@ -113,7 +121,10 @@ pub fn kind_of(head: &[u8]) -> Option<&'static str> {
         _ if at(0, b"RIFF") && at(8, b"WEBP") => "image/webp",
         _ if at(0, b"RIFF") && at(8, b"WAVE") => "audio/wav",
         _ if at(0, b"OggS") => "audio/ogg; codecs=opus",
-        _ if at(0, b"ID3") || at(0, b"\xff\xfb") || at(0, b"\xff\xf3") => "audio/mpeg",
+        _ if at(0, b"ID3") => "audio/mpeg",
+        _ if at(0, b"\xff") && head.get(1).is_some_and(|b| b & 0xe6 == 0xe2) => "audio/mpeg",
+        _ if at(0, b"\xff\xf1") || at(0, b"\xff\xf9") => "audio/aac",
+        _ if at(0, b"#!AMR") => "audio/amr",
         _ if at(0, b"fLaC") => "audio/flac",
         _ if at(4, b"ftypM4A") => "audio/mp4",
         _ if at(4, b"ftypqt") => "video/quicktime",
@@ -121,6 +132,7 @@ pub fn kind_of(head: &[u8]) -> Option<&'static str> {
         _ if at(4, b"ftyp") => "video/mp4",
         _ if at(0, b"\x1aE\xdf\xa3") => "video/webm",
         _ if at(0, b"%PDF") => "application/pdf",
+        _ if at(0, b"PK\x03\x04") => "application/zip",
         _ => return None,
     })
 }
@@ -128,12 +140,15 @@ pub fn kind_of(head: &[u8]) -> Option<&'static str> {
 pub struct MediaStore {
     folder: PathBuf,
     http: reqwest::Client,
+    trusted: Trusted,
 }
 
 impl MediaStore {
-    pub fn open(folder: PathBuf) -> anyhow::Result<Self> {
+    /// Files are never fetched from inside the own network, except from the hosts named in `trusted`.
+    pub fn open(folder: PathBuf, trusted: Vec<String>) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&folder)?;
-        Ok(Self { folder, http: outside()? })
+        let trusted = Arc::new(trusted);
+        Ok(Self { folder, http: outside(&trusted)?, trusted })
     }
 
     /// Two letters of the hash as a folder keeps every folder small.
@@ -149,8 +164,26 @@ impl MediaStore {
         self.keep(part, written.map(|()| id)).await
     }
 
-    fn part(&self) -> PathBuf {
+    pub fn part(&self) -> PathBuf {
         self.folder.join(format!("{}.part", uuid::Uuid::new_v4().simple()))
+    }
+
+    /// Takes over a file that was written next to the stored ones.
+    pub async fn adopt(&self, part: PathBuf) -> Result<String, ApiError> {
+        let from = part.clone();
+        let hashed = tokio::task::spawn_blocking(move || {
+            let (mut hash, mut file) = (Sha256::new(), std::fs::File::open(from)?);
+            let mut piece = vec![0u8; 256 * 1024];
+            loop {
+                match std::io::Read::read(&mut file, &mut piece)? {
+                    0 => break,
+                    read => hash.update(&piece[..read]),
+                }
+            }
+            Ok(hex::encode(hash.finalize()))
+        });
+        let hashed = hashed.await.map_err(anyhow::Error::from)?;
+        self.keep(part, hashed).await
     }
 
     /// A file appears under its hash only when it is complete.
@@ -171,7 +204,7 @@ impl MediaStore {
 
     async fn fetch(&self, url: &str) -> Result<String, ApiError> {
         let url: reqwest::Url = url.parse().map_err(|_| bad(format!("\"{url}\" is not a web address.")))?;
-        allowed(&url).map_err(|why| bad(format!("This file cannot be fetched: {why}.")))?;
+        allowed(&url, &self.trusted).map_err(|why| bad(format!("This file cannot be fetched: {why}.")))?;
         let host = url.host_str().unwrap_or_default().to_owned();
         let unreachable = |e: reqwest::Error| {
             let mut why: &dyn std::error::Error = &e;
@@ -210,8 +243,35 @@ impl MediaStore {
         self.keep(part, flushed.map(|()| hex::encode(hash.finalize()))).await
     }
 
+    pub async fn kind(&self, path: &Path) -> Result<Option<&'static str>, ApiError> {
+        let mut head = [0u8; 64];
+        let mut file = tokio::fs::File::open(path).await.map_err(anyhow::Error::from)?;
+        let read = tokio::io::AsyncReadExt::read(&mut file, &mut head).await.map_err(anyhow::Error::from)?;
+        Ok(kind_in(&head[..read]))
+    }
+
+    /// The first part of a web page, for its title and picture.
+    pub async fn page(&self, url: &str) -> Result<(reqwest::Url, String), ApiError> {
+        let address: reqwest::Url = url.parse().map_err(|_| bad(format!("\"{url}\" is not a web address.")))?;
+        allowed(&address, &self.trusted).map_err(|why| bad(format!("This page cannot be read: {why}.")))?;
+        let unread = |_| ApiError::new(422, "PAGE_UNREACHABLE", "The page could not be read.");
+        let ask = self.http.get(address).timeout(Duration::from_secs(8)).header("user-agent", "Kabar link preview");
+        let answer = ask.send().await.and_then(|r| r.error_for_status()).map_err(unread)?;
+        let at = answer.url().clone();
+        let mut body = answer.bytes_stream();
+        let mut text = Vec::new();
+        while let Some(piece) = body.next().await {
+            text.extend_from_slice(&piece.map_err(unread)?);
+            if text.len() > 512 * 1024 {
+                break;
+            }
+        }
+        Ok((at, String::from_utf8_lossy(&text).into_owned()))
+    }
+
     /// Brings the file of a request here and fills in its id, place and type.
     pub async fn fill(&self, media: &mut Media) -> Result<(), ApiError> {
+        media.facts = None;
         let id = match (media.url.take(), media.base64.take(), media.id.take()) {
             (None, None, Some(id)) => id,
             (Some(url), None, None) => {
@@ -232,10 +292,7 @@ impl MediaStore {
         let gone = || ApiError::new(404, "MEDIA_NOT_FOUND", "There is no file with this id. Upload it again.");
         let path = self.path(&id).filter(|p| p.is_file()).ok_or_else(gone)?;
         if media.mime.is_none() {
-            let mut head = [0u8; 16];
-            let mut file = tokio::fs::File::open(&path).await.map_err(anyhow::Error::from)?;
-            let read = tokio::io::AsyncReadExt::read(&mut file, &mut head).await.map_err(anyhow::Error::from)?;
-            media.mime = Some(kind_of(&head[..read]).unwrap_or("application/octet-stream").into());
+            media.mime = Some(self.kind(&path).await?.unwrap_or("application/octet-stream").into());
         }
         media.id = Some(id);
         media.file = Some(path);
@@ -271,7 +328,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_is_kept_once_and_private_addresses_are_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let store = MediaStore::open(dir.path().join("media")).unwrap();
+        let store = MediaStore::open(dir.path().join("media"), Vec::new()).unwrap();
         let mut first = Media { base64: Some("data:image/png;base64,iVBORw0KGgo=".into()), ..Media::default() };
         store.fill(&mut first).await.unwrap();
         assert_eq!(first.mime.as_deref(), Some("image/png"));

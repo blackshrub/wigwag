@@ -50,7 +50,7 @@ pub fn document(registry: &Registry) -> Value {
                 let needed = required.contains(&name.as_str());
                 parameters.push(json!({ "name": name, "in": "query", "required": needed, "schema": schema }));
             }
-        } else if rest().next().is_some() {
+        } else if rest().next().is_some() || input.get("oneOf").is_some() {
             let body = if in_path.iter().all(|p| !fields.contains_key(*p)) {
                 (op.input)(&mut generator).to_value()
             } else {
@@ -65,10 +65,15 @@ pub fn document(registry: &Registry) -> Value {
             parameters.push(json!({ "$ref": "#/components/parameters/IdempotencyKey" }));
         }
         operation["parameters"] = parameters.into();
+        let good = if op.is_file {
+            json!({ "*/*": { "schema": { "type": "string", "format": "binary" } } })
+        } else {
+            json!({ "application/json": { "schema": (op.output)(&mut generator).to_value() } })
+        };
         operation["responses"] = json!({
             op.status.to_string(): {
                 "description": "Success",
-                "content": { "application/json": { "schema": (op.output)(&mut generator).to_value() } },
+                "content": good,
             },
             "default": { "$ref": "#/components/responses/Error" },
         });

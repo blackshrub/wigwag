@@ -1,0 +1,6 @@
+//! All tests in one program, because linking is the slow part of building them.
+
+mod common;
+mod content;
+mod flow;
+mod ops;

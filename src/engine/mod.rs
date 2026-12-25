@@ -2,10 +2,13 @@
 //! fake one used in tests all sit behind these traits.
 
 mod actions;
+mod compose;
 pub mod fake;
 pub mod linked;
+mod read;
 mod world;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +16,9 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::content::{Content, Extras};
 use crate::core::ApiError;
+use crate::ops::types::Address;
 use crate::ops::whatsapp::Action;
 
 #[derive(Debug, Clone)]
@@ -56,6 +61,39 @@ pub enum LinkEvent {
     },
 }
 
+/// A change to an earlier message.
+#[derive(Debug, Clone)]
+pub enum Change {
+    /// An empty emoji takes the reaction back.
+    Reaction {
+        target: String,
+        emoji: String,
+    },
+    Edit {
+        target: String,
+        content: Box<Content>,
+    },
+    /// `by_admin` when WhatsApp says that an admin of the group did it.
+    Revoke {
+        target: String,
+        by_admin: bool,
+    },
+    /// Encrypted with the secret that came with the poll.
+    Vote {
+        target: String,
+        sealed: Vec<u8>,
+        nonce: Vec<u8>,
+    },
+    /// An answer to an event, encrypted the same way.
+    Answer {
+        target: String,
+        sealed: Vec<u8>,
+        nonce: Vec<u8>,
+    },
+    /// Something between WhatsApp programs that people never see.
+    Nothing,
+}
+
 #[derive(Debug, Clone)]
 pub struct Inbound {
     pub id: String,
@@ -63,17 +101,49 @@ pub struct Inbound {
     pub sender: String,
     pub from_me: bool,
     pub name: String,
-    pub kind: String,
-    pub text: Option<String>,
+    pub content: Content,
+    /// When set, this is no message of its own.
+    pub change: Option<Change>,
+    pub reply_to: Option<String>,
+    pub mentions: Vec<Address>,
+    /// WhatsApp's own form of the message, for its files and for quoting it.
+    pub raw: Option<Vec<u8>>,
     pub at: i64,
+}
+
+/// The message an outgoing one answers.
+#[derive(Debug, Clone)]
+pub struct Quote {
+    pub id: String,
+    pub author: String,
+    pub raw: Option<Vec<u8>>,
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Outgoing {
     pub id: String,
     pub chat: String,
-    pub text: String,
-    pub reply_to: Option<(String, String)>,
+    pub content: Content,
+    pub extras: Extras,
+    pub reply: Option<Quote>,
+    /// What `Link::prepare` made of it earlier.
+    pub raw: Option<Vec<u8>>,
+}
+
+/// A vote and what is needed to open it.
+#[derive(Debug, Clone)]
+pub struct Sealed {
+    pub message: String,
+    /// Nothing when this number asked the question.
+    pub author: Option<String>,
+    pub voter: String,
+    pub secret: Option<String>,
+    pub raw: Option<Vec<u8>>,
+    pub options: Vec<String>,
+    pub is_event: bool,
+    pub sealed: Vec<u8>,
+    pub nonce: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -93,7 +163,13 @@ pub trait Sink: Send + Sync {
 
 #[async_trait]
 pub trait Link: Send + Sync {
+    /// Uploads the files of a message and returns WhatsApp's own form of it.
+    async fn prepare(&self, message: &Outgoing) -> Result<Vec<u8>, SendFailure>;
     async fn send(&self, message: &Outgoing) -> Result<(), SendFailure>;
+    /// Fetches the file of a message into `to`.
+    async fn download(&self, raw: &[u8], to: PathBuf) -> Result<(), ApiError>;
+    /// The chosen options of a vote, or `going`, `not_going` or `maybe` for an event.
+    async fn unseal(&self, vote: Sealed) -> Option<Vec<String>>;
     /// One question to WhatsApp, such as creating a group. The answer has the shape the action promises.
     async fn act(&self, action: Action) -> Result<Value, ApiError>;
     async fn pair_code(&self, phone: &str) -> Result<String>;

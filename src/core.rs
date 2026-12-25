@@ -1,4 +1,4 @@
-//! Devices, the send queue and number health.
+//! Devices and number health.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::params;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -15,37 +15,19 @@ use tokio::sync::{Notify, broadcast};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::access::Access;
-use crate::engine::{Engine, Inbound, Link, LinkEvent, Outgoing, SendFailure, Sink};
+use crate::engine::{Engine, Inbound, Link, LinkEvent, Sink};
 use crate::media::MediaStore;
 use crate::ops::whatsapp::Act;
+use crate::outbox::{ACCEPTED, DELIVERED, READ, run_queue};
+pub use crate::outbox::{Message, NewMessage};
 use crate::store::Store;
 use crate::webhook;
 
-const FAILED: i64 = -1;
-const QUEUED: i64 = 0;
-const SENDING: i64 = 1;
-const ACCEPTED: i64 = 2;
-const DELIVERED: i64 = 3;
-const READ: i64 = 4;
-
-const BATCH: i64 = 64;
-const MAX_ATTEMPTS: i64 = 6;
 /// WhatsApp gives no end time with error 463, so one new chat is tried again after this long.
 const PROBE_AFTER: i64 = 3600;
 
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
-fn state_name(state: i64) -> &'static str {
-    match state {
-        FAILED => "failed",
-        QUEUED => "queued",
-        SENDING => "sending",
-        ACCEPTED => "accepted",
-        DELIVERED => "delivered",
-        _ => "read",
-    }
 }
 
 #[derive(Debug)]
@@ -78,45 +60,8 @@ pub struct Settings {
     pub new_chats_per_minute: i64,
     /// How long to wait for WhatsApp's answer before the same id is sent again.
     pub answer_within: i64,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct Message {
-    pub id: String,
-    pub device_id: String,
-    pub chat: String,
-    pub sender: Option<String>,
-    pub from_me: bool,
-    pub kind: String,
-    pub text: Option<String>,
-    pub state: &'static str,
-    pub error_code: Option<String>,
-    pub error: Option<String>,
-    pub created_at: i64,
-    pub updated_at: i64,
-    #[serde(skip)]
-    seq: i64,
-}
-
-const MESSAGE: &str =
-    "id, device_id, chat, sender, from_me, kind, body, state, error_code, error, created_at, updated_at, seq";
-
-fn message(r: &Row) -> rusqlite::Result<Message> {
-    Ok(Message {
-        id: r.get(0)?,
-        device_id: r.get(1)?,
-        chat: r.get(2)?,
-        sender: r.get(3)?,
-        from_me: r.get(4)?,
-        kind: r.get(5)?,
-        text: r.get(6)?,
-        state: state_name(r.get(7)?),
-        error_code: r.get(8)?,
-        error: r.get(9)?,
-        created_at: r.get(10)?,
-        updated_at: r.get(11)?,
-        seq: r.get(12)?,
-    })
+    /// Hosts inside the own network that files may be fetched from, such as `minio`.
+    pub media_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -137,15 +82,6 @@ pub struct NewDevice {
     pub webhook_url: Option<String>,
     pub webhook_secret: Option<String>,
     pub webhook_events: Option<String>,
-}
-
-#[derive(Debug)]
-pub struct NewMessage {
-    pub device: String,
-    pub chat: String,
-    pub text: String,
-    pub reply_to: Option<String>,
-    pub idempotency_key: Option<String>,
 }
 
 /// Something that happened, for the live stream and for callers waiting on a message.
@@ -171,12 +107,12 @@ pub enum Login {
     AlreadyLinked,
 }
 
-struct Line {
+pub(crate) struct Line {
     session: i32,
-    link: tokio::sync::Mutex<Option<Arc<dyn Link>>>,
-    online: AtomicBool,
+    pub(crate) link: tokio::sync::Mutex<Option<Arc<dyn Link>>>,
+    pub(crate) online: AtomicBool,
     qr: Mutex<Option<Qr>>,
-    wake: Notify,
+    pub(crate) wake: Notify,
 }
 
 pub struct Core {
@@ -189,11 +125,6 @@ pub struct Core {
     lines: RwLock<HashMap<String, Arc<Line>>>,
     notices: broadcast::Sender<Arc<Notice>>,
     me: Weak<Core>,
-}
-
-fn new_message_id() -> String {
-    let random = uuid::Uuid::new_v4().simple().to_string().to_uppercase();
-    format!("3EB0{}", &random[..18])
 }
 
 /// Turns what people type into a WhatsApp address, the way GOWA does.
@@ -221,7 +152,7 @@ pub fn address(phone: &str) -> Result<String, ApiError> {
 impl Core {
     pub async fn start(store: Store, engine: Arc<dyn Engine>, settings: Settings) -> Result<Arc<Self>> {
         let access = Access::open(&store, &settings.owner_secrets).await?;
-        let media = MediaStore::open(store.folder.join("media"))?;
+        let media = MediaStore::open(store.folder.join("media"), settings.media_hosts.clone())?;
         let core = Arc::new_cyclic(|me| Self {
             store,
             media,
@@ -259,7 +190,7 @@ impl Core {
         self.notices.subscribe()
     }
 
-    fn tell(&self, event: &'static str, device: &str, ids: Vec<String>, data: Value) {
+    pub(crate) fn tell(&self, event: &'static str, device: &str, ids: Vec<String>, data: Value) {
         let _ = self.notices.send(Arc::new(Notice { event, device_id: device.into(), ids, data }));
     }
 
@@ -276,7 +207,7 @@ impl Core {
         line
     }
 
-    fn line(&self, id: &str) -> Result<Arc<Line>, ApiError> {
+    pub(crate) fn line(&self, id: &str) -> Result<Arc<Line>, ApiError> {
         self.lines.read().unwrap().get(id).cloned().ok_or_else(|| {
             ApiError::new(
                 404,
@@ -303,15 +234,17 @@ impl Core {
         self.line(id).is_ok_and(|l| l.online.load(Ordering::Relaxed))
     }
 
+    pub(crate) async fn online_link(&self, device: &str) -> Result<Arc<dyn Link>, ApiError> {
+        let line = self.line(device)?;
+        let link = line.link.lock().await.clone().filter(|_| line.online.load(Ordering::Relaxed));
+        link.ok_or_else(|| {
+            ApiError::new(409, "DEVICE_NOT_READY", format!("The device \"{device}\" is not connected to WhatsApp."))
+        })
+    }
+
     /// Asks WhatsApp one thing and gives its answer the promised shape.
     pub async fn act<A: Act>(&self, device: &str, input: A) -> Result<A::Output, ApiError> {
-        let line = self.line(device)?;
-        let offline =
-            || ApiError::new(409, "DEVICE_NOT_READY", format!("The device \"{device}\" is not connected to WhatsApp."));
-        if !line.online.load(Ordering::Relaxed) {
-            return Err(offline());
-        }
-        let link = line.link.lock().await.clone().ok_or_else(offline)?;
+        let link = self.online_link(device).await?;
         let mut action = input.action();
         if let Some(media) = action.media() {
             self.media.fill(media).await?;
@@ -461,167 +394,6 @@ impl Core {
         Ok(())
     }
 
-    /// Puts a message on disk and returns. The device's worker takes it from there.
-    pub async fn send(&self, new: NewMessage) -> Result<Message, ApiError> {
-        let line = self.line(&new.device)?;
-        let chat = address(&new.chat)?;
-        if new.text.trim().is_empty() {
-            return Err(ApiError::new(400, "VALIDATION_ERROR", "message: cannot be blank."));
-        }
-        if new.text.chars().count() > 65_536 {
-            return Err(ApiError::new(400, "VALIDATION_ERROR", "message: WhatsApp allows at most 65,536 characters."));
-        }
-        let (wanted_chat, wanted_text) = (chat.clone(), new.text.clone());
-        let saved = self
-            .store
-            .write(move |c| {
-                if let Some(key) = &new.idempotency_key {
-                    let sql = format!("SELECT {MESSAGE} FROM messages WHERE device_id = ?1 AND idempotency_key = ?2");
-                    let earlier = c.prepare_cached(&sql)?.query_row([&new.device, key], message).optional()?;
-                    if let Some(earlier) = earlier {
-                        return Ok(earlier);
-                    }
-                }
-                let sql = format!(
-                    "INSERT INTO messages (id, device_id, chat, from_me, kind, body, reply_to, state, idempotency_key,
-                        created_at, updated_at) VALUES (?1, ?2, ?3, 1, 'text', ?4, ?5, 0, ?6, ?7, ?7) RETURNING {MESSAGE}"
-                );
-                c.prepare_cached(&sql)?.query_row(
-                    params![new_message_id(), new.device, chat, new.text, new.reply_to, new.idempotency_key, now()],
-                    message,
-                )
-            })
-            .await?;
-        if saved.chat != wanted_chat || saved.text.as_deref() != Some(&wanted_text) {
-            return Err(ApiError::new(
-                409,
-                "IDEMPOTENCY_KEY_REUSED",
-                "This idempotency key was already used for a different message.",
-            ));
-        }
-        line.wake.notify_one();
-        Ok(saved)
-    }
-
-    pub async fn message(&self, device: &str, id: &str) -> Result<Message, ApiError> {
-        let sql = format!("SELECT {MESSAGE} FROM messages WHERE device_id = ?1 AND id = ?2");
-        let found = self.store.read_now(|c| c.prepare_cached(&sql)?.query_row([device, id], message).optional())?;
-        found.ok_or_else(|| ApiError::new(404, "MESSAGE_NOT_FOUND", format!("There is no message \"{id}\".")))
-    }
-
-    /// Newest first. `before` is the cursor returned with the previous page.
-    pub async fn messages(
-        &self,
-        device: &str,
-        chat: Option<String>,
-        before: Option<i64>,
-        limit: i64,
-    ) -> Result<(Vec<Message>, Option<i64>), ApiError> {
-        let device = device.to_owned();
-        let limit = limit.clamp(1, 200);
-        let sql = format!(
-            "SELECT {MESSAGE} FROM messages WHERE device_id = ?1 AND (?2 IS NULL OR chat = ?2) AND seq < ?3
-             ORDER BY seq DESC LIMIT ?4"
-        );
-        let rows: Vec<Message> = self
-            .store
-            .read(move |c| {
-                c.prepare_cached(&sql)?
-                    .query_map(params![device, chat, before.unwrap_or(i64::MAX), limit], message)?
-                    .collect()
-            })
-            .await?;
-        let next = (rows.len() as i64 == limit).then(|| rows.last().map(|m| m.seq)).flatten();
-        Ok((rows, next))
-    }
-
-    /// Waits until WhatsApp accepted or refused the message, or until `wait` is over.
-    pub async fn settle(&self, device: &str, id: &str, wait: Duration) -> Result<Message, ApiError> {
-        let mut notices = self.subscribe();
-        let deadline = Instant::now() + wait;
-        loop {
-            let current = self.message(device, id).await?;
-            if !matches!(current.state, "queued" | "sending") {
-                return Ok(current);
-            }
-            loop {
-                match timeout_at(deadline, notices.recv()).await {
-                    Err(_) | Ok(Err(broadcast::error::RecvError::Closed)) => return Ok(current),
-                    Ok(Ok(n)) if n.device_id != device || !n.ids.iter().any(|i| i == id) => {}
-                    Ok(_) => break,
-                }
-            }
-        }
-    }
-
-    /// Moves messages forward and stores the matching webhook in the same transaction.
-    async fn advance(
-        &self,
-        device: &str,
-        ids: Vec<String>,
-        to: i64,
-        hook: Option<(&'static str, Value)>,
-    ) -> Result<()> {
-        let (row, wanted, settings) = (device.to_owned(), ids.clone(), self.settings.clone());
-        let changed = self
-            .store
-            .write(move |c| {
-                let mut changed = 0;
-                for id in &wanted {
-                    changed += c
-                        .prepare_cached(
-                            "UPDATE messages SET state = ?3, updated_at = ?4, error = NULL, error_code = NULL
-                             WHERE device_id = ?1 AND id = ?2 AND from_me = 1 AND state < ?3",
-                        )?
-                        .execute(params![row, id, to, now()])?;
-                    if to == ACCEPTED {
-                        c.prepare_cached(
-                            "INSERT INTO chats (device_id, chat, first_out_at, last_out_at)
-                             SELECT device_id, chat, ?3, ?3 FROM messages WHERE device_id = ?1 AND id = ?2 AND from_me = 1
-                             ON CONFLICT DO UPDATE SET last_out_at = ?3, first_out_at = coalesce(first_out_at, ?3)",
-                        )?
-                        .execute(params![row, id, now()])?;
-                    }
-                }
-                if changed > 0 && let Some((event, payload)) = hook {
-                    webhook::enqueue(c, &settings, &row, event, payload)?;
-                }
-                Ok(changed)
-            })
-            .await?;
-        if changed > 0 {
-            self.tell("message.state", device, ids, json!({ "state": state_name(to) }));
-            self.hooks_due.notify_one();
-        }
-        Ok(())
-    }
-
-    async fn fail(&self, device: &str, id: &str, code: &str, reason: &str) -> Result<()> {
-        let (row, wanted, settings) = (device.to_owned(), id.to_owned(), self.settings.clone());
-        let (code_, reason_) = (code.to_owned(), reason.to_owned());
-        let changed = self
-            .store
-            .write(move |c| {
-                let changed = c.execute(
-                    "UPDATE messages SET state = -1, error_code = ?3, error = ?4, updated_at = ?5
-                     WHERE device_id = ?1 AND id = ?2 AND from_me = 1 AND state IN (0, 1)",
-                    params![row, wanted, code_, reason_, now()],
-                )?;
-                if changed > 0 {
-                    let payload = json!({ "id": wanted, "error_code": code_, "error": reason_ });
-                    webhook::enqueue(c, &settings, &row, "message.failed", payload)?;
-                }
-                Ok(changed)
-            })
-            .await?;
-        if changed > 0 {
-            let data = json!({ "state": "failed", "error_code": code, "error": reason });
-            self.tell("message.state", device, vec![id.into()], data);
-            self.hooks_due.notify_one();
-        }
-        Ok(())
-    }
-
     async fn restrict(&self, device: &str, until: Option<i64>, reason: Option<String>) -> Result<()> {
         let (row, settings) = (device.to_owned(), self.settings.clone());
         let until = reason.is_some().then(|| until.unwrap_or(now() + PROBE_AFTER));
@@ -748,168 +520,6 @@ impl Sink for Core {
     }
 
     async fn inbound(&self, device: &str, batch: Vec<Inbound>) -> Result<()> {
-        let (row, settings) = (device.to_owned(), self.settings.clone());
-        let stored = self
-            .store
-            .write(move |c| {
-                let mut stored = Vec::new();
-                for m in batch {
-                    let new = c
-                        .prepare_cached(
-                            "INSERT OR IGNORE INTO messages (id, device_id, chat, sender, from_me, kind, body, state,
-                                created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 2, ?8, ?8)",
-                        )?
-                        .execute(params![m.id, row, m.chat, m.sender, m.from_me, m.kind, m.text, m.at])?;
-                    if new == 0 {
-                        continue;
-                    }
-                    c.prepare_cached(
-                        "INSERT INTO chats (device_id, chat, name, last_in_at) VALUES (?1, ?2, ?3, ?4)
-                         ON CONFLICT DO UPDATE SET last_in_at = ?4, name = coalesce(?3, name)",
-                    )?
-                    .execute(params![row, m.chat, (!m.from_me).then_some(&m.name), m.at])?;
-                    let payload = json!({
-                        "id": m.id, "chat_id": m.chat, "from": m.sender, "from_name": m.name, "is_from_me": m.from_me,
-                        "timestamp": webhook::rfc3339(m.at), "body": m.text, "type": m.kind,
-                    });
-                    webhook::enqueue(c, &settings, &row, "message", payload.clone())?;
-                    stored.push((m.id, payload));
-                }
-                Ok(stored)
-            })
-            .await?;
-        for (id, payload) in stored {
-            self.tell("message", device, vec![id], payload);
-        }
-        self.hooks_due.notify_one();
-        Ok(())
-    }
-}
-
-struct Due {
-    out: Outgoing,
-    attempts: i64,
-}
-
-enum Plan {
-    Send(Due),
-    Refuse(String),
-    GiveUp(String),
-}
-
-/// Claims the next messages of a device. They are marked on disk before anything is sent.
-fn claim(c: &Connection, device: &str, settings: &Settings) -> rusqlite::Result<(Vec<Plan>, Option<i64>)> {
-    let at = now();
-    let blocked: bool = c.query_row(
-        "SELECT coalesce(restricted_until, 0) > ?2 FROM devices WHERE id = ?1",
-        params![device, at],
-        |r| r.get(0),
-    )?;
-    let mut new_chats: i64 = c.query_row(
-        "SELECT count(*) FROM chats WHERE device_id = ?1 AND first_out_at > ?2 AND coalesce(last_in_at, 0) = 0",
-        params![device, at - 60],
-        |r| r.get(0),
-    )?;
-    let rows: Vec<(Due, i64, bool)> = c
-        .prepare_cached(
-            "SELECT m.id, m.chat, m.body, m.reply_to, m.attempts, m.seq,
-                (SELECT coalesce(sender, chat) FROM messages q WHERE q.device_id = m.device_id AND q.id = m.reply_to LIMIT 1),
-                m.chat NOT LIKE '%@g.us' AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.device_id = m.device_id AND k.chat = m.chat)
-             FROM messages m
-             WHERE m.device_id = ?1 AND m.from_me = 1 AND m.state IN (0, 1) AND m.not_before <= ?2
-                AND (m.state = 0 OR m.updated_at <= ?3)
-             ORDER BY m.seq LIMIT ?4",
-        )?
-        .query_map(params![device, at, at - settings.answer_within, BATCH], |r| {
-            let reply_to: Option<String> = r.get(3)?;
-            let author: Option<String> = r.get(6)?;
-            let out = Outgoing { id: r.get(0)?, chat: r.get(1)?, text: r.get(2)?, reply_to: reply_to.zip(author) };
-            Ok((Due { out, attempts: r.get(4)? }, r.get(5)?, r.get(7)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut plans = Vec::with_capacity(rows.len());
-    for (due, seq, is_new) in rows {
-        if due.attempts >= MAX_ATTEMPTS {
-            plans.push(Plan::GiveUp(due.out.id));
-        } else if is_new && blocked {
-            plans.push(Plan::Refuse(due.out.id));
-        } else if is_new && due.attempts == 0 && new_chats >= settings.new_chats_per_minute {
-            c.prepare_cached("UPDATE messages SET not_before = ?2 WHERE seq = ?1")?.execute([seq, at + 15])?;
-        } else {
-            new_chats += i64::from(is_new && due.attempts == 0);
-            c.prepare_cached("UPDATE messages SET state = 1, attempts = attempts + 1, updated_at = ?2 WHERE seq = ?1")?
-                .execute([seq, at])?;
-            plans.push(Plan::Send(due));
-        }
-    }
-    let next: Option<i64> = c.query_row(
-        "SELECT min(CASE state WHEN 0 THEN not_before ELSE updated_at + ?2 END) FROM messages
-         WHERE device_id = ?1 AND from_me = 1 AND state IN (0, 1)",
-        params![device, settings.answer_within],
-        |r| r.get(0),
-    )?;
-    Ok((plans, next))
-}
-
-async fn run_queue(core: Weak<Core>, device: String, line: Weak<Line>) {
-    loop {
-        let (Some(core), Some(line)) = (core.upgrade(), line.upgrade()) else { return };
-        let mut pause = Duration::from_secs(30);
-        if line.online.load(Ordering::Relaxed) {
-            match core.send_due(&device, &line).await {
-                Ok(next) => {
-                    if let Some(at) = next {
-                        pause = Duration::from_secs((at - now()).clamp(0, 30) as u64).max(Duration::from_millis(20));
-                    }
-                }
-                Err(e) => {
-                    tracing::error!(device, error = %format!("{e:#}"), "the send queue stopped for a moment");
-                    pause = Duration::from_secs(2);
-                }
-            }
-        }
-        drop(core);
-        let _ = timeout(pause, line.wake.notified()).await;
-    }
-}
-
-impl Core {
-    async fn send_due(&self, device: &str, line: &Line) -> Result<Option<i64>> {
-        let Some(link) = line.link.lock().await.clone() else { return Ok(None) };
-        let (row, settings) = (device.to_owned(), self.settings.clone());
-        let (plans, next) = self.store.write(move |c| claim(c, &row, &settings)).await?;
-        for plan in plans {
-            match plan {
-                Plan::GiveUp(id) => {
-                    self.fail(device, &id, "NO_ANSWER", "WhatsApp never confirmed this message. It may have arrived.")
-                        .await?;
-                }
-                Plan::Refuse(id) => {
-                    let reason = "This number may not start new chats right now, so Kabar did not try. Existing chats still work.";
-                    self.fail(device, &id, "WA_REACHOUT_TIMELOCK", reason).await?;
-                }
-                Plan::Send(due) => match link.send(&due.out).await {
-                    Ok(()) => {}
-                    Err(SendFailure::Permanent { code, reason }) => {
-                        self.fail(device, &due.out.id, code, &reason).await?
-                    }
-                    Err(SendFailure::Retry(reason)) => {
-                        tracing::warn!(device, reason, "a message will be tried again");
-                        let (row, id) = (device.to_owned(), due.out.id);
-                        let at = now() + (2 << due.attempts.min(5));
-                        self.store
-                            .write(move |c| {
-                                c.execute(
-                                    "UPDATE messages SET state = 0, not_before = ?3
-                                     WHERE device_id = ?1 AND id = ?2 AND state = 1",
-                                    params![row, id, at],
-                                )
-                            })
-                            .await?;
-                    }
-                },
-            }
-        }
-        Ok(next)
+        self.receive(device, batch).await
     }
 }
