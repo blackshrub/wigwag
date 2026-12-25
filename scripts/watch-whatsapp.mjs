@@ -10,6 +10,7 @@
 // WATCH_STATE   folder for the state, the reports and bin/gateway + bin/whatspec + bin/protoc
 // WATCH_SCRATCH folder for builds, may be emptied at any time
 // WATCH_NOTIFY  command that gets a level (OK, WARN, CRIT) and a message
+// WATCH_PUSH    remote that also gets the new tables, such as origin. Left out, they stay in the local main branch
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,12 +23,14 @@ const memoryFile = path.join(state, 'state.json');
 fs.mkdirSync(path.join(state, 'reports'), { recursive: true });
 fs.mkdirSync(scratch, { recursive: true });
 const memory = fs.existsSync(memoryFile) ? JSON.parse(fs.readFileSync(memoryFile, 'utf8')) : {};
+const TABLES = 'Protocol tables of WhatsApp Web';
 const today = new Date().toISOString().slice(0, 10);
 
 const say = (level, text) => {
   console.log(`${level} ${text}`);
   if (process.env.WATCH_NOTIFY) spawnSync(process.env.WATCH_NOTIFY, [level, text], { stdio: 'inherit' });
 };
+const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
 const run = (cmd, args, options = {}) =>
   spawnSync(cmd, args, { encoding: 'utf8', timeout: 20 * 60_000, maxBuffer: 1 << 28, ...options });
 const fetchText = async (url) => {
@@ -102,7 +105,6 @@ async function tables() {
   const reviewed = path.join(scratch, 'reviewed');
   const tree = path.join(scratch, 'tables');
   const log = path.join(state, 'reports', `${today}-tables.txt`);
-  const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
   const fetchAt = (dir, url, rev) => {
     if (!fs.existsSync(path.join(dir, '.git'))) execFileSync('git', ['init', '-q', dir]);
     git(dir, 'fetch', '-q', '--depth', '1', url, rev);
@@ -133,7 +135,7 @@ async function tables() {
       fs.appendFileSync(log, `${test.stdout}\n${test.stderr}\n`);
       const answer = test.status === 0 ? connect(path.join(scratch, 'target/debug/wigwag')) : { ok: false, problem: 'the tests fail' };
       if (!answer.ok) throw new Error(`the tables of ${version} do not work: ${answer.problem}. Log: ${log}`);
-      git(tree, 'commit', '-q', '-m', `Protocol tables of WhatsApp Web ${version}`);
+      git(tree, 'commit', '-q', '-m', `${TABLES} ${version}`);
       git(repo, 'merge', '-q', '--ff-only', git(tree, 'rev-parse', 'HEAD'));
       fs.copyFileSync(path.join(scratch, 'target/debug/wigwag'), `${bin('gateway')}.new`);
       fs.renameSync(`${bin('gateway')}.new`, bin('gateway'));
@@ -143,6 +145,19 @@ async function tables() {
   } finally {
     git(repo, 'worktree', 'remove', '--force', tree);
   }
+}
+
+// Only tables go out by themselves. Anything else that waits in main is for a person to push.
+function publish() {
+  const remote = process.env.WATCH_PUSH;
+  if (!remote) return;
+  git(repo, 'fetch', '-q', remote, 'main');
+  const waiting = git(repo, 'log', '--format=%s', 'FETCH_HEAD..main').split('\n').filter(Boolean);
+  const other = waiting.find((subject) => !subject.startsWith(TABLES));
+  if (other) return console.log(`push: not done, "${other}" waits in main as well`);
+  if (!waiting.length) return;
+  git(repo, 'push', '-q', remote, 'main:main');
+  console.log(`push: ${waiting[0]} is on ${remote}`);
 }
 
 async function library() {
@@ -201,5 +216,6 @@ const step = async (name, job) => {
 await step('connection', connection);
 for (const [name, job] of Object.entries({ protocol, tables, library, parity }))
   if (memory[name]?.on !== today || process.argv.includes('--all')) await step(name, job);
+await step('push', publish);
 fs.writeFileSync(memoryFile, `${JSON.stringify(memory, null, 2)}\n`);
 process.exitCode = failed ? 1 : 0;
