@@ -199,9 +199,9 @@ impl Metrics {
     pub fn prometheus(&self) -> String {
         let mut out = String::new();
         let mut family = |name: &str, kind: &str, help: &str, values: Vec<(String, f64)>| {
-            let _ = writeln!(out, "# HELP kabar_{name} {help}\n# TYPE kabar_{name} {kind}");
+            let _ = writeln!(out, "# HELP wigwag_{name} {help}\n# TYPE wigwag_{name} {kind}");
             for (labels, value) in values {
-                let _ = writeln!(out, "kabar_{name}{labels} {value}");
+                let _ = writeln!(out, "wigwag_{name}{labels} {value}");
             }
         };
         let one = |value: f64| vec![(String::new(), value)];

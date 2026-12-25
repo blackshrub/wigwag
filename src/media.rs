@@ -261,7 +261,7 @@ impl MediaStore {
         let address: reqwest::Url = url.parse().map_err(|_| bad(format!("\"{url}\" is not a web address.")))?;
         allowed(&address, &self.trusted).map_err(|why| bad(format!("This page cannot be read: {why}.")))?;
         let unread = |_| ApiError::new(422, "PAGE_UNREACHABLE", "The page could not be read.");
-        let ask = self.http().get(address).timeout(Duration::from_secs(8)).header("user-agent", "Kabar link preview");
+        let ask = self.http().get(address).timeout(Duration::from_secs(8)).header("user-agent", "Wigwag link preview");
         let answer = ask.send().await.and_then(|r| r.error_for_status()).map_err(unread)?;
         let at = answer.url().clone();
         let mut body = answer.bytes_stream();
@@ -351,7 +351,7 @@ mod tests {
                 refused.message
             );
         }
-        let mut climbing = Media { id: Some("../../kabar.db".into()), ..Media::default() };
+        let mut climbing = Media { id: Some("../../wigwag.db".into()), ..Media::default() };
         assert_eq!(store.fill(&mut climbing).await.unwrap_err().code, "MEDIA_NOT_FOUND");
     }
 }

@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use kabar::core::{Core, Settings};
-use kabar::engine::{Engine, fake::Fake, linked::Linked};
-use kabar::http::router;
-use kabar::store::Store;
+use wigwag::core::{Core, Settings};
+use wigwag::engine::{Engine, fake::Fake, linked::Linked};
+use wigwag::http::router;
+use wigwag::store::Store;
 
 fn env(names: &[&str]) -> Option<String> {
     names.iter().find_map(|n| std::env::var(n).ok()).filter(|v| !v.trim().is_empty())
@@ -34,59 +34,59 @@ const THREADS: usize = 8;
 
 fn main() -> Result<()> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let threads = env(&["KABAR_THREADS"]).map_or(Ok(cores.min(THREADS)), |v| v.parse())?;
+    let threads = env(&["WIGWAG_THREADS"]).map_or(Ok(cores.min(THREADS)), |v| v.parse())?;
     tokio::runtime::Builder::new_multi_thread().worker_threads(threads.max(1)).enable_all().build()?.block_on(run())
 }
 
 async fn run() -> Result<()> {
-    tracing_subscriber::fmt().with_env_filter(env(&["KABAR_LOG"]).unwrap_or_else(|| "kabar=info,warn".into())).init();
+    tracing_subscriber::fmt().with_env_filter(env(&["WIGWAG_LOG"]).unwrap_or_else(|| "wigwag=info,warn".into())).init();
     if std::env::args().nth(1).as_deref() == Some("check") {
         let folder = std::env::temp_dir().join(format!("check-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&folder)?;
-        let report = kabar::engine::linked::check(&folder, std::time::Duration::from_secs(40)).await;
+        let report = wigwag::engine::linked::check(&folder, std::time::Duration::from_secs(40)).await;
         std::fs::remove_dir_all(&folder)?;
         let report = report?;
         println!("{}", serde_json::to_string(&report)?);
         std::process::exit(i32::from(!report.ok));
     }
     let demo = std::env::args().any(|a| a == "--demo");
-    let data = PathBuf::from(env(&["KABAR_DATA"]).unwrap_or_else(|| "data".into()));
+    let data = PathBuf::from(env(&["WIGWAG_DATA"]).unwrap_or_else(|| "data".into()));
     std::fs::create_dir_all(&data).with_context(|| format!("create {}", data.display()))?;
     #[cfg(unix)]
     std::fs::set_permissions(&data, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
 
     // Side by side, because making both files one after the other is most of the first start.
-    let file = data.join("kabar.db");
+    let file = data.join("wigwag.db");
     let opened = tokio::task::spawn_blocking(move || Store::open(&file));
     let engine: Arc<dyn Engine> =
         if demo { Arc::new(Fake::default()) } else { Arc::new(Linked::open(&data.join("sessions.db")).await?) };
     let store = opened.await??;
-    let webhook_secret = match env(&["KABAR_WEBHOOK_SECRET", "WHATSAPP_WEBHOOK_SECRET"]) {
+    let webhook_secret = match env(&["WIGWAG_WEBHOOK_SECRET", "WHATSAPP_WEBHOOK_SECRET"]) {
         Some(secret) => secret,
         None => kept_secret(&data.join("webhook-secret"), "")?.0,
     };
     let key_file = data.join("api-key");
-    let (key, first) = kept_secret(&key_file, "kabar_")?;
-    let logins = env(&["KABAR_BASIC_AUTH", "APP_BASIC_AUTH"]);
+    let (key, first) = kept_secret(&key_file, "wigwag_")?;
+    let logins = env(&["WIGWAG_BASIC_AUTH", "APP_BASIC_AUTH"]);
     let logins = logins.iter().flat_map(|l| l.split(',')).map(|l| l.trim().to_owned());
     let settings = Settings {
         owner_secrets: logins.chain([key]).collect(),
-        webhook_url: env(&["KABAR_WEBHOOK", "WHATSAPP_WEBHOOK"]),
+        webhook_url: env(&["WIGWAG_WEBHOOK", "WHATSAPP_WEBHOOK"]),
         webhook_secret,
-        webhook_events: env(&["KABAR_WEBHOOK_EVENTS", "WHATSAPP_WEBHOOK_EVENTS"]),
-        new_chats_per_minute: env(&["KABAR_NEW_CHATS_PER_MINUTE"]).map_or(Ok(6), |v| v.parse())?,
-        new_chats_per_day: env(&["KABAR_NEW_CHATS_PER_DAY"]).map(|v| v.parse()).transpose()?,
+        webhook_events: env(&["WIGWAG_WEBHOOK_EVENTS", "WHATSAPP_WEBHOOK_EVENTS"]),
+        new_chats_per_minute: env(&["WIGWAG_NEW_CHATS_PER_MINUTE"]).map_or(Ok(6), |v| v.parse())?,
+        new_chats_per_day: env(&["WIGWAG_NEW_CHATS_PER_DAY"]).map(|v| v.parse()).transpose()?,
         answer_within: 30,
-        media_hosts: env(&["KABAR_MEDIA_HOSTS"])
+        media_hosts: env(&["WIGWAG_MEDIA_HOSTS"])
             .map(|hosts| hosts.split(',').map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect())
             .unwrap_or_default(),
-        proxy: env(&["KABAR_PROXY", "WHATSAPP_PROXY"]),
+        proxy: env(&["WIGWAG_PROXY", "WHATSAPP_PROXY"]),
     };
     let core = Core::start(store, engine, settings).await?;
 
-    let listen = env(&["KABAR_LISTEN"]).unwrap_or_else(|| "127.0.0.1:3000".into());
+    let listen = env(&["WIGWAG_LISTEN"]).unwrap_or_else(|| "127.0.0.1:3000".into());
     let socket = tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("listen on {listen}"))?;
-    tracing::info!("Kabar is ready on http://{listen}");
+    tracing::info!("Wigwag is ready on http://{listen}");
     if first {
         tracing::info!("Your API key is in {}", key_file.display());
     }

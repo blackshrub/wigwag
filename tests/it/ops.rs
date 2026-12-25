@@ -88,7 +88,7 @@ async fn every_operation_answers() {
     assert_eq!(api.call("messages.reactions", json!({ "id": id })).await, json!([]));
     let later = json!({ "to": friend, "text": "Later", "send_at": 4102444800i64 });
     assert_eq!(api.ask("owner", "POST", "/v1/devices/shop/messages/text", later).await.0, 400, "more than a year away");
-    let later = json!({ "to": friend, "text": "Later", "send_at": kabar::core::now() + 600 });
+    let later = json!({ "to": friend, "text": "Later", "send_at": wigwag::core::now() + 600 });
     let later = api.call("messages.send_text", later).await["id"].clone();
     assert_eq!(api.call("messages.cancel", json!({ "id": later })).await["error_code"], "CANCELLED");
     let forwarded = api.call("messages.forward", json!({ "id": poll["id"], "to": friend })).await;
@@ -231,7 +231,7 @@ async fn every_operation_answers() {
     api.call("devices.logout", json!({})).await;
     api.call("devices.delete", json!({})).await;
 
-    let all: BTreeSet<String> = kabar::ops::all().ops().iter().map(|op| op.name.to_owned()).collect();
+    let all: BTreeSet<String> = wigwag::ops::all().ops().iter().map(|op| op.name.to_owned()).collect();
     let missing: Vec<_> = all.difference(&api.called).collect();
     assert!(missing.is_empty(), "not tested: {missing:?}");
 }
@@ -296,7 +296,7 @@ async fn a_multipart_file_is_stored() {
 #[tokio::test]
 async fn the_description_and_the_tools_list_every_operation() {
     let api = Api::start().await;
-    let registry = kabar::ops::all();
+    let registry = wigwag::ops::all();
     let count = registry.ops().len();
     let (_, document) = api.ask("", "GET", "/v1/openapi.json", Value::Null).await;
     let described: usize = document["paths"].as_object().unwrap().values().map(|p| p.as_object().unwrap().len()).sum();

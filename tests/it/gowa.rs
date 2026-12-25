@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use futures_util::SinkExt;
-use kabar::content::Content;
-use kabar::engine::{CallNews, Inbound, Known, LinkEvent, Passkey};
-use kabar::ops::types::{Facts, Media, Origin};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+use wigwag::content::Content;
+use wigwag::engine::{CallNews, Inbound, Known, LinkEvent, Passkey};
+use wigwag::ops::types::{Facts, Media, Origin};
 
 use crate::common::Api;
 use crate::content::{received, sample, words};
@@ -306,7 +306,7 @@ async fn server_and_devices(c: &mut Client) {
     let metrics = c.call("GET", "/app/metrics", json!({})).await;
     assert_eq!(metrics["devices"], json!({ "total": 1, "logged_in": 1, "connected": 1 }));
     let (_, text) = c.ask("GET", "/metrics", json!({})).await;
-    assert!(text.as_str().unwrap().contains("kabar_"));
+    assert!(text.as_str().unwrap().contains("wigwag_"));
 
     let made = json!({
         "device_id": "second", "webhook_url": "http://127.0.0.1:9/hook", "webhook_secret": "s", "webhook_events": "message",

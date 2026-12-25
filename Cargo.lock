@@ -1702,49 +1702,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kabar"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "async-trait",
- "axum",
- "base64 0.23.1",
- "futures-util",
- "hex",
- "hmac",
- "image",
- "jiff",
- "percent-encoding",
- "qrcode",
- "regex",
- "reqwest",
- "rusqlite",
- "rustix",
- "rustls-native-certs",
- "schemars",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "serde_urlencoded",
- "sha2",
- "subtle",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "ureq",
- "uuid",
- "webpki-roots",
- "whatsapp-rust",
- "whatsapp-rust-tokio-transport",
-]
-
-[[package]]
 name = "keccak"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4250,6 +4207,49 @@ dependencies = [
  "tokio",
  "ureq",
  "wacore",
+]
+
+[[package]]
+name = "wigwag"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "futures-util",
+ "hex",
+ "hmac",
+ "image",
+ "jiff",
+ "percent-encoding",
+ "qrcode",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "rustix",
+ "rustls-native-certs",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_urlencoded",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "uuid",
+ "webpki-roots",
+ "whatsapp-rust",
+ "whatsapp-rust-tokio-transport",
 ]
 
 [[package]]

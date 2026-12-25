@@ -180,7 +180,7 @@ impl Engine for Fake {
             if outdated {
                 return sink.event(&device, LinkEvent::Outdated).await;
             }
-            let code = format!("kabar-demo-{session}");
+            let code = format!("wigwag-demo-{session}");
             sink.event(&device, LinkEvent::Qr { code, ttl: Duration::from_secs(20) }).await;
             tokio::time::sleep(Duration::from_millis(50)).await;
             let jid = format!("62800000{session:04}@s.whatsapp.net");

@@ -1,4 +1,4 @@
-//! Calls over the protocol library: its events and its sound and picture channels, in Kabar's words.
+//! Calls over the protocol library: its events and its sound and picture channels, in Wigwag's words.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

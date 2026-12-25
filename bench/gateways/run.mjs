@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs other gateways next to ours on this machine and measures what needs no linked number.
 //
-//   node bench/gateways/run.mjs <kabar binary> <gowa binary> [rounds]
+//   node bench/gateways/run.mjs <wigwag binary> <gowa binary> [rounds]
 //
 // Same login, same loopback, same load, one at a time, order swapped every round. Needs `wrk`.
 import { spawn, spawnSync } from 'node:child_process';
@@ -9,14 +9,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const [kabar, gowa, rounds = '5'] = process.argv.slice(2);
+const [wigwag, gowa, rounds = '5'] = process.argv.slice(2);
 const login = 'bench:bench-password';
 const auth = `Basic ${Buffer.from(login).toString('base64')}`;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 
 const gateways = {
-  kabar: { port: 3951, args: [], env: { KABAR_LISTEN: '127.0.0.1:3951', KABAR_BASIC_AUTH: login }, bin: kabar },
+  wigwag: { port: 3951, args: [], env: { WIGWAG_LISTEN: '127.0.0.1:3951', WIGWAG_BASIC_AUTH: login }, bin: wigwag },
   gowa: {
     port: 3952,
     bin: gowa,
@@ -50,7 +50,7 @@ for (let round = 0; round < Number(rounds); round++) {
     const g = gateways[name];
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), `versus-${name}-`));
     const started = process.hrtime.bigint();
-    const child = spawn(path.resolve(g.bin), g.args, { cwd: folder, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: folder, KABAR_DATA: folder, ...g.env } });
+    const child = spawn(path.resolve(g.bin), g.args, { cwd: folder, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: folder, WIGWAG_DATA: folder, ...g.env } });
     let ready = 0;
     for (let i = 0; i < 5000 && !ready; i++) {
       const ok = await fetch(`http://127.0.0.1:${g.port}/devices`, { headers: { authorization: auth } }).then((r) => r.ok, () => false);

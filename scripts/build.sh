@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 # A panic ends the program, so the tables for unwinding are 3.5 MB that nothing reads.
 export RUSTFLAGS="-C force-unwind-tables=no"
 case "${1:-}" in
-  quick) set -- --config 'profile.release.package.kabar.codegen-units=128' --config 'profile.release.package.kabar.incremental=true' ;;
+  quick) set -- --config 'profile.release.package.wigwag.codegen-units=128' --config 'profile.release.package.wigwag.incremental=true' ;;
   measure) set -- ;;
   *) exec cargo build --release ;;
 esac

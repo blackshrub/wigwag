@@ -22,7 +22,7 @@ pub struct Call {
     pub video: bool,
     /// `ringing`, `answered`, `declined`, `missed` or `ended`, and `calling` or `unanswered` for an outgoing one.
     pub state: String,
-    /// Kabar declined it, because the device is set to do that.
+    /// Wigwag declined it, because the device is set to do that.
     pub auto_rejected: bool,
     pub reason: Option<String>,
     pub platform: Option<String>,

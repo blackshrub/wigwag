@@ -737,7 +737,7 @@ impl Core {
                     continue;
                 }
                 Plan::Refuse(id) => {
-                    let reason = "This number may not start new chats right now, so Kabar did not try. Existing chats still work.";
+                    let reason = "This number may not start new chats right now, so Wigwag did not try. Existing chats still work.";
                     self.fail(device, &id, "WA_REACHOUT_TIMELOCK", reason).await?;
                     continue;
                 }

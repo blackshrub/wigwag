@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kabar::content::{Button, ContactCard, Content};
-use kabar::engine::{Change, Inbound, LinkEvent};
-use kabar::ops::types::{Address, AlbumSize, Facts, Media, Origin};
 use serde_json::{Value, json};
+use wigwag::content::{Button, ContactCard, Content};
+use wigwag::engine::{Change, Inbound, LinkEvent};
+use wigwag::ops::types::{Address, AlbumSize, Facts, Media, Origin};
 
 use crate::common::Api;
 use crate::content::{received, sample, words};
@@ -177,9 +177,9 @@ async fn webhooks_carry_the_fields_gowa_documents() {
             event: "newsletter.message",
             data: json!({ "newsletter_id": "1@newsletter", "messages": [{ "server_id": 1, "forwards_count": 2 }] }),
         },
-        LinkEvent::Call(kabar::engine::CallNews { group: text("1@g.us"), ..ring("CALL", "offer") }),
-        LinkEvent::Call(kabar::engine::CallNews { reason: text("timeout"), ..ring("CALL", "terminate") }),
-        LinkEvent::Restricted { until: Some(kabar::core::now() + 60), reason: text("463") },
+        LinkEvent::Call(wigwag::engine::CallNews { group: text("1@g.us"), ..ring("CALL", "offer") }),
+        LinkEvent::Call(wigwag::engine::CallNews { reason: text("timeout"), ..ring("CALL", "terminate") }),
+        LinkEvent::Restricted { until: Some(wigwag::core::now() + 60), reason: text("463") },
         LinkEvent::Offline { reason: "network".into() },
         LinkEvent::Banned { code: 101, reason: "too many people".into(), seconds: 1 },
     ] {

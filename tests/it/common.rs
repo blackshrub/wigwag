@@ -3,12 +3,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use kabar::core::{Core, Settings};
-use kabar::engine::fake::Fake;
-use kabar::http::router;
-use kabar::store::Store;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use wigwag::core::{Core, Settings};
+use wigwag::engine::fake::Fake;
+use wigwag::http::router;
+use wigwag::store::Store;
 
 pub struct Api {
     pub base: String,
@@ -61,7 +61,7 @@ impl Api {
 
     /// Calls an operation by name, with the route taken from the registry.
     pub async fn call(&mut self, name: &str, mut input: Value) -> Value {
-        let registry = kabar::ops::all();
+        let registry = wigwag::ops::all();
         let op = registry.find(name).unwrap_or_else(|| panic!("no operation {name}"));
         let mut path = format!("/v1{}", op.path.replace("{device}", "shop"));
         let mut body = input.as_object_mut().map(std::mem::take).unwrap_or_default();

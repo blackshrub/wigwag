@@ -1,7 +1,9 @@
-# Kabar
+# Wigwag
 
-Kabar is a WhatsApp API gateway you run on your own server. Your app sends a message with one HTTP request, and Kabar
-tells it what really happened to that message.
+Wigwag is a self-hosted WhatsApp gateway written in Rust. Connect your numbers to your app over REST and webhooks, or to an
+AI agent over MCP. Your app sends a message with one HTTP request, and Wigwag tells it what really happened to that message.
+
+A wigwag is a message sent by waving a flag.
 
 ## Who it is for
 
@@ -45,10 +47,10 @@ or failed with the reason.
 
 1. A request that works on GOWA works here: same paths, same fields, same webhook payloads. Differences are listed in
    the docs.
-2. Kabar never reports a message as sent before WhatsApp has accepted it.
+2. Wigwag never reports a message as sent before WhatsApp has accepted it.
 3. A message or webhook that was accepted survives a restart. A retry never sends it twice.
-4. When WhatsApp restricts a number, Kabar stops new chats from that number and shows until when.
-5. When WhatsApp changes, Kabar notices before its users do, and an update never makes them link their number again.
+4. When WhatsApp restricts a number, Wigwag stops new chats from that number and shows until when.
+5. When WhatsApp changes, Wigwag notices before its users do, and an update never makes them link their number again.
 6. Speed claims come with the script that measured them.
 
 ## Out of scope
@@ -81,6 +83,10 @@ Both sit behind the same API, so moving a number to the official one does not me
 
 ## Decisions
 
+- 2026-12-25: The name is Wigwag. The word WhatsApp stays out of the repository, image and domain names, because it is Meta's.
+- 2026-12-25: People get the same program in two forms: a Docker image for Intel, AMD and ARM servers, and files for Linux, Windows
+  and macOS. A `setup` command asks only what has no safe default and ends with a linked number. Nobody edits a file by hand.
+- 2026-12-25: Every kind of failure that GOWA's users reported becomes a rule in the design with a test, not a repair afterwards.
 - 2026-12-25: Rust with the whatsapp-rust library. Rattle was considered and rejected: its authors call it a research
   preview that is not maintained and should not be deployed.
 - 2026-12-25: GOWA's REST contract is the compatibility target, because people can then switch without changing code.

@@ -1,4 +1,4 @@
-//! What Kabar needs from a WhatsApp connection. The linked-device engine, the planned Cloud API engine and the
+//! What Wigwag needs from a WhatsApp connection. The linked-device engine, the planned Cloud API engine and the
 //! fake one used in tests all sit behind these traits.
 
 mod actions;
@@ -64,7 +64,7 @@ pub enum LinkEvent {
     Removed {
         id: String,
     },
-    /// WhatsApp refuses this version of the client. Kabar needs an update.
+    /// WhatsApp refuses this version of the client. Wigwag needs an update.
     Outdated,
     /// WhatsApp answered an outgoing message: accepted, or refused with a code.
     Ack {
@@ -318,7 +318,7 @@ pub struct Picture {
     pub data: Vec<u8>,
 }
 
-/// The ends of a call that Kabar holds.
+/// The ends of a call that Wigwag holds.
 pub struct Wires {
     /// What the other side hears.
     pub mic: Receiver<Vec<i16>>,

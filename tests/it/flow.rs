@@ -7,13 +7,13 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
-use kabar::content::Content;
-use kabar::core::{Core, NewDevice, NewMessage, Settings};
-use kabar::engine::fake::Fake;
-use kabar::http::router;
-use kabar::store::Store;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use wigwag::content::Content;
+use wigwag::core::{Core, NewDevice, NewMessage, Settings};
+use wigwag::engine::fake::Fake;
+use wigwag::http::router;
+use wigwag::store::Store;
 
 fn settings() -> Settings {
     Settings {
@@ -172,7 +172,7 @@ async fn webhooks_are_signed_ordered_and_repeated_with_the_same_id() {
 #[tokio::test]
 async fn the_http_api_is_closed_without_a_key_and_answers_like_gowa() {
     let dir = tempfile::tempdir().unwrap();
-    let owner_secrets = vec!["kabar_test".into(), "admin:secret".into()];
+    let owner_secrets = vec!["wigwag_test".into(), "admin:secret".into()];
     let core = open(&dir, Arc::default(), Settings { owner_secrets, ..settings() }).await;
     let app = router(core.clone());
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -188,7 +188,7 @@ async fn the_http_api_is_closed_without_a_key_and_answers_like_gowa() {
     );
 
     let call = |path: &str, key: &str, body: Value| {
-        http.post(format!("{base}{path}")).bearer_auth("kabar_test").header("Idempotency-Key", key).json(&body).send()
+        http.post(format!("{base}{path}")).bearer_auth("wigwag_test").header("Idempotency-Key", key).json(&body).send()
     };
     assert_eq!(call("/devices", "", json!({ "device_id": "shop" })).await.unwrap().status(), 200);
     let offline = call("/send/message", "", json!({ "phone": "6281200000001", "message": "hello" })).await.unwrap();

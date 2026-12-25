@@ -453,7 +453,7 @@ impl Core {
     /// Sends one sample event now and tells what the receiver answered.
     pub async fn test_webhook(&self, id: &str) -> Result<Tested, ApiError> {
         let wish = self.webhook_wish(id)?;
-        let payload = json!({ "text": "This is a test from Kabar." });
+        let payload = json!({ "text": "This is a test from Wigwag." });
         let body = json!({ "event": "test", "device_id": null, "timestamp": rfc3339(now()), "payload": payload });
         let parcel =
             Parcel { seq: 0, request_id: uuid::Uuid::new_v4().to_string(), body: body.to_string(), attempts: 0 };

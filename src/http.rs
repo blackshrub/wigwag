@@ -55,7 +55,7 @@ pub fn router(core: Arc<Core>) -> Router {
                     return next.run(request).await;
                 }
                 let error = locked();
-                ([(header::WWW_AUTHENTICATE, "Basic realm=\"Kabar\"")], error).into_response()
+                ([(header::WWW_AUTHENTICATE, "Basic realm=\"Wigwag\"")], error).into_response()
             }
         }));
     Router::new()

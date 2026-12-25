@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Makes the library's protocol tables from the WhatsApp Web that is live now, so Kabar never waits for an upstream snapshot.
+// Makes the library's protocol tables from the WhatsApp Web that is live now, so Wigwag never waits for an upstream snapshot.
 //
 //   node scripts/protocol-tables.mjs <library checkout> <live protocol> <reviewed protocol> [vendor folder]
 //

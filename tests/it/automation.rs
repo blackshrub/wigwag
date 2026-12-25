@@ -6,9 +6,9 @@ use std::time::Duration;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use futures_util::StreamExt;
-use kabar::core::now;
-use kabar::engine::Inbound;
 use serde_json::{Value, json};
+use wigwag::core::now;
+use wigwag::engine::Inbound;
 
 use crate::common::Api;
 use crate::content::{received, words};

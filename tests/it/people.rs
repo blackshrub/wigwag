@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use kabar::content::Content;
-use kabar::core::now;
-use kabar::engine::{CallNews, ChatChange, Known, LinkEvent, Passkey, Past, PastChat};
 use serde_json::{Value, json};
+use wigwag::content::Content;
+use wigwag::core::now;
+use wigwag::engine::{CallNews, ChatChange, Known, LinkEvent, Passkey, Past, PastChat};
 
 use crate::common::Api;
 use crate::content::{received, words};

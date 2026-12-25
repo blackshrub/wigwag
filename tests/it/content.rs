@@ -10,11 +10,11 @@ use crate::common::Api;
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use kabar::content::Content;
-use kabar::engine::{Change, Inbound};
-use kabar::ops::types::Media;
 use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
+use wigwag::content::Content;
+use wigwag::engine::{Change, Inbound};
+use wigwag::ops::types::Media;
 
 const FRIEND: &str = "6281234567890";
 const FRIEND_JID: &str = "6281234567890@s.whatsapp.net";
@@ -277,14 +277,14 @@ async fn one_request_is_one_message_and_can_wait_or_be_taken_back() {
     let (status, other) = post("k1", "Bye").await;
     assert_eq!((status, &other["error"]["code"]), (409, &json!("IDEMPOTENCY_KEY_REUSED")));
 
-    let at = kabar::core::now();
+    let at = wigwag::core::now();
     let path = "/v1/devices/shop/messages/text";
     let later = json!({ "to": FRIEND, "text": "Later", "send_at": at + 3600 });
     let (_, later) = api.ask("owner", "POST", path, later).await;
     let soon = json!({ "to": FRIEND, "text": "Soon", "send_at": at + 2, "wait_seconds": 10 });
     let (_, soon) = api.ask("owner", "POST", path, soon).await;
     assert_ne!(soon["state"], "queued");
-    assert!(kabar::core::now() >= at + 2);
+    assert!(wigwag::core::now() >= at + 2);
     let cancel = |id: &Value| format!("/v1/devices/shop/messages/{}/cancel", id.as_str().unwrap());
     let (status, gone) = api.ask("owner", "POST", &cancel(&later["id"]), Value::Null).await;
     assert_eq!((status, &gone["state"], &gone["error_code"]), (200, &json!("failed"), &json!("CANCELLED")));
@@ -327,7 +327,7 @@ pub fn received(id: &str, content: Content, change: Option<Change>) -> Inbound {
         sender_lid: None,
         origin: None,
         raw: None,
-        at: kabar::core::now(),
+        at: wigwag::core::now(),
     }
 }
 

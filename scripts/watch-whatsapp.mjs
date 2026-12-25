@@ -131,11 +131,11 @@ async function tables() {
     else {
       const test = run('cargo', ['test'], { cwd: tree, env: { ...env, CARGO_TARGET_DIR: path.join(scratch, 'target') } });
       fs.appendFileSync(log, `${test.stdout}\n${test.stderr}\n`);
-      const answer = test.status === 0 ? connect(path.join(scratch, 'target/debug/kabar')) : { ok: false, problem: 'the tests fail' };
+      const answer = test.status === 0 ? connect(path.join(scratch, 'target/debug/wigwag')) : { ok: false, problem: 'the tests fail' };
       if (!answer.ok) throw new Error(`the tables of ${version} do not work: ${answer.problem}. Log: ${log}`);
       git(tree, 'commit', '-q', '-m', `Protocol tables of WhatsApp Web ${version}`);
       git(repo, 'merge', '-q', '--ff-only', git(tree, 'rev-parse', 'HEAD'));
-      fs.copyFileSync(path.join(scratch, 'target/debug/kabar'), `${bin('gateway')}.new`);
+      fs.copyFileSync(path.join(scratch, 'target/debug/wigwag'), `${bin('gateway')}.new`);
       fs.renameSync(`${bin('gateway')}.new`, bin('gateway'));
       console.log(`tables: ${version} tested, connected and merged`);
     }
@@ -160,7 +160,7 @@ async function library() {
   const log = path.join(state, 'reports', `${today}-whatsapp-rust-${newest}.txt`);
   const test = run('cargo', ['test', '-j', '16'], { cwd: copy, env: { ...process.env, CARGO_TARGET_DIR: path.join(scratch, 'target') } });
   fs.writeFileSync(log, `${test.stdout}\n${test.stderr}`);
-  const live = test.status === 0 ? connect(path.join(scratch, 'target/debug/kabar')) : { ok: false, problem: 'the tests fail' };
+  const live = test.status === 0 ? connect(path.join(scratch, 'target/debug/wigwag')) : { ok: false, problem: 'the tests fail' };
   fs.appendFileSync(log, `\n${JSON.stringify(live)}\n`);
   if (live.ok) say('OK', `WhatsApp gateway: whatsapp-rust ${newest} passes every test and connects. We use ${ours}, ready to merge.`);
   else say('WARN', `WhatsApp gateway: whatsapp-rust ${newest} is out but does not work here yet: ${live.problem}. Log: ${log}`);

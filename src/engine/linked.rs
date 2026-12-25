@@ -150,7 +150,7 @@ struct Durable {
     sink: Arc<dyn Sink>,
 }
 
-/// WhatsApp names one person by phone number or by a hidden id (LID). Kabar uses the number whenever it is known, so
+/// WhatsApp names one person by phone number or by a hidden id (LID). Wigwag uses the number whenever it is known, so
 /// one person stays one chat.
 pub(super) fn person(jid: &Jid, other: Option<&Jid>) -> String {
     let plain = jid.to_non_ad().to_string();

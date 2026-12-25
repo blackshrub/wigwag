@@ -115,7 +115,7 @@ impl Access {
 
     pub async fn create(&self, store: &Store, new: Key) -> Result<NewKey, ApiError> {
         let random = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()].map(|u| u.simple().to_string()).concat();
-        let secret = format!("kabar_{random}");
+        let secret = format!("wigwag_{random}");
         let (hash, row) = (hash(&secret), new.clone());
         store
             .write(move |c| {

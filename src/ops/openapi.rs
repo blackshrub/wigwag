@@ -83,7 +83,7 @@ pub fn document(registry: &Registry) -> Value {
     json!({
         "openapi": "3.1.0",
         "info": {
-            "title": "Kabar",
+            "title": "Wigwag",
             "version": env!("CARGO_PKG_VERSION"),
             "description": "WhatsApp gateway. Every operation here is also an MCP tool with the same name.",
         },
