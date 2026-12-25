@@ -32,9 +32,9 @@ CREATE TABLE IF NOT EXISTS devices (
     session INTEGER NOT NULL UNIQUE,
     jid TEXT,
     name TEXT,
-    webhook_url TEXT,
-    webhook_secret TEXT,
-    webhook_events TEXT,
+    settings TEXT NOT NULL DEFAULT '{}',
+    proxy TEXT,
+    linked_at INTEGER,
     restricted_until INTEGER,
     restricted_reason TEXT,
     created_at INTEGER NOT NULL
@@ -77,6 +77,12 @@ CREATE TABLE IF NOT EXISTS chats (
     first_out_at INTEGER,
     last_in_at INTEGER,
     last_out_at INTEGER,
+    last_at INTEGER,
+    unread INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
+    pinned_at INTEGER,
+    muted_until INTEGER,
+    disappearing INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (device_id, chat)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reactions (
@@ -95,19 +101,109 @@ CREATE TABLE IF NOT EXISTS votes (
     at INTEGER NOT NULL,
     PRIMARY KEY (device_id, message, voter)
 ) STRICT, WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS hooks (
+CREATE INDEX IF NOT EXISTS chats_recent ON chats (device_id, last_at DESC);
+CREATE TABLE IF NOT EXISTS webhooks (
+    id TEXT PRIMARY KEY,
+    device_id TEXT REFERENCES devices(id) ON DELETE CASCADE,
+    config TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS deliveries (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     request_id TEXT NOT NULL,
-    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    webhook_id TEXT NOT NULL,
     url TEXT NOT NULL,
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
     event TEXT NOT NULL,
     body TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
-    next_at INTEGER NOT NULL,
+    next_at INTEGER,
     done_at INTEGER,
-    last_error TEXT
+    status INTEGER,
+    error TEXT,
+    took_ms INTEGER,
+    created_at INTEGER NOT NULL
 ) STRICT;
-CREATE INDEX IF NOT EXISTS hooks_due ON hooks (next_at, seq) WHERE done_at IS NULL;
+CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries (next_at, seq) WHERE next_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS deliveries_log ON deliveries (webhook_id, seq DESC);
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id TEXT NOT NULL,
+    event TEXT NOT NULL,
+    data TEXT NOT NULL,
+    at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS templates (
+    id TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS schedules (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    plan TEXT NOT NULL,
+    status TEXT NOT NULL,
+    next_run_at INTEGER,
+    runs INTEGER NOT NULL DEFAULT 0,
+    last_run_at INTEGER,
+    last_message_id TEXT,
+    last_error TEXT,
+    request_key TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS schedules_due ON schedules (next_run_at) WHERE next_run_at IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS schedules_key ON schedules (device_id, request_key) WHERE request_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS blasts (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    content TEXT NOT NULL,
+    interval_seconds INTEGER NOT NULL,
+    check_numbers INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    next_at INTEGER,
+    starts_at INTEGER NOT NULL,
+    last_error TEXT,
+    request_key TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS blasts_due ON blasts (next_at) WHERE next_at IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS blasts_key ON blasts (device_id, request_key) WHERE request_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS blast_people (
+    blast_id TEXT NOT NULL REFERENCES blasts(id) ON DELETE CASCADE,
+    n INTEGER NOT NULL,
+    chat TEXT NOT NULL,
+    variables TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    message_id TEXT,
+    error TEXT,
+    PRIMARY KEY (blast_id, n)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS blast_waiting ON blast_people (blast_id, n) WHERE status = 'pending';
+CREATE TABLE IF NOT EXISTS opt_outs (
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    chat TEXT NOT NULL,
+    source TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (device_id, chat)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS rules (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    config TEXT NOT NULL,
+    hits INTEGER NOT NULL DEFAULT 0,
+    last_at INTEGER,
+    created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS rule_uses (
+    rule_id TEXT NOT NULL REFERENCES rules(id) ON DELETE CASCADE,
+    chat TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (rule_id, chat)
+) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS keys (
     id TEXT PRIMARY KEY,
     hash BLOB NOT NULL UNIQUE,

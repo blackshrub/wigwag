@@ -21,7 +21,7 @@ use crate::ops::whatsapp::Act;
 use crate::outbox::{ACCEPTED, DELIVERED, READ, run_queue};
 pub use crate::outbox::{Message, NewMessage};
 use crate::store::Store;
-use crate::webhook;
+use crate::webhook::{self, Webhooks};
 
 /// WhatsApp gives no end time with error 463, so one new chat is tried again after this long.
 const PROBE_AFTER: i64 = 3600;
@@ -58,6 +58,8 @@ pub struct Settings {
     pub webhook_secret: String,
     pub webhook_events: Option<String>,
     pub new_chats_per_minute: i64,
+    /// Nothing means that it grows with the age of the link.
+    pub new_chats_per_day: Option<i64>,
     /// How long to wait for WhatsApp's answer before the same id is sent again.
     pub answer_within: i64,
     /// Hosts inside the own network that files may be fetched from, such as `minio`.
@@ -79,9 +81,7 @@ pub struct Device {
 #[derive(Debug, Default)]
 pub struct NewDevice {
     pub id: Option<String>,
-    pub webhook_url: Option<String>,
-    pub webhook_secret: Option<String>,
-    pub webhook_events: Option<String>,
+    pub webhook: Option<webhook::Wish>,
 }
 
 /// Something that happened, for the live stream and for callers waiting on a message.
@@ -119,6 +119,9 @@ pub struct Core {
     pub store: Store,
     pub settings: Settings,
     pub hooks_due: Notify,
+    pub(crate) webhooks: Arc<Webhooks>,
+    /// Wakes the clock that starts schedules and blasts.
+    pub(crate) clock: Arc<Notify>,
     pub media: MediaStore,
     pub access: Access,
     engine: Arc<dyn Engine>,
@@ -153,12 +156,16 @@ impl Core {
     pub async fn start(store: Store, engine: Arc<dyn Engine>, settings: Settings) -> Result<Arc<Self>> {
         let access = Access::open(&store, &settings.owner_secrets).await?;
         let media = MediaStore::open(store.folder.join("media"), settings.media_hosts.clone())?;
+        let wanted = settings.clone();
+        let webhooks = Arc::new(store.read(move |c| Webhooks::open(c, &wanted)).await?);
         let core = Arc::new_cyclic(|me| Self {
             store,
             media,
             access,
             settings,
             hooks_due: Notify::new(),
+            webhooks,
+            clock: Arc::default(),
             engine,
             lines: RwLock::default(),
             notices: broadcast::channel(4096).0,
@@ -179,10 +186,11 @@ impl Core {
             }
         }
         tokio::spawn(webhook::deliver(core.clone()));
+        tokio::spawn(crate::schedule::run_clock(Arc::downgrade(&core)));
         Ok(core)
     }
 
-    fn arc(&self) -> Arc<Core> {
+    pub(crate) fn arc(&self) -> Arc<Core> {
         self.me.upgrade().expect("Core is only used through its Arc")
     }
 
@@ -272,18 +280,23 @@ impl Core {
         if self.line(&id).is_ok() {
             return Err(ApiError::new(409, "DEVICE_ALREADY_EXISTS", format!("device {id} already exists")));
         }
+        if let Some(webhook) = &new.webhook {
+            webhook::check(webhook)?;
+        }
         let session = self.engine.create().await?;
         let row = id.clone();
         self.store
             .write(move |c| {
                 c.execute(
-                    "INSERT INTO devices (id, session, webhook_url, webhook_secret, webhook_events, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![row, session, new.webhook_url, new.webhook_secret, new.webhook_events, now()],
+                    "INSERT INTO devices (id, session, created_at) VALUES (?1, ?2, ?3)",
+                    params![row, session, now()],
                 )
             })
             .await?;
         self.add_line(&id, session);
+        if let Some(webhook) = new.webhook {
+            self.save_webhook(webhook::own(&id), Some(id.clone()), webhook).await?;
+        }
         self.device(&id).await
     }
 
@@ -388,6 +401,7 @@ impl Core {
         let line = self.lines.write().unwrap().remove(id);
         let row = id.to_owned();
         self.store.write(move |c| c.execute("DELETE FROM devices WHERE id = ?1", [row])).await?;
+        self.forget_webhooks_of(id);
         if let Some(line) = line {
             self.engine.remove(line.session).await?;
         }
@@ -395,7 +409,7 @@ impl Core {
     }
 
     async fn restrict(&self, device: &str, until: Option<i64>, reason: Option<String>) -> Result<()> {
-        let (row, settings) = (device.to_owned(), self.settings.clone());
+        let (row, hooks) = (device.to_owned(), self.webhooks.clone());
         let until = reason.is_some().then(|| until.unwrap_or(now() + PROBE_AFTER));
         let payload = json!({ "is_active": reason.is_some(), "time_enforcement_ends": until, "reason": reason });
         let body = payload.clone();
@@ -405,17 +419,17 @@ impl Core {
                     "UPDATE devices SET restricted_until = ?2, restricted_reason = ?3 WHERE id = ?1",
                     params![row, until, reason],
                 )?;
-                webhook::enqueue(c, &settings, &row, "device.reachout_timelock", body)
+                webhook::enqueue(c, &hooks, &row, "device.reachout_timelock", &body)
             })
             .await?;
-        self.tell("device.restricted", device, vec![], payload);
+        self.tell("device.reachout_timelock", device, vec![], payload);
         self.hooks_due.notify_one();
         Ok(())
     }
 
-    async fn device_event(&self, device: &str, event: &'static str, payload: Value) -> Result<()> {
-        let (row, settings, body) = (device.to_owned(), self.settings.clone(), payload.clone());
-        self.store.write(move |c| webhook::enqueue(c, &settings, &row, event, body)).await?;
+    pub(crate) async fn device_event(&self, device: &str, event: &'static str, payload: Value) -> Result<()> {
+        let (row, hooks, body) = (device.to_owned(), self.webhooks.clone(), payload.clone());
+        self.store.write(move |c| webhook::enqueue(c, &hooks, &row, event, &body)).await?;
         self.tell(event, device, vec![], payload);
         self.hooks_due.notify_one();
         Ok(())
@@ -443,8 +457,9 @@ impl Core {
                 self.store
                     .write(move |c| {
                         c.execute(
-                            "UPDATE devices SET jid = ?2, name = coalesce(nullif(?3, ''), name) WHERE id = ?1",
-                            params![row, jid_, name_],
+                            "UPDATE devices SET linked_at = CASE WHEN jid = ?2 AND linked_at IS NOT NULL THEN linked_at ELSE ?4 END,
+                                jid = ?2, name = coalesce(nullif(?3, ''), name) WHERE id = ?1",
+                            params![row, jid_, name_, now()],
                         )?;
                         // Handed over before the connection dropped, never answered: send the same id again now.
                         c.execute(

@@ -12,16 +12,15 @@ use crate::access::{Key, NewKey};
 use crate::content::{self, Content, Extras, SendAny};
 use crate::core::{ApiError, Device, Login, Message, NewDevice, NewMessage, now};
 use crate::engine::Change;
+use crate::webhook::Wish;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateDevice {
     /// Your own name for it, such as `shop`. One is made up when you leave it out.
     id: Option<String>,
-    webhook_url: Option<String>,
-    webhook_secret: Option<String>,
-    /// Comma separated event names. All events when left out.
-    webhook_events: Option<String>,
+    /// Where to send the events of this device. More webhooks can be added later.
+    webhook: Option<Wish>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -260,11 +259,10 @@ fn devices() -> Vec<Op> {
             Session,
             "Add a device. Link a number to it with the QR code or a pairing code.",
             |cx, i: CreateDevice| async move {
-                let CreateDevice { id, webhook_url, webhook_secret, webhook_events } = i;
-                if let Some(id) = &id {
+                if let Some(id) = &i.id {
                     cx.caller.may_use(id)?;
                 }
-                cx.core.add_device(NewDevice { id, webhook_url, webhook_secret, webhook_events }).await
+                cx.core.add_device(NewDevice { id: i.id, webhook: i.webhook }).await
             },
         )
         .status(201),

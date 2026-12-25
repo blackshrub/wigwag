@@ -192,6 +192,7 @@ async fn every_operation_answers() {
     let key = api.call("keys.create", json!({ "name": "Bot", "permissions": ["read"] })).await;
     assert_eq!(api.call("keys.list", json!({})).await[0]["name"], "Bot");
     api.call("keys.revoke", json!({ "id": key["id"] })).await;
+    crate::automation::every_operation(&mut api).await;
     api.call("devices.logout", json!({})).await;
     api.call("devices.delete", json!({})).await;
 
@@ -283,7 +284,7 @@ async fn the_description_and_the_tools_list_every_operation() {
         assert!(tool["inputSchema"].get("oneOf").is_none(), "{}", tool["name"]);
     }
     let (_, few) = api.ask("owner", "POST", "/mcp?areas=devices", rpc("tools/list", json!({}))).await;
-    assert!(few["result"]["tools"].as_array().unwrap().len() < 10);
+    assert!(few["result"]["tools"].as_array().unwrap().len() < 20);
     let create = rpc("tools/call", json!({ "name": "devices_create", "arguments": { "id": "shop" } }));
     let (_, made) = api.ask("owner", "POST", "/mcp", create).await;
     assert_eq!(made["result"]["structuredContent"]["id"], "shop");

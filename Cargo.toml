@@ -9,14 +9,15 @@ description = "Self-hosted WhatsApp API gateway in Rust, compatible with GOWA"
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.92"
-axum = { version = "0.8.9", features = ["multipart"] }
+axum = { version = "0.8.9", features = ["multipart", "ws"] }
 base64 = "0.23.1"
 futures-util = "0.3.34"
 hex = "0.4.3"
 hmac = "0.13.0"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-jiff = "1.1.1"
+jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
 qrcode = "0.15.0"
+regex = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
 rusqlite = "0.43"
 schemars = "1"

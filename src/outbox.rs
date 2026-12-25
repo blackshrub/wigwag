@@ -19,7 +19,7 @@ use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, Line, Settings, address, now};
 use crate::engine::{Link, Outgoing, Quote, SendFailure};
 use crate::ops::types::{Address, Media};
-use crate::{convert, preview, webhook};
+use crate::{convert, preview, rules, webhook};
 
 pub const FAILED: i64 = -1;
 pub const QUEUED: i64 = 0;
@@ -399,7 +399,7 @@ impl Core {
         to: i64,
         hook: Option<(&'static str, Value)>,
     ) -> Result<()> {
-        let (row, wanted, settings) = (device.to_owned(), ids.clone(), self.settings.clone());
+        let (row, wanted, hooks) = (device.to_owned(), ids.clone(), self.webhooks.clone());
         let changed = self
             .store
             .write(move |c| {
@@ -413,15 +413,15 @@ impl Core {
                         .execute(params![row, id, to, now()])?;
                     if to == ACCEPTED {
                         c.prepare_cached(
-                            "INSERT INTO chats (device_id, chat, first_out_at, last_out_at)
-                             SELECT device_id, chat, ?3, ?3 FROM messages WHERE device_id = ?1 AND id = ?2 AND from_me = 1
-                             ON CONFLICT DO UPDATE SET last_out_at = ?3, first_out_at = coalesce(first_out_at, ?3)",
+                            "INSERT INTO chats (device_id, chat, first_out_at, last_out_at, last_at)
+                             SELECT device_id, chat, ?3, ?3, ?3 FROM messages WHERE device_id = ?1 AND id = ?2 AND from_me = 1
+                             ON CONFLICT DO UPDATE SET last_out_at = ?3, last_at = ?3, first_out_at = coalesce(first_out_at, ?3)",
                         )?
                         .execute(params![row, id, now()])?;
                     }
                 }
                 if changed > 0 && let Some((event, payload)) = hook {
-                    webhook::enqueue(c, &settings, &row, event, payload)?;
+                    webhook::enqueue(c, &hooks, &row, event, &payload)?;
                 }
                 Ok(changed)
             })
@@ -434,7 +434,7 @@ impl Core {
     }
 
     pub(crate) async fn fail(&self, device: &str, id: &str, code: &str, reason: &str) -> Result<()> {
-        let (row, wanted, settings) = (device.to_owned(), id.to_owned(), self.settings.clone());
+        let (row, wanted, hooks) = (device.to_owned(), id.to_owned(), self.webhooks.clone());
         let (code_, reason_) = (code.to_owned(), reason.to_owned());
         let changed = self
             .store
@@ -446,7 +446,7 @@ impl Core {
                 )?;
                 if changed > 0 {
                     let payload = json!({ "id": wanted, "error_code": code_, "error": reason_ });
-                    webhook::enqueue(c, &settings, &row, "message.failed", payload)?;
+                    webhook::enqueue(c, &hooks, &row, "message.failed", &payload)?;
                 }
                 Ok(changed)
             })
@@ -458,6 +458,17 @@ impl Core {
         }
         Ok(())
     }
+}
+
+/// A short text into the queue, inside a transaction that is already open.
+pub(crate) fn quick_text(c: &Connection, device: &str, chat: &str, text: &str) -> rusqlite::Result<()> {
+    let content = json!({ "type": "text", "text": text }).to_string();
+    c.prepare_cached(
+        "INSERT INTO messages (device_id, id, chat, from_me, kind, body, content, state, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 1, 'text', ?4, ?5, 0, ?6, ?6)",
+    )?
+    .execute(params![device, new_message_id(), chat, text, content, now()])?;
+    Ok(())
 }
 
 struct Due {
@@ -479,16 +490,18 @@ type Claimed = (Vec<(String, Vec<Plan>)>, Option<i64>);
 /// disk before anything is sent.
 fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusqlite::Result<Claimed> {
     let at = now();
-    let blocked: bool = c.query_row(
-        "SELECT coalesce(restricted_until, 0) > ?2 FROM devices WHERE id = ?1",
-        params![device, at],
-        |r| r.get(0),
-    )?;
-    let mut new_chats: i64 = c.query_row(
-        "SELECT count(*) FROM chats WHERE device_id = ?1 AND first_out_at > ?2 AND coalesce(last_in_at, 0) = 0",
-        params![device, at - 60],
-        |r| r.get(0),
-    )?;
+    let (blocked, linked_at): (bool, Option<i64>) = c
+        .prepare_cached("SELECT coalesce(restricted_until, 0) > ?2, linked_at FROM devices WHERE id = ?1")?
+        .query_row(params![device, at], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let own = rules::settings(c, device)?;
+    let per_minute = own.new_chats_per_minute.unwrap_or(settings.new_chats_per_minute);
+    let per_day = rules::daily_limit(own.new_chats_per_day.or(settings.new_chats_per_day), linked_at, at);
+    let (mut new_chats, mut today): (i64, i64) = c
+        .prepare_cached(
+            "SELECT count(*) FILTER (WHERE first_out_at > ?2), count(*) FROM chats
+             WHERE device_id = ?1 AND first_out_at > ?3 AND coalesce(last_in_at, 0) = 0",
+        )?
+        .query_row(params![device, at - 60, at - 86_400], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let rows: Vec<(Due, bool)> = c
         .prepare_cached(
             "SELECT m.id, m.chat, m.content, m.extras, m.reply_to, m.attempts, m.seq, m.raw,
@@ -523,12 +536,26 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
             Plan::GiveUp(due.out.id)
         } else if is_new && blocked {
             Plan::Refuse(due.out.id)
-        } else if is_new && due.attempts == 0 && new_chats >= settings.new_chats_per_minute {
-            c.prepare_cached("UPDATE messages SET not_before = ?2 WHERE seq = ?1")?.execute([due.seq, at + 15])?;
+        } else if is_new && due.attempts == 0 && (new_chats >= per_minute || per_day.is_some_and(|most| today >= most))
+        {
+            // The caller sees why it waits.
+            let (wait, code, why) = if per_day.is_some_and(|most| today >= most) {
+                let why = "This number has started as many new chats today as its age allows. The message goes out later. \
+                    The device setting new_chats_per_day changes this.";
+                (600, "NEW_CHATS_TODAY", why)
+            } else {
+                (15, "NEW_CHATS_PACED", "New chats go out slowly, to keep WhatsApp from restricting this number.")
+            };
+            c.prepare_cached("UPDATE messages SET not_before = ?2, error_code = ?3, error = ?4 WHERE seq = ?1")?
+                .execute(params![due.seq, at + wait, code, why])?;
             continue;
         } else {
-            new_chats += i64::from(is_new && due.attempts == 0);
-            c.prepare_cached("UPDATE messages SET state = 1, attempts = attempts + 1, updated_at = ?2 WHERE seq = ?1")?
+            let counts = i64::from(is_new && due.attempts == 0);
+            (new_chats, today) = (new_chats + counts, today + counts);
+            c.prepare_cached(
+                "UPDATE messages SET state = 1, attempts = attempts + 1, updated_at = ?2, error = NULL, error_code = NULL
+                 WHERE seq = ?1",
+            )?
                 .execute([due.seq, at])?;
             Plan::Send(Box::new(due))
         };

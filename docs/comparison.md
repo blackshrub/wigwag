@@ -49,7 +49,10 @@ uses more than that cannot switch yet. "fake WhatsApp only" means a test calls e
 | --- | --- | --- | --- |
 | Health, app, metrics | 4 | 1 | behind |
 | Devices | 20 | 7 | behind |
-| Send | 26 | 23 kinds of message and one general route. No blast, no repeating schedule | ahead on kinds, behind on blasts (fake WhatsApp only) |
+| Send | 26 | 23 kinds of message and one general route | ahead (fake WhatsApp only) |
+| Schedules and blasts | part of Send | 17, with a preview, a result for each person and a list of people who opted out | ahead (fake WhatsApp only) |
+| Webhooks and events | part of Devices | 10, with a log of every delivery, resend, and a stream that continues where it stopped | ahead |
+| Automatic replies, templates, device settings | part of Devices | 12 | ahead (fake WhatsApp only) |
 | Message actions | 13 | 18, with forward, cancel, vote counts and file download | fake WhatsApp only |
 | User and contacts | 19 | 20 | fake WhatsApp only |
 | Chats, labels, quick replies | 14 | 20 | fake WhatsApp only |
@@ -59,7 +62,7 @@ uses more than that cannot switch yet. "fake WhatsApp only" means a test calls e
 | Chatwoot | 5 | 0 | behind |
 | Files and API keys | none | 5 | ahead |
 | Status of one message by id | none | `/v1/devices/{device}/messages/{id}` | ahead |
-| Event stream over plain HTTP | WebSocket only | `/v1/events` | level |
+| Live events | WebSocket only | WebSocket and plain HTTP on `/v1/events`, both with replay | ahead |
 
 ## Files
 
@@ -74,7 +77,6 @@ error, because channels take files without encryption and that upload is not wri
 
 ## Beyond the routes
 
-GOWA has these and Kabar does not yet: dashboard, repeating sends, CSV blast, OAuth for the MCP server, voice and video
-calls, per-device webhooks and proxy, webhook event and chat filters per device, media storage on S3, files to channels, status
-updates, auto reply, auto read, call rejection, full history sync, PostgreSQL, Prometheus
-metrics, base path, an n8n node, Docker images for ARM and AMD64. All of them are **behind** today and on the list to build.
+GOWA has these and Kabar does not yet: dashboard, OAuth for the MCP server, voice and video calls, a proxy per device, media
+storage on S3, files to channels, status updates, call rejection, full history sync, PostgreSQL, Prometheus metrics, base path, an
+n8n node, Docker images for ARM and AMD64. All of them are **behind** today and on the list to build.

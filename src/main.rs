@@ -72,6 +72,7 @@ async fn run() -> Result<()> {
         webhook_secret,
         webhook_events: env(&["KABAR_WEBHOOK_EVENTS", "WHATSAPP_WEBHOOK_EVENTS"]),
         new_chats_per_minute: env(&["KABAR_NEW_CHATS_PER_MINUTE"]).map_or(Ok(6), |v| v.parse())?,
+        new_chats_per_day: env(&["KABAR_NEW_CHATS_PER_DAY"]).map(|v| v.parse()).transpose()?,
         answer_within: 30,
         media_hosts: env(&["KABAR_MEDIA_HOSTS"])
             .map(|hosts| hosts.split(',').map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect())

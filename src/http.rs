@@ -1,23 +1,26 @@
 //! The HTTP API: GOWA's routes for existing clients, and `/v1` for new ones.
 
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{FromRequest, Path, Query, Request, State};
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
+use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::extract::{Extension, FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::broadcast::error::RecvError;
 
 use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, Device, Login, NewDevice, NewMessage};
-use crate::ops::Scope;
+use crate::events::Filter;
+use crate::ops::{Caller, Scope};
+use crate::webhook::Wish;
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -80,7 +83,7 @@ pub fn router(core: Arc<Core>) -> Router {
                 if let Some(caller) = core.access.caller(request.headers()) {
                     // The routes below know nothing about permissions yet, so they stay with the owner.
                     let path = request.uri().path();
-                    let knows = path == "/mcp" || (path.starts_with("/v1/") && path != "/v1/events");
+                    let knows = path == "/mcp" || path.starts_with("/v1/");
                     if !knows && let Err(e) = caller.may(Scope::Admin) {
                         return e.into_response();
                     }
@@ -128,12 +131,14 @@ struct AddDevice {
 }
 
 async fn add_device(State(core): App, Body(b): Body<AddDevice>) -> Answer {
-    let new = NewDevice {
-        id: b.device_id,
-        webhook_url: b.webhook_url,
-        webhook_secret: b.webhook_secret,
-        webhook_events: b.webhook_events,
-    };
+    let events = b.webhook_events.unwrap_or_default();
+    let webhook = b.webhook_url.filter(|u| !u.is_empty()).map(|url| Wish {
+        url,
+        secret: b.webhook_secret.filter(|s| !s.is_empty()),
+        events: events.split(',').map(|e| e.trim().to_owned()).filter(|e| !e.is_empty()).collect(),
+        ..Wish::default()
+    });
+    let new = NewDevice { id: b.device_id, webhook };
     done("Device added", as_gowa(&core.add_device(new).await?))
 }
 
@@ -253,15 +258,63 @@ async fn send_message(
     done("Success", json!({ "message_id": m.id, "status": text, "state": m.state }))
 }
 
-/// Everything that happens, live. After a gap the stream sends `resync`: read the current state again.
-async fn events(State(core): App) -> impl IntoResponse {
-    let stream = futures_util::stream::unfold(core.subscribe(), |mut notices| async {
-        let event = match notices.recv().await {
-            Ok(n) => Event::default().event(n.event).json_data(&*n).unwrap_or_default(),
-            Err(RecvError::Lagged(_)) => Event::default().event("resync").data("{}"),
-            Err(RecvError::Closed) => return None,
-        };
-        Some((Ok::<_, Infallible>(event), notices))
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+#[derive(Deserialize)]
+struct Follow {
+    /// The number of the last event the client has.
+    after: Option<i64>,
+    device: Option<String>,
+    /// Comma separated, `message.*` for a group.
+    events: Option<String>,
+}
+
+/// Everything that happens, live. A WebSocket when the client asks for one, otherwise server-sent events. Both start
+/// after the last event the client names, so a lost connection loses nothing.
+async fn events(
+    State(core): App,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<Follow>,
+    headers: HeaderMap,
+    socket: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Result<Response, ApiError> {
+    caller.may(Scope::Read)?;
+    if let Some(device) = &q.device {
+        caller.may_use(device)?;
+        core.line(device)?;
+    }
+    let last = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
+    let names = q.events.as_deref().unwrap_or_default().split(',').map(str::trim).filter(|e| !e.is_empty());
+    let filter = Filter { events: names.map(str::to_owned).collect(), device: q.device };
+    let stream = core.events(caller, filter, last.or(q.after));
+    let Ok(socket) = socket else {
+        let stream = stream.map(|e| {
+            let event = Event::default().event(&e.event);
+            let event = if let Some(id) = e.id { event.id(id.to_string()) } else { event };
+            event.json_data(&e).map_err(std::io::Error::other)
+        });
+        let sse = Sse::new(stream).keep_alive(KeepAlive::default());
+        // Proxies such as nginx would otherwise collect events before passing them on.
+        return Ok(([("x-accel-buffering", "no")], sse).into_response());
+    };
+    Ok(socket.on_upgrade(async move |socket| {
+        let (mut to, mut from) = socket.split();
+        let mut stream = std::pin::pin!(stream);
+        let mut beat = tokio::time::interval(Duration::from_secs(25));
+        loop {
+            let message = tokio::select! {
+                Some(event) = stream.next() => match serde_json::to_string(&event) {
+                    Ok(text) => Message::text(text),
+                    Err(_) => continue,
+                },
+                _ = beat.tick() => Message::Ping(Vec::new().into()),
+                // Read only to notice that the client is gone.
+                read = from.next() => match read {
+                    Some(Ok(_)) => continue,
+                    _ => return,
+                },
+            };
+            if to.send(message).await.is_err() {
+                return;
+            }
+        }
+    }))
 }

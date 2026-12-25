@@ -1,8 +1,10 @@
 //! Every operation of the gateway, written once. The REST routes, the OpenAPI file, the MCP tools, the API explorer and
 //! the command line all come from this list, so they cannot drift apart.
 
+pub mod automation;
 pub mod gateway;
 pub mod openapi;
+pub mod patch;
 pub mod rest;
 pub mod types;
 pub mod whatsapp;
@@ -226,7 +228,7 @@ fn parse<T: DeserializeOwned>(input: Value) -> Result<T, ApiError> {
 
 /// Every operation there is.
 pub fn all() -> Registry {
-    Registry::new([gateway::ops(), whatsapp::ops()].into_iter().flatten().collect())
+    Registry::new([gateway::ops(), automation::ops(), whatsapp::ops()].into_iter().flatten().collect())
 }
 
 pub struct Registry {

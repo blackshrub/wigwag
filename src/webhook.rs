@@ -1,62 +1,192 @@
-//! The webhook outbox. A webhook is stored in the same transaction as the event it reports, then delivered until the
-//! receiver answers 2xx.
+//! Webhooks. Every event is stored in the same transaction as the change it reports, then delivered until the receiver
+//! answers 2xx.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit, Mac};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use tokio::task::JoinSet;
 
-use crate::core::{Core, Settings, now};
+use crate::core::{ApiError, Core, Settings, now};
+use crate::ops::types::Address;
 
 const WAITS: [i64; 10] = [5, 15, 60, 300, 900, 3600, 7200, 14400, 28800, 28800];
+/// Receivers served at the same time.
+const LANES: usize = 64;
+/// The receiver from the server's configuration. It serves devices without a webhook of their own.
+const CONFIGURED: &str = "server";
 
 pub fn rfc3339(at: i64) -> String {
     jiff::Timestamp::from_second(at).map(|t| t.to_string()).unwrap_or_default()
 }
 
-fn wants(filter: Option<&str>, event: &str) -> bool {
-    match filter.map(str::trim).filter(|f| !f.is_empty()) {
-        Some(list) => list.split(',').any(|e| e.trim().eq_ignore_ascii_case(event)),
-        None => true,
+/// What a webhook wants. Kept as JSON, so a new filter needs no change of the table.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Wish {
+    /// Where to send the events. Several addresses are separated by commas.
+    pub url: String,
+    /// Signs every request. The server's own secret is used when you leave it out.
+    pub secret: Option<String>,
+    /// Event names, or `message.*` for a group of them. Empty means every event.
+    pub events: Vec<String>,
+    /// Only events of these chats. Empty means every chat.
+    pub chats: Vec<Address>,
+    pub skip_groups: bool,
+    /// Leave out what this number sent itself.
+    pub skip_own: bool,
+    /// Extra headers for the receiver, such as an authorization.
+    pub headers: BTreeMap<String, String>,
+    /// Accept a certificate that cannot be verified. Only for a receiver on your own network.
+    pub accept_invalid_certificate: bool,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Webhook {
+    pub id: String,
+    /// Nothing means every device.
+    pub device: Option<String>,
+    /// Without the secret and without the values of the headers.
+    #[serde(flatten)]
+    pub wish: Wish,
+    pub has_secret: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Delivery {
+    pub id: i64,
+    /// Sent along as `X-Webhook-Request-Id`, the same for every attempt.
+    pub request_id: String,
+    pub webhook: String,
+    pub device: String,
+    pub event: String,
+    /// `delivered`, `waiting` or `failed`.
+    pub state: &'static str,
+    pub attempts: i64,
+    /// The status code of the last answer.
+    pub status: Option<i64>,
+    pub error: Option<String>,
+    pub took_ms: Option<i64>,
+    pub created_at: i64,
+    pub next_at: Option<i64>,
+    pub body: Value,
+}
+
+/// Every webhook, kept in memory because each event asks for them.
+pub struct Webhooks {
+    server: Wish,
+    secret: String,
+    all: RwLock<Vec<Webhook>>,
+}
+
+fn urls(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',').map(str::trim).filter(|u| !u.is_empty())
+}
+
+fn matches(wish: &Wish, event: &str, payload: &Value) -> bool {
+    let chat = payload["chat_id"].as_str().unwrap_or_default();
+    let named = |wanted: &String| match wanted.trim().strip_suffix('*') {
+        Some(start) => event.starts_with(start),
+        None => event.eq_ignore_ascii_case(wanted.trim()),
+    };
+    !wish.paused
+        && (wish.events.is_empty() || wish.events.iter().any(named))
+        && (wish.chats.is_empty() || wish.chats.iter().any(|c| c.0 == chat))
+        && !(wish.skip_groups && chat.ends_with("@g.us"))
+        && !(wish.skip_own && payload["is_from_me"] == true)
+}
+
+impl Webhooks {
+    pub fn open(c: &Connection, settings: &Settings) -> rusqlite::Result<Self> {
+        let events = settings.webhook_events.iter().flat_map(|e| e.split(',')).map(|e| e.trim().to_owned());
+        let server = Wish {
+            url: settings.webhook_url.clone().unwrap_or_default(),
+            events: events.filter(|e| !e.is_empty()).collect(),
+            ..Wish::default()
+        };
+        let all = c
+            .prepare("SELECT id, device_id, config, created_at FROM webhooks ORDER BY created_at, id")?
+            .query_map([], |r| {
+                let wish: Wish = serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default();
+                Ok(Webhook {
+                    id: r.get(0)?,
+                    device: r.get(1)?,
+                    has_secret: wish.secret.is_some(),
+                    wish,
+                    created_at: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Self { server, secret: settings.webhook_secret.clone(), all: RwLock::new(all) })
+    }
+
+    fn receivers(&self, device: &str, event: &str, payload: &Value) -> Vec<(String, String)> {
+        let all = self.all.read().unwrap();
+        let has_own = all.iter().any(|w| w.device.as_deref() == Some(device));
+        let mine = all.iter().filter(|w| w.device.as_deref().is_none_or(|d| d == device));
+        let mut found: Vec<(&str, &Wish)> = mine.map(|w| (w.id.as_str(), &w.wish)).collect();
+        if !has_own {
+            found.push((CONFIGURED, &self.server));
+        }
+        found.retain(|(_, wish)| matches(wish, event, payload));
+        let each = |(id, wish): (&str, &Wish)| -> Vec<(String, String)> {
+            urls(&wish.url).map(|url| (id.to_owned(), url.to_owned())).collect()
+        };
+        found.into_iter().flat_map(each).collect()
+    }
+
+    fn wish(&self, id: &str) -> Option<Wish> {
+        if id == CONFIGURED {
+            return Some(self.server.clone()).filter(|w| !w.url.is_empty());
+        }
+        self.all.read().unwrap().iter().find(|w| w.id == id).map(|w| w.wish.clone())
     }
 }
 
-pub fn enqueue(c: &Connection, global: &Settings, device: &str, event: &str, payload: Value) -> rusqlite::Result<()> {
-    type Target = (Option<String>, Option<String>, Option<String>);
-    let target: Option<Target> = c
-        .prepare_cached("SELECT webhook_url, webhook_events, jid FROM devices WHERE id = ?1")?
-        .query_row([device], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .optional()?;
-    let Some((url, events, jid)) = target else { return Ok(()) };
-    let Some(urls) = url.as_deref().filter(|u| !u.is_empty()).or(global.webhook_url.as_deref()) else { return Ok(()) };
-    if !wants(events.as_deref().filter(|e| !e.is_empty()).or(global.webhook_events.as_deref()), event) {
+/// Stores an event and its deliveries.
+pub fn enqueue(c: &Connection, hooks: &Webhooks, device: &str, event: &str, payload: &Value) -> rusqlite::Result<()> {
+    let at = now();
+    c.prepare_cached("INSERT INTO events (device_id, event, data, at) VALUES (?1, ?2, ?3, ?4)")?.execute(params![
+        device,
+        event,
+        payload.to_string(),
+        at
+    ])?;
+    let receivers = hooks.receivers(device, event, payload);
+    if receivers.is_empty() {
         return Ok(());
     }
-    let mut body = json!({ "event": event, "device_id": device, "timestamp": rfc3339(now()), "payload": payload });
+    let jid: Option<Option<String>> =
+        c.prepare_cached("SELECT jid FROM devices WHERE id = ?1")?.query_row([device], |r| r.get(0)).optional()?;
+    let Some(jid) = jid else { return Ok(()) };
+    let mut body = json!({ "event": event, "device_id": device, "timestamp": rfc3339(at), "payload": payload });
     if let Some(jid) = jid {
         body["device_jid"] = jid.into();
     }
     let body = body.to_string();
-    for url in urls.split(',').map(str::trim).filter(|u| !u.is_empty()) {
+    for (webhook, url) in receivers {
         c.prepare_cached(
-            "INSERT INTO hooks (request_id, device_id, url, event, body, next_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO deliveries (request_id, webhook_id, url, device_id, event, body, next_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
         )?
-        .execute(params![uuid::Uuid::new_v4().to_string(), device, url, event, body, now()])?;
+        .execute(params![uuid::Uuid::new_v4().to_string(), webhook, url, device, event, body, at])?;
     }
     Ok(())
 }
 
-struct Hook {
+struct Parcel {
     seq: i64,
     request_id: String,
-    url: String,
     body: String,
     attempts: i64,
-    secret: Option<String>,
 }
 
 fn sign(secret: &str, parts: &[&[u8]]) -> String {
@@ -65,88 +195,328 @@ fn sign(secret: &str, parts: &[&[u8]]) -> String {
     format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
 }
 
-async fn post(http: &reqwest::Client, hook: &Hook, global_secret: &str) -> Result<(), String> {
-    let secret = hook.secret.as_deref().filter(|s| !s.is_empty()).unwrap_or(global_secret);
+async fn post(
+    http: &reqwest::Client,
+    url: &str,
+    wish: &Wish,
+    server_secret: &str,
+    parcel: &Parcel,
+) -> (Option<u16>, Option<String>) {
+    let secret = wish.secret.as_deref().unwrap_or(server_secret);
     let at = now().to_string();
-    let answer = http
-        .post(&hook.url)
+    let mut request = http
+        .post(url)
         .header("Content-Type", "application/json")
-        .header("X-Hub-Signature-256", sign(secret, &[hook.body.as_bytes()]))
-        .header("X-Webhook-Request-Id", &hook.request_id)
-        .header("X-Webhook-Attempt", (hook.attempts + 1).to_string())
-        .header("X-Webhook-Signature-256", sign(secret, &[at.as_bytes(), b".", hook.body.as_bytes()]))
-        .header("X-Webhook-Timestamp", at)
-        .body(hook.body.clone())
-        .send()
-        .await
-        .map_err(|e| e.without_url().to_string())?;
-    if answer.status().is_success() { Ok(()) } else { Err(format!("the receiver answered {}", answer.status())) }
+        .header("X-Hub-Signature-256", sign(secret, &[parcel.body.as_bytes()]))
+        .header("X-Webhook-Request-Id", &parcel.request_id)
+        .header("X-Webhook-Attempt", (parcel.attempts + 1).to_string())
+        .header("X-Webhook-Signature-256", sign(secret, &[at.as_bytes(), b".", parcel.body.as_bytes()]))
+        .header("X-Webhook-Timestamp", at);
+    for (name, value) in &wish.headers {
+        request = request.header(name, value);
+    }
+    match request.body(parcel.body.clone()).send().await {
+        Ok(answer) => {
+            let status = answer.status();
+            let error = (!status.is_success()).then(|| format!("The receiver answered {status}."));
+            (Some(status.as_u16()), error)
+        }
+        Err(e) if e.is_timeout() => (None, Some("The receiver did not answer in 15 seconds.".into())),
+        Err(e) => (None, Some(cause(&e))),
+    }
 }
 
-pub async fn deliver(core: Arc<Core>) {
-    let http = reqwest::Client::builder()
+/// The innermost reason, such as "connection refused". The address stays out of the log.
+fn cause(e: &reqwest::Error) -> String {
+    let mut inner: &dyn std::error::Error = e;
+    while let Some(next) = inner.source() {
+        inner = next;
+    }
+    format!("The receiver could not be reached: {inner}")
+}
+
+fn client(any_certificate: bool) -> reqwest::Client {
+    reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(any_certificate)
         .build()
-        .expect("the HTTP client starts");
+        .expect("the HTTP client starts")
+}
+
+/// Webhook, address and device.
+type Lane = (String, String, String);
+
+/// The next events per webhook and device, leaving out those that are being served.
+fn due(c: &Connection, busy: &str) -> rusqlite::Result<BTreeMap<Lane, Vec<Parcel>>> {
+    let mut lanes: BTreeMap<Lane, Vec<Parcel>> = BTreeMap::new();
+    let mut rows = c.prepare_cached(
+        "SELECT seq, request_id, body, attempts, webhook_id, url, device_id FROM deliveries
+         WHERE next_at <= ?1 AND webhook_id || ' ' || url || ' ' || device_id NOT IN (SELECT value FROM json_each(?2))
+         ORDER BY next_at, seq LIMIT 512",
+    )?;
+    let mut rows = rows.query(params![now(), busy])?;
+    while let Some(r) = rows.next()? {
+        let parcel = Parcel { seq: r.get(0)?, request_id: r.get(1)?, body: r.get(2)?, attempts: r.get(3)? };
+        lanes.entry((r.get(4)?, r.get(5)?, r.get(6)?)).or_default().push(parcel);
+    }
+    Ok(lanes)
+}
+
+/// One lane per webhook and device: events of one device arrive in order, and a slow receiver holds up only itself.
+pub async fn deliver(core: Arc<Core>) {
+    let clients = [client(false), client(true)];
+    let mut busy: HashSet<String> = HashSet::new();
+    let mut working: JoinSet<String> = JoinSet::new();
     loop {
-        let due = core
-            .store
-            .read(|c| {
-                let mut lanes: BTreeMap<(String, String), Vec<Hook>> = BTreeMap::new();
-                let mut rows = c.prepare_cached(
-                    "SELECT h.seq, h.request_id, h.url, h.body, h.attempts, d.webhook_secret, h.device_id
-                     FROM hooks h JOIN devices d ON d.id = h.device_id
-                     WHERE h.done_at IS NULL AND h.next_at <= ?1 ORDER BY h.next_at, h.seq LIMIT 256",
-                )?;
-                let mut rows = rows.query([now()])?;
-                while let Some(r) = rows.next()? {
-                    let hook = Hook {
-                        seq: r.get(0)?,
-                        request_id: r.get(1)?,
-                        url: r.get(2)?,
-                        body: r.get(3)?,
-                        attempts: r.get(4)?,
-                        secret: r.get(5)?,
-                    };
-                    lanes.entry((r.get(6)?, hook.url.clone())).or_default().push(hook);
-                }
-                Ok(lanes)
-            })
-            .await
-            .unwrap_or_else(|e| {
+        if working.len() < LANES {
+            let taken = serde_json::to_string(&busy).unwrap_or_else(|_| "[]".into());
+            let lanes = core.store.read(move |c| due(c, &taken)).await.unwrap_or_else(|e| {
                 tracing::error!(error = %format!("{e:#}"), "could not read the webhook outbox");
                 BTreeMap::new()
             });
-        if due.is_empty() {
-            let _ = tokio::time::timeout(Duration::from_secs(2), core.hooks_due.notified()).await;
-            continue;
+            for ((webhook, url, device), parcels) in lanes.into_iter().take(LANES - working.len()) {
+                let lane = format!("{webhook} {url} {device}");
+                busy.insert(lane.clone());
+                let (core, clients) = (core.clone(), clients.clone());
+                working.spawn(async move {
+                    core.serve_receiver(&webhook, &url, &clients, parcels).await;
+                    lane
+                });
+            }
         }
-        // One lane per device and receiver: events of one device arrive in order, and a slow receiver holds up only itself.
-        let mut lanes = tokio::task::JoinSet::new();
-        for hooks in due.into_values() {
-            let (core, http) = (core.clone(), http.clone());
-            lanes.spawn(async move {
-                for hook in hooks {
-                    let result = post(&http, &hook, &core.settings.webhook_secret).await;
-                    let failed = result.is_err();
-                    let wait = WAITS.get(hook.attempts as usize).copied();
-                    let saved = core
-                        .store
-                        .write(move |c| match result {
-                            Ok(()) => c.execute("UPDATE hooks SET done_at = ?2, attempts = attempts + 1 WHERE seq = ?1", [hook.seq, now()]),
-                            Err(e) => c.execute(
-                                "UPDATE hooks SET attempts = attempts + 1, last_error = ?2, next_at = ?3 WHERE seq = ?1",
-                                params![hook.seq, e, wait.map_or(i64::MAX, |w| now() + w)],
-                            ),
-                        })
-                        .await;
-                    if failed || saved.is_err() {
-                        break;
-                    }
-                }
+        tokio::select! {
+            () = core.hooks_due.notified() => {}
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+            Some(done) = working.join_next() => match done {
+                Ok(lane) => { busy.remove(&lane); }
+                Err(_) => busy.clear(),
+            }
+        }
+    }
+}
+
+fn delivery(r: &Row) -> rusqlite::Result<Delivery> {
+    let (done, next): (Option<i64>, Option<i64>) = (r.get(7)?, r.get(8)?);
+    Ok(Delivery {
+        id: r.get(0)?,
+        request_id: r.get(1)?,
+        webhook: r.get(2)?,
+        device: r.get(3)?,
+        event: r.get(4)?,
+        body: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+        attempts: r.get(6)?,
+        state: if done.is_some() {
+            "delivered"
+        } else if next.is_some() {
+            "waiting"
+        } else {
+            "failed"
+        },
+        next_at: next,
+        status: r.get(9)?,
+        error: r.get(10)?,
+        took_ms: r.get(11)?,
+        created_at: r.get(12)?,
+    })
+}
+
+const DELIVERY: &str = "SELECT seq, request_id, webhook_id, device_id, event, body, attempts, done_at, next_at, status, error, took_ms, created_at FROM deliveries";
+
+fn missing(id: &str) -> ApiError {
+    ApiError::new(404, "WEBHOOK_NOT_FOUND", format!("There is no webhook \"{id}\"."))
+}
+
+/// The webhook that belongs to a device from its creation, the only kind GOWA knows.
+pub fn own(device: &str) -> String {
+    format!("device:{device}")
+}
+
+pub fn check(wish: &Wish) -> Result<(), ApiError> {
+    let bad = |text: String| Err(ApiError::new(400, "VALIDATION_ERROR", text));
+    if urls(&wish.url).next().is_none() {
+        return bad("url: write where to send the events.".into());
+    }
+    for url in urls(&wish.url) {
+        if !reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host()) {
+            return bad(format!("url: \"{url}\" is not a web address."));
+        }
+    }
+    for (name, value) in &wish.headers {
+        let fine = reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_ok()
+            && reqwest::header::HeaderValue::from_str(value).is_ok();
+        let ours =
+            name.to_ascii_lowercase().starts_with("x-webhook-") || name.eq_ignore_ascii_case("x-hub-signature-256");
+        if !fine || ours {
+            return bad(format!("headers: \"{name}\" cannot be used."));
+        }
+    }
+    Ok(())
+}
+
+impl Core {
+    async fn serve_receiver(&self, webhook: &str, url: &str, clients: &[reqwest::Client; 2], parcels: Vec<Parcel>) {
+        for parcel in parcels {
+            let Some(wish) = self.webhooks.wish(webhook) else {
+                let sql = "UPDATE deliveries SET next_at = NULL, error = 'The webhook was removed.' WHERE seq = ?1";
+                let _ = self.store.write(move |c| c.execute(sql, [parcel.seq])).await;
+                continue;
+            };
+            let http = &clients[usize::from(wish.accept_invalid_certificate)];
+            let start = Instant::now();
+            let (status, error) = post(http, url, &wish, &self.webhooks.secret, &parcel).await;
+            let took = start.elapsed().as_millis() as i64;
+            let failed = error.is_some();
+            let wait = WAITS.get(parcel.attempts as usize);
+            let next = wait.filter(|_| failed).map(|w| now() + w);
+            let done = (!failed).then(now);
+            let saved = self.store.write(move |c| {
+                c.prepare_cached(
+                    "UPDATE deliveries SET attempts = attempts + 1, status = ?2, error = ?3, took_ms = ?4, next_at = ?5,
+                        done_at = ?6 WHERE seq = ?1",
+                )?
+                .execute(params![parcel.seq, status, error, took, next, done])
             });
+            if saved.await.is_err() || failed {
+                break;
+            }
         }
-        while lanes.join_next().await.is_some() {}
+    }
+
+    pub fn list_webhooks(&self, device: Option<&str>) -> Vec<Webhook> {
+        let all = self.webhooks.all.read().unwrap();
+        all.iter().filter(|w| device.is_none() || w.device.as_deref() == device).cloned().map(shown).collect()
+    }
+
+    pub fn webhook(&self, id: &str) -> Result<Webhook, ApiError> {
+        let all = self.webhooks.all.read().unwrap();
+        all.iter().find(|w| w.id == id).cloned().map(shown).ok_or_else(|| missing(id))
+    }
+
+    /// With its secret, for changing only some of its fields.
+    pub fn webhook_wish(&self, id: &str) -> Result<Wish, ApiError> {
+        self.webhooks.wish(id).ok_or_else(|| missing(id))
+    }
+
+    pub async fn save_webhook(&self, id: String, device: Option<String>, wish: Wish) -> Result<Webhook, ApiError> {
+        check(&wish)?;
+        let text = serde_json::to_string(&wish).map_err(anyhow::Error::from)?;
+        let (row, owner, at) = (id.clone(), device.clone(), now());
+        self.store
+            .write(move |c| {
+                c.execute(
+                    "INSERT INTO webhooks (id, device_id, config, created_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT DO UPDATE SET config = ?3",
+                    params![row, owner, text, at],
+                )
+            })
+            .await?;
+        {
+            let mut all = self.webhooks.all.write().unwrap();
+            match all.iter_mut().find(|w| w.id == id) {
+                Some(known) => (known.has_secret, known.wish) = (wish.secret.is_some(), wish),
+                None => {
+                    let has_secret = wish.secret.is_some();
+                    all.push(Webhook { id: id.clone(), device, wish, has_secret, created_at: at });
+                }
+            }
+        }
+        self.webhook(&id)
+    }
+
+    pub async fn remove_webhook(&self, id: &str) -> Result<(), ApiError> {
+        self.webhook(id)?;
+        let row = id.to_owned();
+        self.store.write(move |c| c.execute("DELETE FROM webhooks WHERE id = ?1", [row])).await?;
+        self.webhooks.all.write().unwrap().retain(|w| w.id != id);
+        Ok(())
+    }
+
+    pub(crate) fn forget_webhooks_of(&self, device: &str) {
+        self.webhooks.all.write().unwrap().retain(|w| w.device.as_deref() != Some(device));
+    }
+
+    /// Sends one sample event now and tells what the receiver answered.
+    pub async fn test_webhook(&self, id: &str) -> Result<Tested, ApiError> {
+        let wish = self.webhook_wish(id)?;
+        let payload = json!({ "text": "This is a test from Kabar." });
+        let body = json!({ "event": "test", "device_id": null, "timestamp": rfc3339(now()), "payload": payload });
+        let parcel =
+            Parcel { seq: 0, request_id: uuid::Uuid::new_v4().to_string(), body: body.to_string(), attempts: 0 };
+        let start = Instant::now();
+        let http = client(wish.accept_invalid_certificate);
+        let first = urls(&wish.url).next().unwrap_or_default();
+        let (status, error) = post(&http, first, &wish, &self.webhooks.secret, &parcel).await;
+        Ok(Tested { ok: error.is_none(), status, error, took_ms: start.elapsed().as_millis() as u64 })
+    }
+
+    pub async fn deliveries(
+        &self,
+        webhook: Option<String>,
+        state: Option<String>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<Delivery>, ApiError> {
+        let found = self.store.read(move |c| {
+            c.prepare_cached(&format!(
+                "{DELIVERY} WHERE seq < ?1 AND (?2 IS NULL OR webhook_id = ?2) AND (?3 IS NULL OR ?3 =
+                    CASE WHEN done_at IS NOT NULL THEN 'delivered' WHEN next_at IS NOT NULL THEN 'waiting' ELSE 'failed' END)
+                 ORDER BY seq DESC LIMIT ?4"
+            ))?
+            .query_map(params![before.unwrap_or(i64::MAX), webhook, state, limit.clamp(1, 200)], delivery)?
+            .collect()
+        });
+        Ok(found.await?)
+    }
+
+    pub fn delivery_device(&self, id: i64) -> Result<String, ApiError> {
+        let sql = "SELECT device_id FROM deliveries WHERE seq = ?1";
+        let found: Option<String> = self.store.read_now(|c| c.query_row(sql, [id], |r| r.get(0)).optional())?;
+        found.ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "There is no such delivery."))
+    }
+
+    /// Sends one delivery again, or every failed one of a webhook.
+    pub async fn redeliver(&self, webhook: Option<String>, id: Option<i64>) -> Result<usize, ApiError> {
+        let changed = self.store.write(move |c| {
+            c.execute(
+                "UPDATE deliveries SET next_at = ?1, attempts = 0, done_at = NULL
+                 WHERE (?2 IS NOT NULL AND seq = ?2) OR (?2 IS NULL AND webhook_id = ?3 AND done_at IS NULL)",
+                params![now(), id, webhook],
+            )
+        });
+        let changed = changed.await?;
+        self.hooks_due.notify_one();
+        Ok(changed)
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Tested {
+    pub ok: bool,
+    pub status: Option<u16>,
+    pub error: Option<String>,
+    pub took_ms: u64,
+}
+
+fn shown(mut w: Webhook) -> Webhook {
+    w.wish.secret = None;
+    w.wish.headers.values_mut().for_each(|v| *v = "hidden".into());
+    w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_choose_by_name_chat_and_sender() {
+        let wish = Wish { events: vec!["message.*".into(), "message".into()], skip_own: true, ..Wish::default() };
+        let mine = json!({ "chat_id": "1@s.whatsapp.net", "is_from_me": true });
+        let theirs = json!({ "chat_id": "1@g.us", "is_from_me": false });
+        assert!(matches(&wish, "message.reaction", &theirs) && matches(&wish, "message", &theirs));
+        assert!(!matches(&wish, "message", &mine) && !matches(&wish, "device.connected", &theirs));
+        assert!(!matches(&Wish { skip_groups: true, ..Wish::default() }, "message", &theirs));
+        let one = Wish { chats: vec![Address("2@g.us".into())], ..Wish::default() };
+        assert!(!matches(&one, "message", &theirs));
     }
 }

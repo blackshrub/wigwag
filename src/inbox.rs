@@ -9,9 +9,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::content::{Content, Extras};
-use crate::core::{ApiError, Core, Settings, now};
+use crate::core::{ApiError, Core, now};
 use crate::engine::{Change, Inbound, Sealed};
-use crate::webhook;
+use crate::outbox;
+use crate::rules::{self, DeviceSettings};
+use crate::webhook::{self, Webhooks};
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Reaction {
@@ -69,11 +71,18 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
     if new == 0 {
         return Ok(None);
     }
+    // In a group the name belongs to the writer, not to the chat.
+    let own = !m.from_me && !m.chat.ends_with("@g.us") && !m.name.is_empty();
+    let name = own.then_some(&m.name);
     c.prepare_cached(
-        "INSERT INTO chats (device_id, chat, name, last_in_at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT DO UPDATE SET last_in_at = ?4, name = coalesce(?3, name)",
+        "INSERT INTO chats (device_id, chat, name, last_in_at, last_out_at, first_out_at, last_at, unread)
+         VALUES (?1, ?2, ?3, iif(?5, NULL, ?4), iif(?5, ?4, NULL), iif(?5, ?4, NULL), ?4, NOT ?5)
+         ON CONFLICT DO UPDATE SET last_in_at = coalesce(excluded.last_in_at, last_in_at),
+            last_out_at = coalesce(excluded.last_out_at, last_out_at), last_at = max(coalesce(last_at, 0), ?4),
+            first_out_at = coalesce(first_out_at, excluded.first_out_at),
+            name = coalesce(?3, name), unread = iif(?5, 0, unread + 1)",
     )?
-    .execute(params![device, m.chat, (!m.from_me).then_some(&m.name), m.at])?;
+    .execute(params![device, m.chat, name, m.at, m.from_me])?;
     let payload = json!({
         "id": m.id, "chat_id": m.chat, "from": m.sender, "from_name": m.name, "is_from_me": m.from_me,
         "timestamp": webhook::rfc3339(m.at), "body": text, "type": m.content.kind(), "content": light(&m.content),
@@ -167,17 +176,28 @@ fn changed(
 
 fn store_one(
     c: &Connection,
-    settings: &Settings,
+    hooks: &Webhooks,
     device: &str,
     m: &Inbound,
     votes: &[String],
+    settings: &DeviceSettings,
 ) -> rusqlite::Result<Option<Told>> {
     let told = match &m.change {
         None => new_message(c, device, m)?,
         Some(change) => changed(c, device, m, change, votes)?,
     };
     if let Some((event, _, payload)) = &told {
-        webhook::enqueue(c, settings, device, event, payload.clone())?;
+        webhook::enqueue(c, hooks, device, event, payload)?;
+        if *event == "message"
+            && let Some(event) = rules::heard(c, device, m, settings)?
+        {
+            webhook::enqueue(c, hooks, device, event, &json!({ "chat_id": m.chat }))?;
+            if event == "contact.opted_out"
+                && let Some(reply) = &settings.opt_out_reply
+            {
+                outbox::quick_text(c, device, &m.chat, reply)?;
+            }
+        }
     }
     Ok(told)
 }
@@ -237,26 +257,44 @@ impl Core {
                 tracing::info!(device, id = m.id, "a vote for a poll that is not known here");
             }
         }
-        let (row, settings) = (device.to_owned(), self.settings.clone());
-        let stored = self
+        let (row, hooks) = (device.to_owned(), self.webhooks.clone());
+        let (stored, fresh) = self
             .store
             .write(move |c| {
-                let mut stored = Vec::new();
+                let settings = rules::settings(c, &row)?;
+                let (mut stored, mut fresh) = (Vec::new(), Vec::new());
                 for (index, m) in batch.iter().enumerate() {
+                    let ignored = (settings.ignore_groups && m.chat.ends_with("@g.us"))
+                        || (settings.ignore_channels && m.chat.ends_with("@newsletter"))
+                        || (settings.ignore_statuses && m.chat == "status@broadcast");
+                    if ignored {
+                        continue;
+                    }
                     let sealed = matches!(m.change, Some(Change::Vote { .. } | Change::Answer { .. }));
                     let votes = opened.get(&index);
                     if sealed && votes.is_none() {
                         continue;
                     }
-                    stored.extend(store_one(c, &settings, &row, m, votes.map_or(&[], Vec::as_slice))?);
+                    let told = store_one(c, &hooks, &row, m, votes.map_or(&[], Vec::as_slice), &settings)?;
+                    if told.is_some() && m.change.is_none() {
+                        fresh.push(m.clone());
+                    }
+                    stored.extend(told);
                 }
-                Ok(stored)
+                Ok((stored, fresh))
             })
             .await?;
         for (event, id, payload) in stored {
             self.tell(event, device, vec![id], payload);
         }
         self.hooks_due.notify_one();
+        self.line(device).ok().inspect(|line| line.wake.notify_one());
+        let (core, device) = (self.arc(), device.to_owned());
+        tokio::spawn(async move {
+            for m in fresh {
+                core.react_to(&device, m).await;
+            }
+        });
         Ok(())
     }
 

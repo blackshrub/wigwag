@@ -313,7 +313,7 @@ async fn a_slow_upload_holds_up_its_own_chat_only() {
     assert_eq!(order[1..], [image, after]);
 }
 
-fn received(id: &str, content: Content, change: Option<Change>) -> Inbound {
+pub fn received(id: &str, content: Content, change: Option<Change>) -> Inbound {
     Inbound {
         id: id.into(),
         chat: FRIEND_JID.into(),
@@ -329,7 +329,7 @@ fn received(id: &str, content: Content, change: Option<Change>) -> Inbound {
     }
 }
 
-fn words(text: &str) -> Content {
+pub fn words(text: &str) -> Content {
     Content::Text { text: text.into(), link_preview: false }
 }
 
