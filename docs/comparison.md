@@ -21,16 +21,16 @@ States: **ahead** and **level** are shown by a test or a number. **behind** mean
 ## Speed
 
 Measured on 25 December 2026 with `bench/gateways/run.mjs`: both on the same machine (64 cores, most of them busy with
-other work at that moment, which slows both), no number linked, six rounds, middle value. Kabar was built without full link-time optimization. The load is `GET /devices` with a login, from 64 connections.
+other work at that moment, which slows both), no number linked, five rounds, middle value. Kabar was built without full link-time optimization. The load is `GET /devices` with a login, from 64 connections.
 
 | Part | GOWA | Kabar | State |
 | --- | --- | --- | --- |
-| Requests per second | 95,383 | 96,418 | level |
-| Slowest 1% of requests | 4.46 ms | 3.55 ms | ahead |
-| Memory after start | 42.6 MB | 31.6 MB | ahead |
-| Memory after the load | 61.3 MB | 34.8 MB | ahead |
-| Ready after start | 185 ms | 359 ms | behind |
-| Program size | 44.5 MB | 46.7 MB | behind |
+| Requests per second | 95,037 | 92,647 | level |
+| Slowest 1% of requests | 4.15 ms | 3.37 ms | ahead |
+| Memory after start | 42.4 MB | 18.0 MB | ahead |
+| Memory after the load | 61.5 MB | 21.2 MB | ahead |
+| Ready after start | 191 ms | 121 ms | ahead |
+| Program size | 44.5 MB | 39.6 MB | ahead |
 | Sending, receiving and media | not measured | not measured | needs a linked number |
 
 The first run of this comparison went to GOWA: 82,599 requests per second against its 99,872, and 48 ms for the slowest 1% against 2.97 ms.
@@ -39,8 +39,10 @@ Two things were wrong on our side. Small reads were handed to another thread, an
 The measurement also caught a third fault, when Kabar went from 15 to 117 operations: every new connection copied and rebuilt all routes,
 which took the slowest 1% to 81 ms and the memory after the load to 123 MB. The routes are now built once.
 
-An earlier version with fewer operations started in 205 ms, used 21.3 MB and was 38.7 MB large. The operations and paths added since then
-cost that much, and the start and the program size have to come back down.
+A fourth fault came with the growth to 210 operations: the start took 359 ms, the memory 31.6 MB and the program 46.7 MB. Each of 35
+statements that make the tables waited for the disk by itself. Five HTTPS clients each read all certificates of the system. The API
+description was built at every start, also when nobody asked for it. All three are fixed, and protocol code that waits for the network
+is now built for size.
 
 ## API
 

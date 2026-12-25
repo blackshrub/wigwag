@@ -239,7 +239,12 @@ fn cause(e: &reqwest::Error) -> String {
     while let Some(next) = inner.source() {
         inner = next;
     }
-    format!("The receiver could not be reached: {inner}")
+    let why = inner.to_string();
+    if why.contains("invalid peer certificate") {
+        return "The certificate of the receiver is not trusted. Renew it, or allow it with accept_invalid_certificate."
+            .into();
+    }
+    format!("The receiver could not be reached: {why}")
 }
 
 fn client(any_certificate: bool) -> reqwest::Client {

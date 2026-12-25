@@ -55,9 +55,12 @@ async fn run() -> Result<()> {
     #[cfg(unix)]
     std::fs::set_permissions(&data, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
 
-    let store = Store::open(&data.join("kabar.db"))?;
+    // Side by side, because making both files one after the other is most of the first start.
+    let file = data.join("kabar.db");
+    let opened = tokio::task::spawn_blocking(move || Store::open(&file));
     let engine: Arc<dyn Engine> =
         if demo { Arc::new(Fake::default()) } else { Arc::new(Linked::open(&data.join("sessions.db")).await?) };
+    let store = opened.await??;
     let webhook_secret = match env(&["KABAR_WEBHOOK_SECRET", "WHATSAPP_WEBHOOK_SECRET"]) {
         Some(secret) => secret,
         None => kept_secret(&data.join("webhook-secret"), "")?.0,
