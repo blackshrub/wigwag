@@ -21,8 +21,8 @@ after, and it uses 19 MB of memory after it starts.
 <p align="center"><img src="docs/images/journey.svg" width="100%" alt="A message goes from queued to sending, accepted, delivered and read. After a power cut it goes on with the same id and arrives once"></p>
 
 > [!IMPORTANT]
-> **Wigwag is new, and you should know what that means.** Every feature below runs in tests against a pretend WhatsApp, and the
-> program connects to the real WhatsApp every three hours to check that the protocol still matches. No real phone number has been
+> **Wigwag is new, and you should know what that means.** Every feature below runs in tests against a pretend WhatsApp. Every three
+> hours our build connects to the real WhatsApp, without a number, to see that the protocol still matches. No real phone number has been
 > linked yet. Use it today to build and test with `--demo`, or link a spare number and tell us what you see. Do not put your
 > main business number on it yet.
 
@@ -98,7 +98,7 @@ wigwag move /path/to/gowa/storages --dry-run    # shows what would come along, c
 wigwag move /path/to/gowa/storages              # then does it
 ```
 
-It reads a copy of the files, so GOWA's own folder stays as it was and going back means starting GOWA again. It brings:
+It reads a copy of the files, so GOWA's own folder stays as it was. Stop GOWA first, and never run a number in both. It brings:
 
 - the keys of every number and the session of every conversation
 - chats, contacts and message history
