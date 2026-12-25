@@ -23,6 +23,7 @@ mod preview;
 pub mod rules;
 pub mod schedule;
 pub mod store;
+pub mod talk;
 pub mod template;
 mod tls;
 pub mod webhook;

@@ -452,6 +452,22 @@ impl Job<'_> {
     }
 }
 
+/// Any sound or video as the samples of a call: 16 kHz, mono.
+pub async fn sound(store: &MediaStore, media: &Media, longest: usize) -> Result<Vec<i16>, ApiError> {
+    let path = media.file.as_deref().ok_or_else(|| unsupported("a sound"))?;
+    let kind = media.mime.as_deref().unwrap_or_default();
+    if !kind.starts_with("audio/") && !kind.starts_with("video/") {
+        return Err(unsupported("a sound"));
+    }
+    let options = format!("-vn -t {} -ac 1 -ar 16000 -c:a pcm_s16le -f s16le", longest + 1);
+    let sound = ffmpeg(store, path, kind, "sound", &options, None).await?;
+    if sound.len() > longest * 32_000 {
+        let why = format!("A call can play at most {} minutes at once.", longest / 60);
+        return Err(ApiError::new(422, "MEDIA_TOO_LONG", why));
+    }
+    Ok(sound.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+}
+
 async fn ready(store: &MediaStore, media: &mut Media, want: Want) -> Result<(), ApiError> {
     let asked = media.mime.clone();
     store.fill(media).await?;

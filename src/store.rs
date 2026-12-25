@@ -110,7 +110,10 @@ CREATE TABLE IF NOT EXISTS calls (
     platform TEXT,
     version TEXT,
     started_at INTEGER NOT NULL,
+    answered_at INTEGER,
     ended_at INTEGER,
+    direction TEXT NOT NULL DEFAULT 'incoming',
+    recording TEXT,
     PRIMARY KEY (device_id, id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS calls_recent ON calls (device_id, started_at DESC);

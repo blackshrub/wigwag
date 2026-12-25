@@ -113,6 +113,14 @@ struct ListCalls {
     limit: Option<i64>,
     #[serde(default)]
     offset: i64,
+    direction: Option<Direction>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Direction {
+    Incoming,
+    Outgoing,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -338,10 +346,15 @@ pub fn ops() -> Vec<Op> {
             Get,
             "/devices/{device}/calls",
             Read,
-            "List the calls this number got.",
+            "List the calls this number got and made, newest first.",
             |cx, i: ListCalls| async move {
+                let direction = i.direction.map(|d| match d {
+                    Direction::Incoming => "incoming",
+                    Direction::Outgoing => "outgoing",
+                });
                 let chat = i.chat.map(|c| c.0);
-                let (calls, total) = cx.core.calls(&cx.device, chat, i.limit.unwrap_or(50), i.offset).await?;
+                let (calls, total) =
+                    cx.core.calls(&cx.device, chat, direction, i.limit.unwrap_or(50), i.offset).await?;
                 Ok(Calls { calls, total })
             },
         ),

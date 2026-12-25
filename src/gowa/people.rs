@@ -29,8 +29,6 @@ pub(super) fn routes() -> Vec<Route> {
         GET "/user/check" check;
         GET "/user/lid" lid;
         GET "/user/business-profile" business;
-        POST "/call/reject" reject_call;
-        GET "/call/logs" calls;
         GET "/chats" chats;
         GET "/chat/{chat_jid}/messages" messages;
         POST "/chat/{chat_jid}/history" history;
@@ -257,32 +255,6 @@ async fn business(ask: Ask) -> Answer {
         "profile_options": {}, "business_hours_timezone": word(&b["timezone"]), "business_hours": hours,
     });
     done("Success get business profile", results)
-}
-
-async fn reject_call(ask: Ask) -> Answer {
-    ask.need("caller_jid")?;
-    ask.call("calls.reject", json!({ "call": ask.need("call_id")? })).await?;
-    done("Call rejected successfully", Value::Null)
-}
-
-async fn calls(ask: Ask) -> Answer {
-    let (limit, offset) = (ask.limit(50)?, ask.offset()?);
-    let input = json!({ "limit": limit, "offset": offset, "chat": ask.text("chat_jid") });
-    let found = ask.call("calls.list", input).await?;
-    let one = |c: &Value| {
-        let chat = if c["group"].is_string() { &c["group"] } else { &c["from"] };
-        json!({
-            "id": c["id"], "chat_jid": chat, "sender_jid": c["from"], "timestamp": time(&c["started_at"]),
-            "is_from_me": false,
-            "call_metadata": {
-                "call_id": c["id"], "auto_rejected": c["auto_rejected"], "remote_platform": c["platform"],
-                "remote_version": c["version"], "group_jid": c["group"],
-            },
-        })
-    };
-    let data: Vec<Value> = found["calls"].as_array().into_iter().flatten().map(one).collect();
-    let pagination = json!({ "limit": limit, "offset": offset, "total": found["total"] });
-    done("Success get call logs", json!({ "data": data, "pagination": pagination }))
 }
 
 /// The labels of each chat.

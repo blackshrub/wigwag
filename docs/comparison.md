@@ -27,10 +27,10 @@ other work at that moment, which slows both), no number linked, five rounds, mid
 | --- | --- | --- | --- |
 | Requests per second | 95,037 | 92,647 | level |
 | Slowest 1% of requests | 4.15 ms | 3.37 ms | ahead |
-| Memory after start | 42.4 MB | 18.0 MB | ahead |
+| Memory after start | 42.4 MB | 19.4 MB | ahead |
 | Memory after the load | 61.5 MB | 21.2 MB | ahead |
-| Ready after start | 191 ms | 121 ms | ahead |
-| Program size | 44.5 MB | 39.6 MB | ahead |
+| Ready after start | 191 ms | 127 ms | ahead |
+| Program size | 44.5 MB | 43.8 MB | ahead |
 | Sending, receiving and media | not measured | not measured | needs a linked number |
 
 The first run of this comparison went to GOWA: 82,599 requests per second against its 99,872, and 48 ms for the slowest 1% against 2.97 ms.
@@ -49,9 +49,8 @@ is now built for size.
 GOWA's OpenAPI file has 146 operations, listed in [parity.md](parity.md). Kabar has its own routes under `/v1`, and each one is also
 an MCP tool and a line in `/v1/openapi.json`. "fake WhatsApp only" means a test calls every operation, but not with a real number.
 
-A GOWA client can switch by changing the address: 130 of the 146 paths answer in Kabar with GOWA's own fields. The test in
-`tests/it/gowa.rs` calls each of them and compares the answer with GOWA's OpenAPI file. The other 16 are the 8 paths for talking in a
-call and the 8 for Chatwoot. Fields that describe a Go program, such as the number of goroutines, are left out.
+A GOWA client can switch by changing the address: 138 of the 146 paths answer in Kabar with GOWA's own fields. The test in
+`tests/it/gowa.rs` calls each of them and compares the answer with GOWA's OpenAPI file. The other 8 are for Chatwoot. Fields that describe a Go program, such as the number of goroutines, are left out.
 
 | Area | GOWA operations | Kabar | State |
 | --- | --- | --- | --- |
@@ -67,7 +66,7 @@ call and the 8 for Chatwoot. Fields that describe a Go program, such as the numb
 | Status updates | part of Send | 6, with an audience for each update | ahead (fake WhatsApp only) |
 | Groups and communities | 22 | 34 | fake WhatsApp only |
 | Channels | 13 | 24, with the directory, counts and live updates that are renewed by themselves | fake WhatsApp only |
-| Calls | 10 | 4: list, one call, decline, call link. Talking is not possible yet | behind |
+| Calls | 10 | 15, with mute, hanging up after a file, and sound in pieces of any length for voice programs | level (fake WhatsApp only) |
 | Chatwoot | 8 | 0 | behind |
 | Files and API keys | none | 5 | ahead |
 | Status of one message by id | none | `/v1/devices/{device}/messages/{id}` | ahead |
@@ -84,7 +83,14 @@ What the tests show: 16 real files reach the fake WhatsApp in the right format, 
 the same. What they do not show is a phone that receives them. That needs a linked number. Channels take files
 without encryption. The library has no such upload, so Kabar has its own, and no real channel has received one yet.
 
+## Calls
+
+A call plays a file or a test tone, or carries the voice and pictures of a client on a WebSocket. Both sides can be recorded as a stereo
+WAV file. One device is in one call at a time. A device behind a proxy cannot call, because the sound does not go through the proxy.
+
+The tests show that every sample a client sends comes back from the fake WhatsApp in order, and that recordings hold both sides. No call
+with a real phone was made yet.
+
 ## Beyond the routes
 
-GOWA has these and Kabar does not yet: dashboard, OAuth for the MCP server, voice and video calls, a proxy per device, linking
-with a passkey, media storage on S3, PostgreSQL, Prometheus metrics, base path, an n8n node, Docker images for ARM and AMD64. All of them are **behind** today and on the list to build.
+GOWA has these and Kabar does not yet: dashboard, OAuth for the MCP server, media storage on S3, PostgreSQL, base path, an n8n node, Docker images for ARM and AMD64. All of them are **behind** today and on the list to build.

@@ -20,6 +20,7 @@ use serde_json::json;
 use crate::core::{ApiError, Core};
 use crate::events::Filter;
 use crate::ops::{Caller, Scope};
+use crate::talk::Kind;
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -40,6 +41,8 @@ pub fn router(core: Arc<Core>) -> Router {
     let private = Router::new()
         .route("/v1/events", get(events))
         .route("/statics/media/{device}/{file}", get(message_file))
+        .route("/call/audio", get(gowa_sound))
+        .route("/call/video", get(gowa_pictures))
         .with_state(core.clone())
         .nest("/v1", crate::ops::rest::router(registry.clone(), core.clone()))
         .merge(crate::mcp::router(registry.clone(), core.clone()))
@@ -51,13 +54,15 @@ pub fn router(core: Arc<Core>) -> Router {
                     request.extensions_mut().insert(caller);
                     return next.run(request).await;
                 }
-                let error = ApiError::new(401, "UNAUTHORIZED", "Send your API key as \"Authorization: Bearer <key>\".");
+                let error = locked();
                 ([(header::WWW_AUTHENTICATE, "Basic realm=\"Kabar\"")], error).into_response()
             }
         }));
     Router::new()
         .route("/health", get(async || "OK"))
         .route("/statics/qrcode/{file}", get(qr_picture))
+        .route("/v1/devices/{device}/calls/{call}/audio", get(call_sound))
+        .route("/v1/devices/{device}/calls/{call}/video", get(call_pictures))
         .with_state(core)
         .route(
             "/v1/openapi.json",
@@ -92,6 +97,86 @@ async fn message_file(
     let media = core.message_file(&device, id).await?;
     let about = serde_json::to_value(media).map_err(anyhow::Error::from)?;
     Ok(crate::ops::rest::file(&core, &about, &headers).await)
+}
+
+#[derive(Deserialize)]
+struct Carry {
+    /// How much sound may wait for its turn, 300 when left out. A program that speaks faster than real time needs more.
+    buffer_ms: Option<usize>,
+}
+
+fn locked() -> ApiError {
+    ApiError::new(401, "UNAUTHORIZED", "Send your API key as \"Authorization: Bearer <key>\".")
+}
+
+/// The largest message is one picture. Sound comes in pieces far smaller.
+const LARGEST_FRAME: usize = 200 * 1024;
+
+/// An API key opens the socket at once. A browser cannot send one, and its first message is the token of the call.
+fn call_socket(
+    core: &Core,
+    (device, call): &(String, String),
+    headers: &HeaderMap,
+    socket: WebSocketUpgrade,
+    kind: Kind,
+    buffer_ms: Option<usize>,
+) -> Result<Response, ApiError> {
+    let caller = core.access.caller(headers);
+    if let Some(caller) = &caller {
+        caller.may(Scope::Send)?;
+        caller.may_use(device)?;
+    }
+    let trusted = caller.is_some();
+    // Without a key nobody learns which devices and calls exist.
+    let live = core.talk(device, call).map_err(|e| if trusted { e } else { locked() })?;
+    Ok(socket.max_message_size(LARGEST_FRAME).on_upgrade(move |s| live.attach(kind, s, trusted, buffer_ms)))
+}
+
+async fn call_sound(
+    State(core): App,
+    Path(call): Path<(String, String)>,
+    Query(q): Query<Carry>,
+    headers: HeaderMap,
+    socket: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    call_socket(&core, &call, &headers, socket, Kind::Sound, q.buffer_ms)
+}
+
+async fn call_pictures(
+    State(core): App,
+    Path(call): Path<(String, String)>,
+    headers: HeaderMap,
+    socket: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    call_socket(&core, &call, &headers, socket, Kind::Pictures, None)
+}
+
+#[derive(Deserialize)]
+struct GowaCall {
+    #[serde(default)]
+    device_id: String,
+    call_id: String,
+}
+
+/// GOWA asks for the token of the call next to the login.
+async fn gowa_sound(
+    State(core): App,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<GowaCall>,
+    socket: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let live = crate::gowa::calls::socket(&core, &caller, &q.device_id, &q.call_id)?;
+    Ok(socket.max_message_size(LARGEST_FRAME).on_upgrade(move |s| live.attach(Kind::Sound, s, false, None)))
+}
+
+async fn gowa_pictures(
+    State(core): App,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<GowaCall>,
+    socket: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let live = crate::gowa::calls::socket(&core, &caller, &q.device_id, &q.call_id)?;
+    Ok(socket.max_message_size(LARGEST_FRAME).on_upgrade(move |s| live.attach(Kind::Pictures, s, false, None)))
 }
 
 #[derive(Deserialize)]

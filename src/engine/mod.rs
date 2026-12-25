@@ -9,6 +9,7 @@ pub mod linked;
 mod news;
 pub mod proxy;
 mod read;
+mod voice;
 mod world;
 
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use async_channel::{Receiver, Sender};
 use async_trait::async_trait;
 use serde_json::Value;
 
@@ -304,6 +306,49 @@ pub trait Sink: Send + Sync {
     async fn inbound(&self, device: &str, batch: Vec<Inbound>) -> Result<()>;
 }
 
+/// 60 ms of sound, 16 kHz and mono. Every frame of a call has this many samples.
+pub const FRAME: usize = 960;
+
+/// One picture of a video call.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    /// Quarter turns, 0 to 3.
+    pub turns: u8,
+    /// A complete H.264 access unit with its start codes.
+    pub data: Vec<u8>,
+}
+
+/// The ends of a call that Kabar holds.
+pub struct Wires {
+    /// What the other side hears.
+    pub mic: Receiver<Vec<i16>>,
+    pub speaker: Sender<Vec<i16>>,
+    /// Pictures to and from the other side, for a video call.
+    pub camera: Option<(Receiver<Picture>, Sender<Picture>)>,
+}
+
+#[derive(Debug, Clone)]
+pub enum TalkNews {
+    /// Both sides agreed and the sound can flow.
+    Connected,
+    /// The other side needs a complete picture to go on.
+    Keyframe,
+    PeerMuted(bool),
+    Failed(String),
+}
+
+/// A call this device takes part in.
+#[async_trait]
+pub trait Talk: Send + Sync {
+    fn id(&self) -> &str;
+    /// Nothing once the call is over.
+    async fn news(&self) -> Option<TalkNews>;
+    async fn hang_up(&self);
+    async fn mute(&self, on: bool) -> Result<()>;
+    /// Asks the other side for a complete picture.
+    fn ask_keyframe(&self);
+}
+
 #[async_trait]
 pub trait Link: Send + Sync {
     /// Uploads the files of a message and returns WhatsApp's own form of it.
@@ -315,6 +360,9 @@ pub trait Link: Send + Sync {
     async fn unseal(&self, vote: Sealed) -> Option<Vec<String>>;
     /// One question to WhatsApp, such as creating a group. The answer has the shape the action promises.
     async fn act(&self, action: Action) -> Result<Value, ApiError>;
+    async fn dial(&self, to: &str, wires: Wires) -> Result<Arc<dyn Talk>, ApiError>;
+    /// Answers a call that is ringing.
+    async fn pick_up(&self, call: &str, wires: Wires) -> Result<Arc<dyn Talk>, ApiError>;
     async fn pair_code(&self, phone: &str) -> Result<String>;
     /// Hands over what the browser answered to the challenge, with the id of the passkey it used.
     async fn answer_passkey(&self, answer: Vec<u8>, credential: Vec<u8>) -> Result<()>;

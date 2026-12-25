@@ -27,7 +27,8 @@ use crate::core::ApiError;
 use crate::ops::whatsapp::Action;
 
 use super::compose::{Uploaded, compose};
-use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Proxy, Sealed, SendFailure, Sink};
+use super::voice::{self, Offers};
+use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Proxy, Sealed, SendFailure, Sink, Talk, Wires};
 
 const WATCHED: [EventKind; 33] = [
     EventKind::PairingQrCode,
@@ -138,6 +139,9 @@ pub async fn check(folder: &Path, wait: Duration) -> Result<Check> {
 struct Session {
     client: Arc<Client>,
     uploaded: Uploaded,
+    offers: Arc<Offers>,
+    /// Sound goes over UDP, which a proxy for the connection does not carry.
+    proxied: bool,
     handle: tokio::sync::Mutex<Option<BotHandle>>,
 }
 
@@ -295,6 +299,8 @@ impl Engine for Linked {
     ) -> Result<Arc<dyn Link>> {
         let durable = Durable { device: device.into(), sink: sink.clone() };
         let device: Arc<str> = device.into();
+        let offers = Arc::new(Offers::default());
+        let ringing = offers.clone();
         let mut builder = Bot::builder();
         if let Some(version) = *self.version.lock().unwrap() {
             builder = builder.with_version(version);
@@ -311,6 +317,7 @@ impl Engine for Linked {
             .with_inbound_durability_hook(durable)
             .on_event_for(&WATCHED, move |event, client| {
                 let (device, sink) = (device.clone(), sink.clone());
+                ringing.note(&event);
                 async move {
                     if let Some(event) = translate(&event, &client) {
                         sink.event(&device, event).await;
@@ -323,6 +330,8 @@ impl Engine for Linked {
         Ok(Arc::new(Session {
             client,
             uploaded: Uploaded::default(),
+            offers,
+            proxied: proxy.is_some(),
             handle: tokio::sync::Mutex::new(Some(bot.spawn())),
         }))
     }
@@ -383,6 +392,16 @@ impl Link for Session {
 
     async fn act(&self, action: Action) -> Result<Value, ApiError> {
         super::actions::run(&self.client, action).await
+    }
+
+    async fn dial(&self, to: &str, wires: Wires) -> Result<Arc<dyn Talk>, ApiError> {
+        voice::direct(self.proxied)?;
+        voice::dial(&self.client, to, wires).await
+    }
+
+    async fn pick_up(&self, call: &str, wires: Wires) -> Result<Arc<dyn Talk>, ApiError> {
+        voice::direct(self.proxied)?;
+        voice::pick_up(&self.client, &self.offers, call, wires).await
     }
 
     async fn pair_code(&self, phone: &str) -> Result<String> {

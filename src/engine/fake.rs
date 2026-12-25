@@ -17,8 +17,11 @@ use crate::ops::whatsapp::Action;
 
 use super::world::World;
 use super::{
-    Engine, Inbound, Link, LinkEvent, Outgoing, Passkey, Past, PastChat, Proxy, Reach, Sealed, SendFailure, Sink,
+    CallNews, Engine, Inbound, Link, LinkEvent, Outgoing, Passkey, Past, PastChat, Proxy, Reach, Sealed, SendFailure,
+    Sink, Talk, TalkNews, Wires,
 };
+
+type Peers = Arc<Mutex<HashMap<String, async_channel::Sender<()>>>>;
 
 #[derive(Default)]
 pub struct Fake {
@@ -33,6 +36,8 @@ pub struct Fake {
     /// How long an upload takes, in milliseconds.
     pub upload_ms: Arc<AtomicU64>,
     sinks: Arc<Mutex<HashMap<String, Arc<dyn Sink>>>>,
+    /// The other side of each call. Sending something hangs up there.
+    peers: Peers,
     /// When set, "WhatsApp" refuses this version until it is renewed.
     pub outdated: AtomicBool,
 }
@@ -48,6 +53,13 @@ impl Fake {
         let sink = self.sinks.lock().unwrap().get(device).cloned();
         if let Some(sink) = sink {
             sink.event(device, event).await;
+        }
+    }
+
+    /// The other side of a call hangs up.
+    pub fn hang_up(&self, call: &str) {
+        if let Some(peer) = self.peers.lock().unwrap().remove(call) {
+            let _ = peer.try_send(());
         }
     }
 
@@ -70,6 +82,65 @@ struct FakeLink {
     sent: Arc<Mutex<Vec<Outgoing>>>,
     upload_ms: Arc<AtomicU64>,
     lose_answers: Arc<AtomicBool>,
+    peers: Peers,
+}
+
+/// Someone who says back everything they hear, and shows back every picture.
+struct Echo {
+    id: String,
+    news: async_channel::Receiver<TalkNews>,
+    over: async_channel::Sender<()>,
+}
+
+#[async_trait]
+impl Talk for Echo {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn news(&self) -> Option<TalkNews> {
+        self.news.recv().await.ok()
+    }
+
+    async fn hang_up(&self) {
+        let _ = self.over.try_send(());
+    }
+
+    async fn mute(&self, _on: bool) -> Result<()> {
+        Ok(())
+    }
+
+    fn ask_keyframe(&self) {}
+}
+
+impl FakeLink {
+    fn talk(&self, id: String, wires: Wires, answered: Option<CallNews>) -> Arc<dyn Talk> {
+        let ((tell, news), (over, ended)) = (async_channel::bounded(8), async_channel::bounded(1));
+        self.peers.lock().unwrap().insert(id.clone(), over.clone());
+        let (sink, device) = (self.sink.clone(), self.device.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            if let Some(answered) = answered {
+                sink.event(&device, LinkEvent::Call(answered)).await;
+            }
+            let _ = tell.send(TalkNews::Connected).await;
+            let _ = tell.send(TalkNews::Keyframe).await;
+            let pictures = async {
+                let Some((from, to)) = &wires.camera else { return std::future::pending().await };
+                while let Ok(picture) = from.recv().await {
+                    let _ = to.try_send(picture);
+                }
+                std::future::pending().await
+            };
+            let sound = async {
+                while let Ok(frame) = wires.mic.recv().await {
+                    let _ = wires.speaker.try_send(frame);
+                }
+            };
+            tokio::select! { () = pictures => {}, () = sound => {}, _ = ended.recv() => {} }
+        });
+        Arc::new(Echo { id, news, over })
+    }
 }
 
 #[async_trait]
@@ -100,6 +171,7 @@ impl Engine for Fake {
             sent: self.sent.clone(),
             upload_ms: self.upload_ms.clone(),
             lose_answers: self.lose_answers.clone(),
+            peers: self.peers.clone(),
         });
         self.sinks.lock().unwrap().insert(device.into(), sink.clone());
         let device = device.to_owned();
@@ -210,6 +282,39 @@ impl Link for FakeLink {
             tokio::spawn(async move { sink.event(&device, LinkEvent::Past(past)).await });
         }
         self.world.lock().unwrap().act(&self.jid, action)
+    }
+
+    /// Numbers that end in 404 never answer.
+    async fn dial(&self, to: &str, wires: Wires) -> Result<Arc<dyn Talk>, ApiError> {
+        let id = format!("OUT{}", uuid::Uuid::new_v4().simple()).to_uppercase();
+        let silent = to.split('@').next().is_some_and(|n| n.ends_with("404"));
+        if silent {
+            let ((tell, news), (over, ended)) = (async_channel::bounded(1), async_channel::bounded(1));
+            tokio::spawn(async move {
+                let _ = ended.recv().await;
+                drop((tell, wires));
+            });
+            return Ok(Arc::new(Echo { id, news, over }));
+        }
+        let answered = CallNews {
+            id: id.clone(),
+            from: self.jid.clone(),
+            creator: self.jid.clone(),
+            by: to.into(),
+            group: None,
+            step: "accept",
+            video: false,
+            reason: None,
+            platform: Some("android".into()),
+            version: None,
+            at: crate::core::now(),
+            missed: false,
+        };
+        Ok(self.talk(id, wires, Some(answered)))
+    }
+
+    async fn pick_up(&self, call: &str, wires: Wires) -> Result<Arc<dyn Talk>, ApiError> {
+        Ok(self.talk(call.into(), wires, None))
     }
 
     async fn pair_code(&self, _phone: &str) -> Result<String> {

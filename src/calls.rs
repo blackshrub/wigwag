@@ -14,10 +14,13 @@ use crate::{outbox, rules, webhook};
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Call {
     pub id: String,
+    /// The other side: who called, or who was called.
     pub from: String,
+    /// `incoming` or `outgoing`.
+    pub direction: String,
     pub group: Option<String>,
     pub video: bool,
-    /// `ringing`, `answered`, `declined`, `missed` or `ended`.
+    /// `ringing`, `answered`, `declined`, `missed` or `ended`, and `calling` or `unanswered` for an outgoing one.
     pub state: String,
     /// Kabar declined it, because the device is set to do that.
     pub auto_rejected: bool,
@@ -25,13 +28,17 @@ pub struct Call {
     pub platform: Option<String>,
     pub version: Option<String>,
     pub started_at: i64,
+    pub answered_at: Option<i64>,
     pub ended_at: Option<i64>,
+    /// The recording, a stored file.
+    pub recording_id: Option<String>,
     #[serde(skip)]
     pub creator: String,
 }
 
 const CALL: &str =
-    "id, caller, group_id, video, state, auto_rejected, reason, platform, version, started_at, ended_at, creator";
+    "id, caller, group_id, video, state, auto_rejected, reason, platform, version, started_at, ended_at, creator,
+    direction, answered_at, recording";
 
 fn call(r: &Row) -> rusqlite::Result<Call> {
     Ok(Call {
@@ -47,11 +54,22 @@ fn call(r: &Row) -> rusqlite::Result<Call> {
         started_at: r.get(9)?,
         ended_at: r.get(10)?,
         creator: r.get(11)?,
+        direction: r.get(12)?,
+        answered_at: r.get(13)?,
+        recording_id: r.get(14)?,
     })
 }
 
 impl Core {
-    pub(crate) async fn call_news(&self, device: &str, news: CallNews) -> Result<()> {
+    pub(crate) async fn call_news(&self, device: &str, mut news: CallNews) -> Result<()> {
+        if let Ok(Some(live)) = self.live_call(device) {
+            let about = live.about();
+            if about.id == news.id {
+                live.note(news.step, news.reason.as_deref());
+                // WhatsApp names the one who started the call, which is this number itself for an outgoing one.
+                news.from = about.peer;
+            }
+        }
         let settings = self.device_settings(device).map_err(|e| anyhow::anyhow!(e.message))?;
         // A call that rang while this number was away is over by now.
         let decline = settings.reject_calls && news.step == "offer" && !news.missed;
@@ -82,8 +100,10 @@ impl Core {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, iif(?13, ?12, NULL))
                      ON CONFLICT DO UPDATE SET reason = coalesce(excluded.reason, reason),
                         ended_at = coalesce(ended_at, excluded.ended_at),
+                        answered_at = coalesce(answered_at, iif(excluded.state = 'answered', excluded.started_at, NULL)),
                         state = CASE WHEN state = 'declined' OR excluded.state = 'ringing' THEN state
-                            WHEN state = 'ringing' AND excluded.state = 'ended' THEN 'missed' ELSE excluded.state END",
+                            WHEN state = 'ringing' AND excluded.state = 'ended' THEN 'missed'
+                            WHEN state = 'calling' AND excluded.state = 'ended' THEN 'unanswered' ELSE excluded.state END",
                 )?
                 .execute(params![
                     row, news.id, news.from, news.creator, news.group, news.video, state, decline, news.reason,
@@ -135,19 +155,21 @@ impl Core {
         &self,
         device: &str,
         chat: Option<String>,
+        direction: Option<&'static str>,
         limit: i64,
         offset: i64,
     ) -> Result<(Vec<Call>, i64), ApiError> {
         let device = device.to_owned();
-        let fits = "WHERE device_id = ?1 AND (?2 IS NULL OR caller = ?2 OR group_id = ?2)";
+        let fits =
+            "WHERE device_id = ?1 AND (?2 IS NULL OR caller = ?2 OR group_id = ?2) AND (?3 IS NULL OR direction = ?3)";
         let read = move |c: &rusqlite::Connection| {
             let total = c
                 .prepare_cached(&format!("SELECT count(*) FROM calls {fits}"))?
-                .query_row(params![device, chat], |r| r.get(0))?;
-            let sql = format!("SELECT {CALL} FROM calls {fits} ORDER BY started_at DESC, id LIMIT ?3 OFFSET ?4");
+                .query_row(params![device, chat, direction], |r| r.get(0))?;
+            let sql = format!("SELECT {CALL} FROM calls {fits} ORDER BY started_at DESC, id LIMIT ?4 OFFSET ?5");
             let rows = c
                 .prepare_cached(&sql)?
-                .query_map(params![device, chat, limit.clamp(1, 500), offset.max(0)], call)?
+                .query_map(params![device, chat, direction, limit.clamp(1, 500), offset.max(0)], call)?
                 .collect::<rusqlite::Result<_>>()?;
             Ok((rows, total))
         };

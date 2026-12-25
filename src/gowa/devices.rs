@@ -43,8 +43,8 @@ async fn info(ask: Ask) -> Answer {
         "privacy_update": true, "video_note": true, "status_styling": true, "custom_link_preview": true,
         "blast_sends": true, "scheduled_sends": true, "device_proxy": true, "login_code_body": true,
         "ws_events": false, "chatwoot_device_auto_create": false, "labels": true, "webhook_headers": true,
-        "voip": { "enabled": false, "available": false, "state": "disabled" },
-        "voice_calls": false, "video_calls": false, "call_media": false,
+        "voip": { "enabled": true, "available": true, "state": "available", "version": env!("CARGO_PKG_VERSION") },
+        "voice_calls": true, "video_calls": true, "call_media": true,
     });
     done("Fetch app info success", results)
 }

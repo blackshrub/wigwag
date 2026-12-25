@@ -211,6 +211,7 @@ async fn every_operation_answers() {
     api.call("quick_replies.delete", json!({ "id": "1" })).await;
 
     crate::people::every_operation(&mut api).await;
+    crate::calls::every_operation(&mut api).await;
     api.call("chats.typing", json!({ "chat": friend, "state": "typing" })).await;
     api.call("chats.mute", json!({ "chat": friend, "seconds": 3600 })).await;
     api.call("chats.disappearing", json!({ "chat": friend, "seconds": 86400 })).await;

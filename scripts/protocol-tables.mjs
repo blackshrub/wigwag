@@ -209,7 +209,9 @@ if (vendor) {
     for (const entry of fs.readdirSync(path.join(vendor, name)))
       if (tooling.test(entry)) fs.rmSync(path.join(vendor, name, entry), { recursive: true, force: true });
     for (const entry of fs.readdirSync(path.join(vendor, name), { recursive: true, withFileTypes: true }))
-      if (entry.isDirectory() && entry.name === 'testdata') fs.rmSync(path.join(entry.parentPath, entry.name), { recursive: true, force: true });
+      // Only the tests read these files, except the start tables of the sound codec.
+      if (entry.isFile() && entry.parentPath.split(path.sep).includes('testdata') && !entry.name.endsWith('_seed.bin'))
+        fs.rmSync(path.join(entry.parentPath, entry.name));
   }
   // Names from upstream comments, see STRIP_NAMES.
   for (const entry of fs.readdirSync(vendor, { recursive: true, withFileTypes: true })) {

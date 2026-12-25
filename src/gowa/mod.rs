@@ -1,6 +1,7 @@
 //! GOWA's REST contract, so its clients can switch by changing the address. Every path here is a translation around the
 //! operations in `ops`, which also check what the API key may do.
 
+pub mod calls;
 mod devices;
 pub mod event;
 mod groups;
@@ -31,6 +32,8 @@ struct Ask {
     caller: Caller,
     device: Option<String>,
     key: Option<String>,
+    /// From the start of a call, for its files and recording.
+    call_token: Option<String>,
     /// The address the client used, for links in answers.
     base: String,
     fields: Map<String, Value>,
@@ -289,11 +292,15 @@ async fn ask(
         device = named.or(device);
     }
     let key = header("idempotency-key").map(str::to_owned);
-    Ok(Ask { core, registry, caller, device, key, base: base(&headers), fields })
+    let call_token = header("x-call-token").map(str::to_owned);
+    Ok(Ask { core, registry, caller, device, key, call_token, base: base(&headers), fields })
 }
 
 fn all() -> Vec<Route> {
-    [devices::routes(), send::routes(), people::routes(), groups::routes()].into_iter().flatten().collect()
+    [devices::routes(), send::routes(), people::routes(), calls::routes(), groups::routes()]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// Expects a `Caller` in the request, put there by the access check.

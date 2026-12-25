@@ -6,10 +6,12 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use base64::Engine as _;
+use futures_util::SinkExt;
 use kabar::content::Content;
 use kabar::engine::{CallNews, Inbound, Known, LinkEvent, Passkey};
 use kabar::ops::types::{Facts, Media, Origin};
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::common::Api;
 use crate::content::{received, sample, words};
@@ -20,15 +22,7 @@ const FRIEND_JID: &str = "6281234567890@s.whatsapp.net";
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 /// Paths without an answer yet.
-const LATER: [&str; 13] = [
-    "POST /call/start",
-    "POST /call/answer",
-    "POST /call/hangup",
-    "GET /call/status",
-    "POST /call/media",
-    "GET /call/recording",
-    "GET /call/audio",
-    "GET /call/video",
+const LATER: [&str; 5] = [
     "POST /chatwoot/sync",
     "GET /chatwoot/sync/status",
     "POST /chatwoot/webhook",
@@ -37,7 +31,17 @@ const LATER: [&str; 13] = [
 ];
 
 /// Fields of the answers that this test never sees, by the end of their path.
-const NEVER: [&str; 20] = [
+const NEVER: [&str; 28] = [
+    // GOWA gives the tokens of a call only to who starts or answers it.
+    "GET /call/status.results.audio_token",
+    "GET /call/status.results.video_token",
+    "GET /call/status.results.media_token",
+    "POST /call/hangup.results.audio_token",
+    "POST /call/hangup.results.video_token",
+    "POST /call/hangup.results.media_token",
+    "POST /call/media.results.audio_token",
+    "POST /call/media.results.video_token",
+    "POST /call/media.results.media_token",
     // Only for who asks with `include_sender_ref`, which the contract does not name. The plans below do ask.
     "GET /devices.results.data.sender_ref",
     // They describe a Go program.
@@ -49,8 +53,7 @@ const NEVER: [&str; 20] = [
     // Only inside a container.
     "container_bytes",
     "container_limit_bytes",
-    // Calls with sound come later, and past calls are in /call/logs, not between the messages.
-    "voip.version",
+    // Past calls are in /call/logs, not between the messages.
     "messages.results.data.call_metadata",
     // WhatsApp tells it only when asked about one person. /user/info has it.
     "contacts/detailed.results.data.business_name",
@@ -140,6 +143,8 @@ struct Client {
     api: Api,
     contract: Vec<Value>,
     device: &'static str,
+    /// Sent as X-Call-Token.
+    call_token: Option<String>,
     called: BTreeSet<String>,
     /// The fields the answers had, with the path in front.
     had: BTreeSet<String>,
@@ -187,6 +192,9 @@ impl Client {
         }
         let mut request = self.api.http.request(method.parse().unwrap(), url).bearer_auth("owner");
         request = request.header("X-Device-Id", self.device);
+        if let Some(token) = &self.call_token {
+            request = request.header("X-Call-Token", token);
+        }
         if row["body"].get("multipart/form-data").is_some() {
             let mut form = reqwest::multipart::Form::new();
             for (name, value) in fields {
@@ -245,6 +253,7 @@ async fn every_path_answers_as_in_the_contract() {
         api: Api::linked().await,
         contract,
         device: "shop",
+        call_token: None,
         called: BTreeSet::new(),
         had: BTreeSet::new(),
         sent: BTreeSet::new(),
@@ -255,6 +264,7 @@ async fn every_path_answers_as_in_the_contract() {
     plans(&mut c).await;
     messages(&mut c).await;
     people(&mut c).await;
+    calls(&mut c).await;
     chats(&mut c).await;
     groups(&mut c).await;
     channels(&mut c).await;
@@ -628,6 +638,67 @@ async fn people(c: &mut Client) {
     assert_eq!(calls["data"][0]["call_metadata"]["remote_platform"], "android");
     let none = c.call("GET", "/call/logs", json!({ "chat_jid": "6281200000009@s.whatsapp.net" })).await;
     assert_eq!(none["pagination"]["total"], 0);
+}
+
+async fn calls(c: &mut Client) {
+    let status = async |c: &mut Client, state: &str| {
+        for _ in 0..500 {
+            let now = c.call("GET", "/call/status", json!({})).await;
+            assert!(["audio_token", "video_token", "media_token"].iter().all(|t| now[t].is_null()), "{now}");
+            if now["state"] == state {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the call never became {state}");
+    };
+    status(c, "idle").await;
+    let both = json!({ "target": FRIEND, "browser_audio": true, "test_tone": true });
+    assert_eq!(c.ask("POST", "/call/start", both).await.0, 400);
+    let wish =
+        json!({ "target": FRIEND, "test_tone": false, "browser_audio": true, "video": true, "media_control": true });
+    let call = c.call("POST", "/call/start", wish).await;
+    let id = json!({ "call_id": call["call_id"] });
+    let query = format!("device_id=shop&call_id={}", call["call_id"].as_str().unwrap());
+    let mut sockets = Vec::new();
+    for (path, token) in [("/call/audio", "audio_token"), ("/call/video", "video_token")] {
+        let mut socket = crate::calls::socket(&c.api, &format!("{path}?{query}"), Some("owner")).await;
+        socket.send(Message::text(call[token].as_str().unwrap())).await.unwrap();
+        assert_eq!(crate::calls::next(&mut socket).await, Some(Message::text("ready")));
+        c.called.insert(format!("GET {path}"));
+        sockets.push(socket);
+    }
+    status(c, "active").await;
+
+    let act = |action: &str| json!({ "call_id": call["call_id"], "action": action });
+    assert_eq!(c.ask("POST", "/call/media", act("stop_playback")).await.0, 403);
+    c.call_token = Some(call["media_token"].as_str().unwrap().into());
+    let clip = crate::calls::tone(5000)["base64"].clone();
+    let play = json!({ "call_id": call["call_id"], "action": "play", "audio": { "file": clip, "name": "a.wav" } });
+    assert_eq!(c.call("POST", "/call/media", play).await["playing"], true);
+    let mut record = act("start_recording");
+    record["consent"] = true.into();
+    assert_eq!(c.call("POST", "/call/media", record).await["recording"], true);
+    c.call("POST", "/call/media", act("stop_playback")).await;
+    c.call("POST", "/call/media", act("stop_recording")).await;
+    while c.call("GET", "/call/status", json!({})).await["recording_ready"] != true {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    c.ask("GET", "/call/recording", id.clone()).await;
+    c.call("POST", "/call/media", act("discard_recording")).await;
+    c.call_token = None;
+    assert_eq!(c.call("POST", "/call/hangup", id).await["state"], "ended");
+    status(c, "ended").await;
+
+    c.api.whatsapp.tell("shop", LinkEvent::Call(CallNews { video: true, ..ring("C2", "offer") })).await;
+    assert_eq!(status(c, "ringing").await["call_id"], "C2");
+    let answer =
+        json!({ "call_id": "C2", "test_tone": false, "browser_audio": true, "video": true, "media_control": true });
+    let answered = c.call("POST", "/call/answer", answer).await;
+    assert!(["audio_token", "video_token", "media_token"].iter().all(|t| answered[t].is_string()));
+    status(c, "active").await;
+    c.call("POST", "/call/hangup", json!({ "call_id": "C2" })).await;
+    status(c, "ended").await;
 }
 
 async fn chats(c: &mut Client) {

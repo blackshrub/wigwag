@@ -23,6 +23,7 @@ use crate::outbox::{ACCEPTED, DELIVERED, READ, run_queue};
 pub use crate::outbox::{Message, NewMessage};
 use crate::people::{self, Echo};
 use crate::store::Store;
+use crate::talk::Live;
 use crate::webhook::{self, Webhooks};
 
 /// WhatsApp gives no end time with error 463, so one new chat is tried again after this long.
@@ -145,6 +146,8 @@ pub(crate) struct Line {
     pub(crate) link: tokio::sync::Mutex<Option<Arc<dyn Link>>>,
     pub(crate) online: AtomicBool,
     qr: Mutex<Option<Qr>>,
+    /// The call this device is in, or was in last.
+    pub(crate) talk: Mutex<Option<Arc<Live>>>,
     passkey: Mutex<PasskeyStep>,
     /// Counts the connections, so that news from an earlier one is not taken for news from this one.
     turn: AtomicU64,
@@ -197,7 +200,7 @@ pub struct Core {
     engine: Arc<dyn Engine>,
     lines: RwLock<HashMap<String, Arc<Line>>>,
     notices: broadcast::Sender<Arc<Notice>>,
-    me: Weak<Core>,
+    pub(crate) me: Weak<Core>,
 }
 
 /// The chat every status update belongs to.
@@ -256,6 +259,10 @@ impl Core {
                     .collect()
             })
             .await?;
+        // Calls of this process ended with it.
+        let sql = "UPDATE calls SET ended_at = ?1, reason = 'gateway_stopped',
+            state = iif(answered_at IS NULL, 'unanswered', 'ended') WHERE direction = 'outgoing' AND ended_at IS NULL";
+        core.store.write(|c| c.execute(sql, [now()])).await?;
         for (id, session, linked) in known {
             let line = core.add_line(&id, session);
             if linked && let Err(e) = core.connect(&id, &line).await {
@@ -286,6 +293,7 @@ impl Core {
             link: tokio::sync::Mutex::new(None),
             online: AtomicBool::new(false),
             qr: Mutex::new(None),
+            talk: Mutex::default(),
             passkey: Mutex::new(NO_PASSKEY),
             turn: AtomicU64::new(0),
             wake: Notify::new(),

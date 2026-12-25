@@ -108,14 +108,14 @@ Tick a line only when a test calls it and compares the answer with GOWA's contra
 
 ## call (10)
 
-- [ ] `POST /call/start` Start a 1:1 voice call (beta)
-- [ ] `POST /call/answer` Answer a ringing 1:1 voice call (beta)
-- [ ] `POST /call/hangup` End an answered call or cancel an outgoing call (beta)
-- [ ] `GET /call/status` Inspect the current or last ended voice call (beta)
-- [ ] `POST /call/media` Play audio or control recording on an opted-in call (beta)
-- [ ] `GET /call/recording` Download the completed recording as stereo WAV (beta)
-- [ ] `GET /call/audio` Upgrade to a bidirectional voice WebSocket (beta)
-- [ ] `GET /call/video` Upgrade to a bidirectional video WebSocket (experimental)
+- [x] `POST /call/start` Start a 1:1 voice call (beta)
+- [x] `POST /call/answer` Answer a ringing 1:1 voice call (beta)
+- [x] `POST /call/hangup` End an answered call or cancel an outgoing call (beta)
+- [x] `GET /call/status` Inspect the current or last ended voice call (beta)
+- [x] `POST /call/media` Play audio or control recording on an opted-in call (beta)
+- [x] `GET /call/recording` Download the completed recording as stereo WAV (beta)
+- [x] `GET /call/audio` Upgrade to a bidirectional voice WebSocket (beta)
+- [x] `GET /call/video` Upgrade to a bidirectional video WebSocket (experimental)
 - [x] `POST /call/reject` Reject an incoming call
 - [x] `GET /call/logs` Get list of call logs
 
