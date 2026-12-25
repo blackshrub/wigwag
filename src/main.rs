@@ -2,11 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use kabar::core::{Core, Settings, now};
+use kabar::core::{Core, Settings};
 use kabar::engine::{Engine, fake::Fake, linked::Linked};
-use kabar::http::{Access, router};
+use kabar::http::router;
 use kabar::store::Store;
-use sha2::{Digest, Sha256};
 
 fn env(names: &[&str]) -> Option<String> {
     names.iter().find_map(|n| std::env::var(n).ok()).filter(|v| !v.trim().is_empty())
@@ -63,7 +62,12 @@ async fn run() -> Result<()> {
         Some(secret) => secret,
         None => kept_secret(&data.join("webhook-secret"), "")?.0,
     };
+    let key_file = data.join("api-key");
+    let (key, first) = kept_secret(&key_file, "kabar_")?;
+    let logins = env(&["KABAR_BASIC_AUTH", "APP_BASIC_AUTH"]);
+    let logins = logins.iter().flat_map(|l| l.split(',')).map(|l| l.trim().to_owned());
     let settings = Settings {
+        owner_secrets: logins.chain([key]).collect(),
         webhook_url: env(&["KABAR_WEBHOOK", "WHATSAPP_WEBHOOK"]),
         webhook_secret,
         webhook_events: env(&["KABAR_WEBHOOK_EVENTS", "WHATSAPP_WEBHOOK_EVENTS"]),
@@ -72,28 +76,13 @@ async fn run() -> Result<()> {
     };
     let core = Core::start(store, engine, settings).await?;
 
-    let key_file = data.join("api-key");
-    let (key, first) = kept_secret(&key_file, "kabar_")?;
-    let digest = hex::encode(Sha256::digest(&key));
-    core.store
-        .write(move |c| {
-            c.execute(
-                "INSERT OR IGNORE INTO keys (id, hash, name, created_at) VALUES ('first', ?1, 'First key', ?2)",
-                rusqlite::params![digest, now()],
-            )
-        })
-        .await?;
-    let logins = env(&["KABAR_BASIC_AUTH", "APP_BASIC_AUTH"]);
-    let logins = logins.iter().flat_map(|l| l.split(',')).map(|l| l.trim().to_owned());
-    let access = Access::new(logins.chain([key]));
-
     let listen = env(&["KABAR_LISTEN"]).unwrap_or_else(|| "127.0.0.1:3000".into());
     let socket = tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("listen on {listen}"))?;
     tracing::info!("Kabar is ready on http://{listen}");
     if first {
         tracing::info!("Your API key is in {}", key_file.display());
     }
-    axum::serve(socket, router(core, access))
+    axum::serve(socket, router(core))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

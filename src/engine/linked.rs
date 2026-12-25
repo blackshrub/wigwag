@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use serde::Serialize;
+use serde_json::Value;
 use tokio::sync::mpsc;
 use whatsapp_rust::http::{HttpClient, UreqHttpClient};
 use whatsapp_rust::pair_code::PairCodeOptions;
@@ -19,6 +20,9 @@ use whatsapp_rust::wacore::proto_helpers::{MessageExt, build_quote_context};
 use whatsapp_rust::wacore::version::WA_WEB_VERSION_STR;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{InboundDurabilityHook, Jid};
+
+use crate::core::ApiError;
+use crate::ops::whatsapp::Action;
 
 use super::{Engine, Inbound, Link, LinkEvent, Outgoing, SendFailure, Sink};
 
@@ -123,6 +127,10 @@ fn person(jid: &Jid, other: Option<&Jid>) -> String {
         Some(other) if plain.ends_with("@lid") => other.to_non_ad().to_string(),
         _ => plain,
     }
+}
+
+pub(super) fn readable(body: &wa::Message) -> Option<String> {
+    body.text_content().map(str::to_owned)
 }
 
 fn inbound(m: &InboundMessage) -> Inbound {
@@ -260,6 +268,10 @@ impl Link for Session {
             }
             Err(e) => Err(SendFailure::Retry(e.to_string())),
         }
+    }
+
+    async fn act(&self, action: Action) -> Result<Value, ApiError> {
+        super::actions::run(&self.client, action).await
     }
 
     async fn pair_code(&self, phone: &str) -> Result<String> {

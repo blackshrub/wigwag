@@ -1,6 +1,5 @@
 //! The HTTP API: GOWA's routes for existing clients, and `/v1` for new ones.
 
-use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,37 +11,12 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::core::{ApiError, Core, Device, Login, NewDevice, NewMessage};
-
-/// Hashes of everything that opens the API. Looking up a hash does not leak the secret through timing.
-pub struct Access(HashSet<[u8; 32]>);
-
-impl Access {
-    pub fn new(keys: impl IntoIterator<Item = String>) -> Self {
-        Self(keys.into_iter().map(|k| Sha256::digest(k).into()).collect())
-    }
-
-    fn opens(&self, secret: &str) -> bool {
-        self.0.contains(&<[u8; 32]>::from(Sha256::digest(secret)))
-    }
-
-    /// Takes `Bearer key`, or Basic with `user:password` as configured, or any user with an API key as password.
-    fn allows(&self, headers: &HeaderMap) -> bool {
-        let Some(value) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) else { return false };
-        if let Some(key) = value.strip_prefix("Bearer ") {
-            return self.opens(key.trim());
-        }
-        let decoded = value.strip_prefix("Basic ").and_then(|v| base64::prelude::BASE64_STANDARD.decode(v.trim()).ok());
-        let Some(pair) = decoded.and_then(|v| String::from_utf8(v).ok()) else { return false };
-        self.opens(&pair) || pair.split_once(':').is_some_and(|(_, password)| self.opens(password))
-    }
-}
+use crate::ops::Scope;
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -83,8 +57,10 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> 
     }
 }
 
-pub fn router(core: Arc<Core>, access: Access) -> Router {
-    let access = Arc::new(access);
+pub fn router(core: Arc<Core>) -> Router {
+    let registry = Arc::new(crate::ops::all());
+    let description = Json(crate::ops::openapi::document(&registry));
+    let guarded = core.clone();
     let private = Router::new()
         .route("/devices", get(list_devices).post(add_device))
         .route("/devices/{id}", get(get_device).delete(remove_device))
@@ -96,10 +72,21 @@ pub fn router(core: Arc<Core>, access: Access) -> Router {
         .route("/v1/messages", get(list_messages).post(create_message))
         .route("/v1/messages/{id}", get(get_message))
         .route("/v1/events", get(events))
-        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
-            let access = access.clone();
+        .with_state(core.clone())
+        .nest("/v1", crate::ops::rest::router(registry.clone(), core.clone()))
+        .merge(crate::mcp::router(registry, core.clone()))
+        .route_layer(middleware::from_fn(move |mut request: Request, next: Next| {
+            let core = guarded.clone();
             async move {
-                if access.allows(request.headers()) {
+                if let Some(caller) = core.access.caller(request.headers()) {
+                    // The routes below know nothing about permissions yet, so they stay with the owner.
+                    let path = request.uri().path();
+                    let knows = path == "/mcp"
+                        || (path.starts_with("/v1/") && !path.starts_with("/v1/messages") && path != "/v1/events");
+                    if !knows && let Err(e) = caller.may(Scope::Admin) {
+                        return e.into_response();
+                    }
+                    request.extensions_mut().insert(caller);
                     return next.run(request).await;
                 }
                 let error = ApiError::new(401, "UNAUTHORIZED", "Send your API key as \"Authorization: Bearer <key>\".");
@@ -107,10 +94,11 @@ pub fn router(core: Arc<Core>, access: Access) -> Router {
             }
         }));
     Router::new()
-        .merge(private)
         .route("/health", get(async || "OK"))
         .route("/statics/qrcode/{file}", get(qr_picture))
         .with_state(core)
+        .route("/v1/openapi.json", get(async move || description.clone()))
+        .merge(private)
 }
 
 fn as_gowa(d: &Device) -> Value {

@@ -1,0 +1,151 @@
+//! Who may use the API: the owner's secrets from the configuration, and API keys with permissions and devices.
+
+use std::collections::HashMap;
+use std::sync::RwLock;
+
+use axum::http::{HeaderMap, header};
+use base64::Engine as _;
+use rusqlite::{OptionalExtension, params};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::core::{ApiError, now};
+use crate::ops::{Caller, Scope};
+use crate::store::Store;
+
+type Hash = [u8; 32];
+
+struct Known {
+    id: Option<String>,
+    caller: Caller,
+    expires_at: Option<i64>,
+}
+
+/// Holds hashes only. Looking up a hash does not leak the secret through timing.
+#[derive(Default)]
+pub struct Access(RwLock<HashMap<Hash, Known>>);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Key {
+    pub id: String,
+    pub name: String,
+    pub permissions: Vec<Scope>,
+    /// The only devices this key may use. Empty means all.
+    pub devices: Vec<String>,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct NewKey {
+    #[serde(flatten)]
+    pub key: Key,
+    /// Shown once. Only a hash is stored.
+    pub secret: String,
+}
+
+fn hash(secret: &str) -> Hash {
+    Sha256::digest(secret).into()
+}
+
+fn key(r: &rusqlite::Row) -> rusqlite::Result<(Hash, Key)> {
+    let list = |text: String| serde_json::from_str(&text).unwrap_or_default();
+    let permissions: String = r.get(3)?;
+    let found = Key {
+        id: r.get(1)?,
+        name: r.get(2)?,
+        permissions: serde_json::from_str(&permissions).unwrap_or_default(),
+        devices: list(r.get(4)?),
+        created_at: r.get(5)?,
+        expires_at: r.get(6)?,
+    };
+    Ok((r.get(0)?, found))
+}
+
+const KEY: &str = "hash, id, name, scopes, devices, created_at, expires_at";
+
+impl Access {
+    pub async fn open(store: &Store, owner: &[String]) -> anyhow::Result<Self> {
+        let access = Self::default();
+        for secret in owner {
+            let known = Known { id: None, caller: Caller::owner(), expires_at: None };
+            access.0.write().unwrap().insert(hash(secret), known);
+        }
+        for (hash, key) in Self::rows(store).await? {
+            access.learn(hash, &key);
+        }
+        Ok(access)
+    }
+
+    async fn rows(store: &Store) -> anyhow::Result<Vec<(Hash, Key)>> {
+        store
+            .read(|c| {
+                c.prepare(&format!("SELECT {KEY} FROM keys ORDER BY created_at, id"))?.query_map([], key)?.collect()
+            })
+            .await
+    }
+
+    fn learn(&self, hash: Hash, key: &Key) {
+        let caller = Caller { name: key.name.clone(), scopes: key.permissions.clone(), devices: key.devices.clone() };
+        let known = Known { id: Some(key.id.clone()), caller, expires_at: key.expires_at };
+        self.0.write().unwrap().insert(hash, known);
+    }
+
+    fn find(&self, secret: &str) -> Option<Caller> {
+        let known = self.0.read().unwrap();
+        let found = known.get(&hash(secret))?;
+        found.expires_at.is_none_or(|end| end > now()).then(|| found.caller.clone())
+    }
+
+    /// Takes `Bearer key`, or Basic with `user:password` as configured, or any user with an API key as password.
+    pub fn caller(&self, headers: &HeaderMap) -> Option<Caller> {
+        let value = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())?;
+        if let Some(key) = value.strip_prefix("Bearer ") {
+            return self.find(key.trim());
+        }
+        let decoded = base64::prelude::BASE64_STANDARD.decode(value.strip_prefix("Basic ")?.trim()).ok()?;
+        let pair = String::from_utf8(decoded).ok()?;
+        self.find(&pair).or_else(|| self.find(pair.split_once(':')?.1))
+    }
+
+    pub async fn list(&self, store: &Store) -> Result<Vec<Key>, ApiError> {
+        Ok(Self::rows(store).await?.into_iter().map(|(_, key)| key).collect())
+    }
+
+    pub async fn create(&self, store: &Store, new: Key) -> Result<NewKey, ApiError> {
+        let random = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()].map(|u| u.simple().to_string()).concat();
+        let secret = format!("kabar_{random}");
+        let (hash, row) = (hash(&secret), new.clone());
+        store
+            .write(move |c| {
+                let list = |v: serde_json::Result<String>| v.unwrap_or_else(|_| "[]".into());
+                c.execute(
+                    &format!("INSERT INTO keys ({KEY}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"),
+                    params![
+                        hash,
+                        row.id,
+                        row.name,
+                        list(serde_json::to_string(&row.permissions)),
+                        list(serde_json::to_string(&row.devices)),
+                        row.created_at,
+                        row.expires_at,
+                    ],
+                )
+            })
+            .await?;
+        self.learn(hash, &new);
+        Ok(NewKey { key: new, secret })
+    }
+
+    pub async fn revoke(&self, store: &Store, id: String) -> Result<(), ApiError> {
+        let row = id.clone();
+        let gone = store
+            .write(move |c| {
+                c.query_row("DELETE FROM keys WHERE id = ?1 RETURNING id", [row], |r| r.get::<_, String>(0)).optional()
+            })
+            .await?;
+        self.0.write().unwrap().retain(|_, known| known.id.as_deref() != Some(&id));
+        gone.map(drop).ok_or_else(|| ApiError::new(404, "KEY_NOT_FOUND", format!("There is no API key \"{id}\".")))
+    }
+}

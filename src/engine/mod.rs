@@ -1,14 +1,20 @@
 //! What Kabar needs from a WhatsApp connection. The linked-device engine, the planned Cloud API engine and the
 //! fake one used in tests all sit behind these traits.
 
+mod actions;
 pub mod fake;
 pub mod linked;
+mod world;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use serde_json::Value;
+
+use crate::core::ApiError;
+use crate::ops::whatsapp::Action;
 
 #[derive(Debug, Clone)]
 pub enum LinkEvent {
@@ -88,6 +94,8 @@ pub trait Sink: Send + Sync {
 #[async_trait]
 pub trait Link: Send + Sync {
     async fn send(&self, message: &Outgoing) -> Result<(), SendFailure>;
+    /// One question to WhatsApp, such as creating a group. The answer has the shape the action promises.
+    async fn act(&self, action: Action) -> Result<Value, ApiError>;
     async fn pair_code(&self, phone: &str) -> Result<String>;
     async fn logout(&self);
     async fn stop(&self);

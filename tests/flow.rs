@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use kabar::core::{Core, NewDevice, NewMessage, Settings};
 use kabar::engine::fake::Fake;
-use kabar::http::{Access, router};
+use kabar::http::router;
 use kabar::store::Store;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -162,8 +162,9 @@ async fn webhooks_are_signed_ordered_and_repeated_with_the_same_id() {
 #[tokio::test]
 async fn the_http_api_is_closed_without_a_key_and_answers_like_gowa() {
     let dir = tempfile::tempdir().unwrap();
-    let core = open(&dir, Arc::default(), settings()).await;
-    let app = router(core.clone(), Access::new(["kabar_test".into(), "admin:secret".into()]));
+    let owner_secrets = vec!["kabar_test".into(), "admin:secret".into()];
+    let core = open(&dir, Arc::default(), Settings { owner_secrets, ..settings() }).await;
+    let app = router(core.clone());
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", socket.local_addr().unwrap());
     tokio::spawn(async { axum::serve(socket, app).await });

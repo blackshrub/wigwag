@@ -15,6 +15,8 @@ type Job = Box<dyn FnOnce(&Connection) -> Done + Send>;
 
 #[derive(Clone)]
 pub struct Store {
+    /// Everything the gateway keeps lives in this one folder.
+    pub folder: PathBuf,
     writer: mpsc::Sender<Job>,
     readers: Arc<Readers>,
 }
@@ -84,10 +86,12 @@ CREATE TABLE IF NOT EXISTS hooks (
 CREATE INDEX IF NOT EXISTS hooks_due ON hooks (next_at, seq) WHERE done_at IS NULL;
 CREATE TABLE IF NOT EXISTS keys (
     id TEXT PRIMARY KEY,
-    hash TEXT NOT NULL UNIQUE,
+    hash BLOB NOT NULL UNIQUE,
     name TEXT NOT NULL,
-    device_id TEXT REFERENCES devices(id) ON DELETE CASCADE,
-    created_at INTEGER NOT NULL
+    scopes TEXT NOT NULL,
+    devices TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER
 ) STRICT;
 ";
 
@@ -114,7 +118,8 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         let (writer, jobs) = mpsc::channel();
         std::thread::Builder::new().name("store-writer".into()).spawn(move || write_loop(&conn, &jobs))?;
-        Ok(Self { writer, readers: Arc::new(Readers { path: path.into(), idle: Mutex::default() }) })
+        let folder = path.parent().unwrap_or(Path::new(".")).to_owned();
+        Ok(Self { folder, writer, readers: Arc::new(Readers { path: path.into(), idle: Mutex::default() }) })
     }
 
     /// Runs `f` in a transaction shared with other waiting writes. Returns after the commit is on disk.
@@ -206,7 +211,7 @@ mod tests {
         let store = Store::open(&dir.path().join("t.db")).unwrap();
         let add = |id: &'static str| {
             store.write(move |c| {
-                c.execute("INSERT INTO keys (id, hash, name, created_at) VALUES (?1, ?1, 'n', 0)", [id])
+                c.execute("INSERT INTO keys (id, hash, name, scopes, devices, created_at) VALUES (?1, CAST(?1 AS BLOB), 'n', '[]', '[]', 0)", [id])
             })
         };
         let (a, b, c) = tokio::join!(add("a"), add("a"), add("c"));

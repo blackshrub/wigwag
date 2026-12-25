@@ -8,7 +8,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use serde_json::Value;
 
+use crate::core::ApiError;
+use crate::ops::whatsapp::Action;
+
+use super::world::World;
 use super::{Engine, Link, LinkEvent, Outgoing, SendFailure, Sink};
 
 #[derive(Default)]
@@ -18,6 +23,7 @@ pub struct Fake {
     pub seen: Arc<Mutex<HashMap<String, u32>>>,
     /// When set, messages reach WhatsApp but its answer is lost, like a crash or a dead socket.
     pub lose_answers: Arc<AtomicBool>,
+    pub world: Arc<Mutex<World>>,
     /// When set, "WhatsApp" refuses this version until it is renewed.
     pub outdated: AtomicBool,
 }
@@ -25,12 +31,14 @@ pub struct Fake {
 impl Fake {
     /// A new process talking to the same "WhatsApp".
     pub fn remembering(earlier: &Fake) -> Self {
-        Self { seen: earlier.seen.clone(), ..Self::default() }
+        Self { seen: earlier.seen.clone(), world: earlier.world.clone(), ..Self::default() }
     }
 }
 
 struct FakeLink {
     device: String,
+    jid: String,
+    world: Arc<Mutex<World>>,
     sink: Arc<dyn Sink>,
     seen: Arc<Mutex<HashMap<String, u32>>>,
     lose_answers: Arc<AtomicBool>,
@@ -45,6 +53,8 @@ impl Engine for Fake {
     async fn open(&self, device: &str, session: i32, sink: Arc<dyn Sink>) -> Result<Arc<dyn Link>> {
         let link = Arc::new(FakeLink {
             device: device.into(),
+            jid: format!("62800000{session:04}@s.whatsapp.net"),
+            world: self.world.clone(),
             sink: sink.clone(),
             seen: self.seen.clone(),
             lose_answers: self.lose_answers.clone(),
@@ -101,6 +111,10 @@ impl Link for FakeLink {
             });
         }
         Ok(())
+    }
+
+    async fn act(&self, action: Action) -> Result<Value, ApiError> {
+        self.world.lock().unwrap().act(&self.jid, action)
     }
 
     async fn pair_code(&self, _phone: &str) -> Result<String> {

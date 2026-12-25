@@ -1,0 +1,294 @@
+//! Files that are sent or received, stored once by the hash of their content.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::{Stream, StreamExt};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
+
+use crate::core::ApiError;
+use crate::ops::types::Media;
+
+/// WhatsApp takes documents up to 2 GB. A gateway that fetches them for others needs a lower bound.
+const LARGEST: u64 = 512 * 1024 * 1024;
+
+fn bad(message: impl Into<String>) -> ApiError {
+    ApiError::new(400, "MEDIA_INVALID", message)
+}
+
+/// Addresses inside this machine or its network. A caller must not reach them through the gateway.
+fn is_private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast()
+                || v4 == Ipv4Addr::UNSPECIFIED
+                || a == 0
+                || a >= 240
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0)
+                || (a == 198 && (18..20).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            let inner = v6.to_ipv4_mapped().or_else(|| match v6.segments() {
+                // Carriers and 6to4 put an IPv4 address inside an IPv6 one.
+                [0x64, 0xff9b, 0, 0, 0, 0, a, b] | [0x2002, a, b, ..] => {
+                    Some(Ipv4Addr::from((u32::from(a) << 16) | u32::from(b)))
+                }
+                _ => None,
+            });
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || inner.is_some_and(|v4| is_private(v4.into()))
+        }
+    }
+}
+
+/// Looks names up like the system does and drops private answers, so the check and the connection use one address.
+struct PublicOnly;
+
+impl Resolve for PublicOnly {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let public: Vec<SocketAddr> = found.filter(|a| !is_private(a.ip())).collect();
+            if public.is_empty() {
+                return Err(format!("{} is inside a private network", name.as_str()).into());
+            }
+            Ok(Box::new(public.into_iter()) as Addrs)
+        })
+    }
+}
+
+fn allowed(url: &reqwest::Url) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("only http and https addresses work".into());
+    }
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    match host.parse::<IpAddr>() {
+        Ok(ip) if is_private(ip) => Err(format!("{host} is inside a private network")),
+        _ => Ok(()),
+    }
+}
+
+/// An HTTP client for addresses that callers choose.
+fn outside() -> reqwest::Result<reqwest::Client> {
+    let hops = reqwest::redirect::Policy::custom(|hop| match allowed(hop.url()) {
+        _ if hop.previous().len() > 5 => hop.error("too many redirects"),
+        Ok(()) => hop.follow(),
+        Err(why) => hop.error(why),
+    });
+    reqwest::Client::builder()
+        .dns_resolver(Arc::new(PublicOnly))
+        .redirect(hops)
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(300))
+        .build()
+}
+
+/// The type of a file from its first bytes, because names and headers are often wrong.
+pub fn kind_of(head: &[u8]) -> Option<&'static str> {
+    let at = |offset: usize, magic: &[u8]| head.get(offset..offset + magic.len()) == Some(magic);
+    Some(match head {
+        _ if at(0, b"\xff\xd8\xff") => "image/jpeg",
+        _ if at(0, b"\x89PNG") => "image/png",
+        _ if at(0, b"GIF8") => "image/gif",
+        _ if at(0, b"RIFF") && at(8, b"WEBP") => "image/webp",
+        _ if at(0, b"RIFF") && at(8, b"WAVE") => "audio/wav",
+        _ if at(0, b"OggS") => "audio/ogg; codecs=opus",
+        _ if at(0, b"ID3") || at(0, b"\xff\xfb") || at(0, b"\xff\xf3") => "audio/mpeg",
+        _ if at(0, b"fLaC") => "audio/flac",
+        _ if at(4, b"ftypM4A") => "audio/mp4",
+        _ if at(4, b"ftypqt") => "video/quicktime",
+        _ if at(4, b"ftyp3g") => "video/3gpp",
+        _ if at(4, b"ftyp") => "video/mp4",
+        _ if at(0, b"\x1aE\xdf\xa3") => "video/webm",
+        _ if at(0, b"%PDF") => "application/pdf",
+        _ => return None,
+    })
+}
+
+pub struct MediaStore {
+    folder: PathBuf,
+    http: reqwest::Client,
+}
+
+impl MediaStore {
+    pub fn open(folder: PathBuf) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(&folder)?;
+        Ok(Self { folder, http: outside()? })
+    }
+
+    /// Two letters of the hash as a folder keeps every folder small.
+    pub fn path(&self, id: &str) -> Option<PathBuf> {
+        let valid = id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        valid.then(|| self.folder.join(&id[..2]).join(id))
+    }
+
+    pub async fn put(&self, bytes: &[u8]) -> Result<String, ApiError> {
+        let id = hex::encode(Sha256::digest(bytes));
+        let part = self.part();
+        let written = tokio::fs::write(&part, bytes).await;
+        self.keep(part, written.map(|()| id)).await
+    }
+
+    fn part(&self) -> PathBuf {
+        self.folder.join(format!("{}.part", uuid::Uuid::new_v4().simple()))
+    }
+
+    /// A file appears under its hash only when it is complete.
+    async fn keep(&self, part: PathBuf, hashed: std::io::Result<String>) -> Result<String, ApiError> {
+        let moved = async {
+            let id = hashed?;
+            let path = self.path(&id).unwrap_or_default();
+            tokio::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).await?;
+            tokio::fs::rename(&part, &path).await?;
+            Ok::<_, std::io::Error>(id)
+        };
+        let result = moved.await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(&part).await;
+        }
+        result.map_err(|e| anyhow::Error::from(e).context("could not store a file").into())
+    }
+
+    async fn fetch(&self, url: &str) -> Result<String, ApiError> {
+        let url: reqwest::Url = url.parse().map_err(|_| bad(format!("\"{url}\" is not a web address.")))?;
+        allowed(&url).map_err(|why| bad(format!("This file cannot be fetched: {why}.")))?;
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let unreachable = |e: reqwest::Error| {
+            let mut why: &dyn std::error::Error = &e;
+            while let Some(inner) = why.source() {
+                why = inner;
+            }
+            ApiError::new(422, "MEDIA_UNREACHABLE", format!("The file could not be fetched from {host}: {why}."))
+        };
+        let answer = self.http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(&unreachable)?;
+        self.receive(answer.bytes_stream().map(|piece| piece.map_err(&unreachable))).await
+    }
+
+    /// Writes a file to disk while it arrives.
+    pub async fn receive(&self, body: impl Stream<Item = Result<Bytes, ApiError>>) -> Result<String, ApiError> {
+        let mut body = std::pin::pin!(body);
+        let part = self.part();
+        let mut file = tokio::fs::File::create(&part).await.map_err(anyhow::Error::from)?;
+        let (mut hash, mut size) = (Sha256::new(), 0u64);
+        while let Some(piece) = body.next().await {
+            let problem = match piece {
+                Err(e) => Some(e),
+                Ok(piece) => {
+                    size += piece.len() as u64;
+                    hash.update(&piece);
+                    let full = file.write_all(&piece).await.err().map(|e| anyhow::Error::from(e).into());
+                    full.or((size > LARGEST)
+                        .then(|| ApiError::new(413, "MEDIA_TOO_LARGE", "The file is larger than 512 MB.")))
+                }
+            };
+            if let Some(problem) = problem {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(problem);
+            }
+        }
+        let flushed = file.flush().await;
+        self.keep(part, flushed.map(|()| hex::encode(hash.finalize()))).await
+    }
+
+    /// Brings the file of a request here and fills in its id, place and type.
+    pub async fn fill(&self, media: &mut Media) -> Result<(), ApiError> {
+        let id = match (media.url.take(), media.base64.take(), media.id.take()) {
+            (None, None, Some(id)) => id,
+            (Some(url), None, None) => {
+                if media.name.is_none() {
+                    let last = url.split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+                    media.name = Some(last.to_owned()).filter(|n| n.contains('.'));
+                }
+                self.fetch(&url).await?
+            }
+            (None, Some(text), None) => {
+                // A data URL carries its type in front of the comma.
+                let text = text.rsplit_once(',').map_or(text.as_str(), |(_, data)| data);
+                let bytes = STANDARD.decode(text.trim()).map_err(|_| bad("base64: the text is not valid base64."))?;
+                self.put(&bytes).await?
+            }
+            _ => return Err(bad("Give the file as one of url, base64 or id.")),
+        };
+        let gone = || ApiError::new(404, "MEDIA_NOT_FOUND", "There is no file with this id. Upload it again.");
+        let path = self.path(&id).filter(|p| p.is_file()).ok_or_else(gone)?;
+        if media.mime.is_none() {
+            let mut head = [0u8; 16];
+            let mut file = tokio::fs::File::open(&path).await.map_err(anyhow::Error::from)?;
+            let read = tokio::io::AsyncReadExt::read(&mut file, &mut head).await.map_err(anyhow::Error::from)?;
+            media.mime = Some(kind_of(&head[..read]).unwrap_or("application/octet-stream").into());
+        }
+        media.id = Some(id);
+        media.file = Some(path);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_inside_a_network_are_private() {
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.8",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "fd00::1",
+            "::ffff:10.0.0.1",
+            "64:ff9b::a00:1",
+            "2002:a00:1::",
+            "0.0.0.0",
+        ] {
+            assert!(is_private(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["1.1.1.1", "2606:4700::1111", "100.128.0.1", "64:ff9b::101:101"] {
+            assert!(!is_private(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_is_kept_once_and_private_addresses_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MediaStore::open(dir.path().join("media")).unwrap();
+        let mut first = Media { base64: Some("data:image/png;base64,iVBORw0KGgo=".into()), ..Media::default() };
+        store.fill(&mut first).await.unwrap();
+        assert_eq!(first.mime.as_deref(), Some("image/png"));
+        let mut again = Media { id: first.id.clone(), ..Media::default() };
+        store.fill(&mut again).await.unwrap();
+        assert_eq!(again.file, first.file);
+        for url in ["http://127.0.0.1:9/a.png", "http://localhost:9/a.png", "http://[::1]/a.png", "file:///etc/passwd"]
+        {
+            let mut media = Media { url: Some(url.into()), ..Media::default() };
+            let refused = store.fill(&mut media).await.unwrap_err();
+            assert!(
+                refused.message.contains("private") || refused.message.contains("only http"),
+                "{url}: {}",
+                refused.message
+            );
+        }
+        let mut climbing = Media { id: Some("../../kabar.db".into()), ..Media::default() };
+        assert_eq!(store.fill(&mut climbing).await.unwrap_err().code, "MEDIA_NOT_FOUND");
+    }
+}

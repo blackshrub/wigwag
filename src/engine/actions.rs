@@ -1,0 +1,721 @@
+//! Carries out the operations of `ops::whatsapp` on a linked device.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::Value;
+use whatsapp_rust::Jid;
+use whatsapp_rust::PinDuration;
+use whatsapp_rust::features::*;
+use whatsapp_rust::prelude::*;
+use whatsapp_rust::request::IqError;
+use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus};
+use whatsapp_rust::wacore::iq::groups as wire;
+use whatsapp_rust::wacore::types::message_ref::MessageRef;
+use whatsapp_rust::wacore_binary::JidExt;
+use whatsapp_rust::waproto::whatsapp as wa;
+
+use crate::core::ApiError;
+use crate::ops::DONE;
+use crate::ops::types::{self as t, Address, Key};
+use crate::ops::whatsapp::{Action, ChannelLiveFor};
+
+type Answer = Result<Value, ApiError>;
+type Fault = Box<dyn std::error::Error + Send + Sync>;
+
+/// WhatsApp's refusals in words that say what to do next.
+fn explain(error: &(dyn std::error::Error + 'static)) -> ApiError {
+    let offline =
+        || ApiError::new(409, "DEVICE_NOT_READY", "WhatsApp is disconnected. Try again when the device is online.");
+    let mut cause = Some(error);
+    while let Some(e) = cause {
+        match e.downcast_ref::<IqError>() {
+            Some(IqError::Timeout) => {
+                return ApiError::new(504, "WA_NO_ANSWER", "WhatsApp did not answer in time. Try again.");
+            }
+            Some(IqError::NotConnected | IqError::Disconnected(_)) => return offline(),
+            Some(IqError::ServerError { code, text, backoff, .. }) => {
+                let wait = backoff.map(|s| format!(" Wait {s} seconds.")).unwrap_or_default();
+                return match code {
+                    401 | 403 => ApiError::new(
+                        403,
+                        "WA_FORBIDDEN",
+                        format!("WhatsApp does not allow this number to do that ({text})."),
+                    ),
+                    404 | 410 => ApiError::new(404, "WA_NOT_FOUND", format!("WhatsApp does not know this ({text}).")),
+                    406 => ApiError::new(
+                        400,
+                        "WA_NOT_ACCEPTABLE",
+                        format!("WhatsApp refused a value in this request ({text})."),
+                    ),
+                    409 => ApiError::new(
+                        409,
+                        "WA_CONFLICT",
+                        format!("WhatsApp says this was already done or changed ({text})."),
+                    ),
+                    419 | 429 => {
+                        ApiError::new(429, "WA_RATE_LIMITED", format!("WhatsApp wants fewer requests ({text}).{wait}"))
+                    }
+                    code => {
+                        ApiError::new(502, "WA_REFUSED", format!("WhatsApp refused this with code {code} ({text})."))
+                    }
+                };
+            }
+            _ => {}
+        }
+        cause = e.source();
+    }
+    let text = error.to_string();
+    if text.contains("not connected") || text.contains("not logged in") {
+        offline()
+    } else {
+        ApiError::new(502, "WA_REFUSED", text)
+    }
+}
+
+fn failed(error: impl Into<Fault>) -> ApiError {
+    explain(error.into().as_ref())
+}
+
+fn jid(text: &str) -> Result<Jid, ApiError> {
+    text.parse().map_err(|_| ApiError::new(400, "INVALID_JID", format!("\"{text}\" is not a WhatsApp address.")))
+}
+
+fn jids(list: &[Address]) -> Result<Vec<Jid>, ApiError> {
+    list.iter().map(|a| jid(&a.0)).collect()
+}
+
+fn answer<T: Serialize>(value: T) -> Answer {
+    serde_json::to_value(value).map_err(|e| ApiError::from(anyhow::Error::from(e)))
+}
+
+fn text(jid: impl ToString) -> String {
+    jid.to_string()
+}
+
+fn code_of(link: &str) -> &str {
+    let last = link.trim().trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    last.split('?').next().unwrap_or(last)
+}
+
+fn participant(p: &GroupParticipant) -> t::Participant {
+    let role = match p.participant_type {
+        wire::ParticipantType::Member => "member",
+        wire::ParticipantType::Admin => "admin",
+        wire::ParticipantType::SuperAdmin => "owner",
+    };
+    t::Participant {
+        id: text(&p.jid),
+        phone: p.phone_number.as_ref().map(text),
+        lid: p.lid.as_ref().map(text),
+        username: p.username.as_ref().map(text),
+        role: role.into(),
+    }
+}
+
+fn place(hierarchy: &GroupHierarchy) -> (Option<String>, bool) {
+    match hierarchy {
+        GroupHierarchy::Subgroup { parent, .. } => (Some(text(parent)), false),
+        GroupHierarchy::Community => (None, true),
+        _ => (None, false),
+    }
+}
+
+fn overview(g: &GroupOverview) -> t::Group {
+    let (community, is_community) = place(&g.hierarchy);
+    t::Group {
+        id: text(&g.id),
+        name: g.subject.clone(),
+        description: None,
+        owner: None,
+        created_at: None,
+        participant_count: g.participant_count,
+        participants: Vec::new(),
+        settings: None,
+        community,
+        is_community,
+    }
+}
+
+fn group(g: &GroupMetadata) -> t::Group {
+    let (community, is_community) = place(&g.hierarchy());
+    t::Group {
+        id: text(&g.id),
+        name: g.subject.clone(),
+        description: g.description.clone(),
+        owner: g.creator_pn.as_ref().or(g.creator.as_ref()).map(text),
+        created_at: g.creation_time,
+        participant_count: Some(g.participants.len() as u32),
+        participants: g.participants.iter().map(participant).collect(),
+        settings: Some(t::GroupState {
+            only_admins_send: g.is_announcement,
+            only_admins_edit: g.is_locked,
+            approve_members: g.membership_approval,
+            members_can_add: g.member_add_mode.as_ref().map(|m| matches!(m, MemberAddMode::AllMemberAdd)),
+            disappearing_seconds: g.ephemeral.as_ref().and_then(|e| e.expiration),
+        }),
+        community,
+        is_community,
+    }
+}
+
+fn changes(list: Vec<wire::ParticipantChangeResponse>) -> Answer {
+    let one = |c: wire::ParticipantChangeResponse| t::Change {
+        id: text(c.phone_number.as_ref().unwrap_or(&c.jid)),
+        ok: c.error.is_none() && c.status.as_deref().is_none_or(|s| s == "200"),
+        error: c.error.or(c.status.filter(|s| s != "200")),
+        invite_code: c.add_request.as_ref().map(|r| r.code.clone()),
+        invite_expires_at: c.add_request.as_ref().map(|r| r.expiration),
+    };
+    answer(list.into_iter().map(one).collect::<Vec<_>>())
+}
+
+fn joined(result: JoinGroupResult) -> Answer {
+    let (group, waiting) = match result {
+        JoinGroupResult::Joined(g) => (g, false),
+        JoinGroupResult::PendingApproval(g) => (g, true),
+    };
+    answer(t::Joined { group: text(group), waiting })
+}
+
+fn channel(c: &NewsletterMetadata) -> t::Channel {
+    let role = |r: &NewsletterRole| match r {
+        NewsletterRole::Owner => "owner",
+        NewsletterRole::Admin => "admin",
+        NewsletterRole::Subscriber => "subscriber",
+        _ => "guest",
+    };
+    t::Channel {
+        id: text(&c.jid),
+        name: c.name.clone(),
+        description: c.description.clone(),
+        followers: c.subscriber_count,
+        verified: matches!(c.verification, NewsletterVerification::Verified),
+        state: match &c.state {
+            NewsletterState::Active => "active".into(),
+            NewsletterState::Suspended => "suspended".into(),
+            NewsletterState::Geosuspended => "geosuspended".into(),
+            NewsletterState::Other(other) => other.to_lowercase(),
+            _ => "unknown".into(),
+        },
+        picture_url: c.picture_url.clone(),
+        link: c.invite_code.as_ref().map(|code| format!("https://whatsapp.com/channel/{code}")),
+        role: c.role.as_ref().map(|r| role(r).into()),
+        created_at: c.creation_time,
+        muted: c.muted,
+    }
+}
+
+async fn bytes(media: &t::Media) -> Result<Vec<u8>, ApiError> {
+    let missing = || ApiError::new(400, "MEDIA_REQUIRED", "Send a picture.");
+    let path = media.file.as_ref().ok_or_else(missing)?;
+    tokio::fs::read(path).await.map_err(|e| anyhow::Error::from(e).into())
+}
+
+/// Runs `f` with the library's borrowed form of a message reference.
+struct Target {
+    chat: Jid,
+    sender: Option<Jid>,
+    key: Key,
+}
+
+impl Target {
+    fn of(key: Key) -> Result<Self, ApiError> {
+        let sender = key.sender.as_deref().map(jid).transpose()?;
+        Ok(Self { chat: jid(&key.chat)?, sender, key })
+    }
+
+    fn get(&self) -> Result<MessageRef<'_>, ApiError> {
+        let id = self.key.id.clone().try_into();
+        let id = id.map_err(|_| ApiError::new(400, "INVALID_ID", "The message id is empty."))?;
+        MessageRef::new(&self.chat, id, self.sender.as_ref(), self.key.from_me).map_err(failed)
+    }
+}
+
+fn sent(result: SendResult) -> Answer {
+    answer(t::Sent { id: text(result.message_id.as_str()) })
+}
+
+async fn picture(client: &Arc<Client>, target: ProfilePictureTarget<'_>, small: bool) -> Answer {
+    let size = if small { ProfilePictureType::Preview } else { ProfilePictureType::Full };
+    let found = client.pictures().lookup(ProfilePictureRequest::new(target, size)).await.map_err(failed)?;
+    answer(match found {
+        ProfilePictureLookup::Found(p) => t::Picture { url: Some(p.url), id: Some(p.id) },
+        _ => t::Picture { url: None, id: None },
+    })
+}
+
+async fn group_settings(client: &Arc<Client>, s: crate::ops::whatsapp::GroupSettings) -> Answer {
+    let (groups, id) = (client.groups(), jid(&s.group.0)?);
+    if let Some(on) = s.only_admins_send {
+        groups.set_announce(&id, on).await.map_err(failed)?;
+    }
+    if let Some(on) = s.only_admins_edit {
+        groups.set_locked(&id, on).await.map_err(failed)?;
+    }
+    if let Some(on) = s.approve_members {
+        let mode = if on { MembershipApprovalMode::On } else { MembershipApprovalMode::Off };
+        groups.set_membership_approval(&id, mode).await.map_err(failed)?;
+    }
+    if let Some(on) = s.members_can_add {
+        let mode = if on { MemberAddMode::AllMemberAdd } else { MemberAddMode::AdminAdd };
+        groups.set_member_add_mode(&id, mode).await.map_err(failed)?;
+    }
+    if let Some(on) = s.members_can_share_link {
+        let mode = if on { MemberLinkMode::AllMemberLink } else { MemberLinkMode::AdminLink };
+        groups.set_member_link_mode(&id, mode).await.map_err(failed)?;
+    }
+    if let Some(on) = s.share_history {
+        groups.set_group_history(&id, on).await.map_err(failed)?;
+    }
+    if let Some(on) = s.block_frequently_forwarded {
+        groups.set_no_frequently_forwarded(&id, on).await.map_err(failed)?;
+    }
+    if let Some(on) = s.admin_reports {
+        groups.set_allow_admin_reports(&id, on).await.map_err(failed)?;
+    }
+    if let Some(on) = s.limit_sharing {
+        groups.set_limit_sharing(&id, on).await.map_err(failed)?;
+    }
+    if let Some(seconds) = s.disappearing_seconds {
+        groups.set_ephemeral(&id, seconds).await.map_err(failed)?;
+    }
+    answer(DONE)
+}
+
+pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
+    use Action as A;
+    let groups = client.groups();
+    let communities = client.community();
+    let channels = client.newsletter();
+    let chats = client.chat_actions();
+    let done = |()| answer(DONE);
+    match action {
+        A::GroupList(_) => {
+            let list = groups.list_participating().await.map_err(failed)?;
+            answer(list.iter().map(overview).collect::<Vec<_>>())
+        }
+        A::GroupCreate(a) => {
+            let people = jids(&a.participants)?.into_iter().map(wire::GroupParticipantOptions::new).collect();
+            let mut options = wire::GroupCreateOptions::new(a.name).with_participants(people);
+            options.ephemeral_expiration = a.disappearing_seconds;
+            options.linked_parent = a.community.map(|c| jid(&c.0)).transpose()?;
+            options.description = a.description.map(wire::GroupDescription::new).transpose().map_err(failed)?;
+            answer(group(&groups.create_group(options).await.map_err(failed)?.metadata))
+        }
+        A::GroupGet(a) => answer(group(&groups.fetch_metadata(&jid(&a.group.0)?).await.map_err(failed)?)),
+        A::GroupPreview(a) => answer(group(&groups.get_invite_info(code_of(&a.invite)).await.map_err(failed)?)),
+        A::GroupJoin(a) => joined(groups.join_with_invite_code(code_of(&a.invite)).await.map_err(failed)?),
+        A::GroupJoinPrivate(a) => {
+            let (group, admin) = (jid(&a.group.0)?, jid(&a.admin.0)?);
+            joined(groups.join_with_invite_v4(group, &a.code, a.expires_at, admin).await.map_err(failed)?)
+        }
+        A::GroupLeave(a) => groups.leave(jid(&a.group.0)?).await.map_err(failed).and_then(done),
+        A::GroupRename(a) => {
+            let name = wire::GroupSubject::new(a.name).map_err(failed)?;
+            groups.set_subject(jid(&a.group.0)?, name).await.map_err(failed).and_then(done)
+        }
+        A::GroupDescribe(a) => {
+            let description = Some(a.description).filter(|d| !d.is_empty());
+            let description = description.map(wire::GroupDescription::new).transpose().map_err(failed)?;
+            let group = jid(&a.group.0)?;
+            groups
+                .set_description(group, description, PreviousDescription::Resolve)
+                .await
+                .map_err(failed)
+                .and_then(done)
+        }
+        A::GroupPicture(a) => picture(client, ProfilePictureTarget::Group(&jid(&a.group.0)?), a.small).await,
+        A::GroupSetPicture(a) => {
+            groups.set_profile_picture(jid(&a.group.0)?, bytes(&a.picture).await?).await.map_err(failed)?;
+            answer(DONE)
+        }
+        A::GroupRemovePicture(a) => {
+            groups.remove_profile_picture(jid(&a.group.0)?).await.map_err(failed)?;
+            answer(DONE)
+        }
+        A::GroupAdd(a) => {
+            changes(groups.add_participants(jid(&a.group.0)?, &jids(&a.participants)?).await.map_err(failed)?)
+        }
+        A::GroupRemove(a) => {
+            changes(groups.remove_participants(jid(&a.group.0)?, &jids(&a.participants)?).await.map_err(failed)?)
+        }
+        A::GroupPromote(a) => {
+            changes(groups.promote_participants(jid(&a.group.0)?, &jids(&a.participants)?).await.map_err(failed)?)
+        }
+        A::GroupDemote(a) => {
+            changes(groups.demote_participants(jid(&a.group.0)?, &jids(&a.participants)?).await.map_err(failed)?)
+        }
+        A::GroupRequests(a) => {
+            let list = groups.get_membership_requests(jid(&a.group.0)?).await.map_err(failed)?;
+            answer(
+                list.iter()
+                    .map(|r| t::JoinRequest { id: text(&r.jid), requested_at: r.request_time })
+                    .collect::<Vec<_>>(),
+            )
+        }
+        A::GroupApprove(a) => {
+            let people = jids(&a.participants)?;
+            changes(groups.approve_membership_requests(jid(&a.group.0)?, &people).await.map_err(failed)?)
+        }
+        A::GroupReject(a) => {
+            let people = jids(&a.participants)?;
+            changes(groups.reject_membership_requests(jid(&a.group.0)?, &people).await.map_err(failed)?)
+        }
+        A::GroupInvite(a) => {
+            answer(t::Invite { link: groups.get_invite_link(jid(&a.group.0)?, false).await.map_err(failed)? })
+        }
+        A::GroupResetInvite(a) => {
+            answer(t::Invite { link: groups.get_invite_link(jid(&a.group.0)?, true).await.map_err(failed)? })
+        }
+        A::GroupSettings(a) => group_settings(client, a).await,
+        A::GroupMemberLabel(a) => {
+            groups.update_member_label(jid(&a.group.0)?, a.label).await.map_err(failed).and_then(done)
+        }
+        A::GroupReports(a) => {
+            let found = groups.get_reported_messages(jid(&a.group.0)?).await.map_err(failed)?;
+            let list = found.reports.iter().map(|r| t::Report {
+                message_id: r.message_id.clone(),
+                reporters: r.reporters.iter().map(|p| text(&p.jid)).collect(),
+            });
+            answer(list.collect::<Vec<_>>())
+        }
+        A::GroupReport(a) => {
+            groups.report_messages_to_admins(jid(&a.group.0)?, &a.message_ids).await.map_err(failed).and_then(done)
+        }
+
+        A::CommunityList(_) => {
+            answer(communities.list_participating().await.map_err(failed)?.iter().map(overview).collect::<Vec<_>>())
+        }
+        A::CommunityCreate(a) => {
+            let mut options = CreateCommunityOptions::new(a.name).map_err(failed)?;
+            options.description = a.description.map(wire::GroupDescription::new).transpose().map_err(failed)?;
+            options.closed = a.approve_members;
+            options.allow_non_admin_sub_group_creation = a.members_can_add_groups;
+            answer(group(&communities.create(options).await.map_err(failed)?.metadata))
+        }
+        A::CommunityClose(a) => communities.deactivate(jid(&a.community.0)?).await.map_err(failed).and_then(done),
+        A::CommunityGroups(a) => {
+            let list = communities.get_subgroups(&jid(&a.community.0)?).await.map_err(failed)?;
+            let one = |g: &CommunitySubgroup| t::Group {
+                id: text(&g.id),
+                name: Some(g.subject.clone()),
+                description: None,
+                owner: g.owner.as_ref().map(text),
+                created_at: g.creation,
+                participant_count: g.participant_count,
+                participants: Vec::new(),
+                settings: None,
+                community: Some(a.community.0.clone()),
+                is_community: false,
+            };
+            answer(list.iter().map(one).collect::<Vec<_>>())
+        }
+        A::CommunityLink(a) => {
+            let r = communities.link_subgroups(jid(&a.community.0)?, &jids(&a.groups)?).await.map_err(failed)?;
+            let failed = r.failed_groups.iter().map(|f| text(&f.jid)).collect();
+            answer(t::Linked { groups: r.linked_jids.iter().map(text).collect(), failed })
+        }
+        A::CommunityUnlink(a) => {
+            let list = jids(&a.groups)?;
+            let r =
+                communities.unlink_subgroups(jid(&a.community.0)?, &list, a.remove_orphans).await.map_err(failed)?;
+            let failed = r.failed_groups.iter().map(|f| text(&f.jid)).collect();
+            answer(t::Linked { groups: r.unlinked_jids.iter().map(text).collect(), failed })
+        }
+        A::CommunityJoinGroup(a) => {
+            let (community, sub) = (jid(&a.community.0)?, jid(&a.group.0)?);
+            answer(group(&communities.join_subgroup(community, sub).await.map_err(failed)?))
+        }
+        A::CommunityParticipants(a) => {
+            let list = communities.get_linked_groups_participants(jid(&a.community.0)?).await.map_err(failed)?;
+            answer(list.iter().map(participant).collect::<Vec<_>>())
+        }
+        A::CommunityRemove(a) => {
+            let people = jids(&a.participants)?;
+            changes(communities.remove_participants(jid(&a.community.0)?, &people).await.map_err(failed)?)
+        }
+
+        A::ContactCheck(a) => {
+            if a.phones.len() > 500 {
+                return Err(ApiError::new(400, "VALIDATION_ERROR", "phones: at most 500 numbers at a time."));
+            }
+            let list = client.contacts().is_on_whatsapp(&jids(&a.phones)?).await.map_err(failed)?;
+            let one = |c: &IsOnWhatsAppResult| t::Checked {
+                id: text(&c.jid),
+                on_whatsapp: c.is_registered,
+                lid: c.lid.as_ref().map(text),
+                phone: c.pn_jid.as_ref().map(text),
+                is_business: c.is_business,
+                business_name: c.verified_name.as_ref().and_then(|v| v.name.clone()),
+                username: c.username.as_ref().map(text),
+            };
+            answer(list.iter().map(one).collect::<Vec<_>>())
+        }
+        A::ContactInfo(a) => {
+            let found = client.contacts().get_user_info(&[jid(&a.contact.0)?]).await.map_err(failed)?;
+            let person = found.into_values().next();
+            let p = person
+                .ok_or_else(|| ApiError::new(404, "NOT_ON_WHATSAPP", format!("{} is not on WhatsApp.", a.contact)))?;
+            answer(t::Person {
+                id: text(&p.jid),
+                phone: p.pn_jid.as_ref().map(text),
+                lid: p.lid.as_ref().map(text),
+                username: p.username.as_ref().map(text),
+                about: p.status,
+                picture_id: p.picture_id,
+                is_business: p.is_business,
+                business_name: p.verified_name.and_then(|v| v.name),
+                devices: p.devices.len() as u32,
+            })
+        }
+        A::ContactPicture(a) => picture(client, ProfilePictureTarget::Contact(&jid(&a.contact.0)?), a.small).await,
+        A::ContactSave(a) => chats
+            .save_contact(&jid(&a.contact.0)?, Some(a.name), a.first_name, a.on_phone)
+            .await
+            .map_err(failed)
+            .and_then(done),
+        A::ContactRemove(a) => chats.remove_contact(&jid(&a.contact.0)?).await.map_err(failed).and_then(done),
+        A::ContactByUsername(a) => {
+            let name = a.username.trim_start_matches('@');
+            let mut found = t::Found { found: false, needs_key: false, id: None, phone: None, is_business: false };
+            match client.contacts().find_by_username(name, a.key.as_deref()).await.map_err(failed)? {
+                UsernameLookup::KeyRequired { .. } => found.needs_key = true,
+                UsernameLookup::Found(user) => {
+                    found.found = true;
+                    found.id = Some(text(&user.jid));
+                    found.phone = user.pn_jid.as_ref().map(text);
+                    found.is_business = user.is_business;
+                }
+                _ => {}
+            }
+            answer(found)
+        }
+        A::ContactBlocked(_) => {
+            let list = client.blocking().get_blocklist().await.map_err(failed)?;
+            answer(list.iter().map(|b| t::Blocked { id: text(&b.jid), blocked_at: b.timestamp }).collect::<Vec<_>>())
+        }
+        A::ContactBlock(a) => client.blocking().block(&jid(&a.contact.0)?).await.map_err(failed).and_then(done),
+        A::ContactUnblock(a) => client.blocking().unblock(&jid(&a.contact.0)?).await.map_err(failed).and_then(done),
+        A::ContactWatch(a) => client.presence().subscribe(jid(&a.contact.0)?).await.map_err(failed).and_then(done),
+        A::ContactUnwatch(a) => client.presence().unsubscribe(&jid(&a.contact.0)?).await.map_err(failed).and_then(done),
+        A::ContactMuteStatus(a) => {
+            chats.set_user_status_mute(&jid(&a.contact.0)?, true).await.map_err(failed).and_then(done)
+        }
+        A::ContactUnmuteStatus(a) => {
+            chats.set_user_status_mute(&jid(&a.contact.0)?, false).await.map_err(failed).and_then(done)
+        }
+
+        A::ProfileSetName(a) => {
+            // The name is saved here even when the other devices learn it later.
+            let _ = client.profile().set_push_name(&a.name).await.map_err(failed)?;
+            answer(DONE)
+        }
+        A::ProfileSetAbout(a) => client.profile().set_status_text(&a.about).await.map_err(failed).and_then(done),
+        A::ProfileSetNote(a) => {
+            let end = a
+                .ends_after_seconds
+                .map_or(TextStatusExpiry::Never, |s| TextStatusExpiry::After(Duration::from_secs(s)));
+            client.profile().set_text_status(&a.text, a.emoji.as_deref(), end).await.map_err(failed).and_then(done)
+        }
+        A::ProfileRemoveNote(_) => client.profile().clear_text_status().await.map_err(failed).and_then(done),
+        A::ProfileSetPicture(a) => {
+            client.profile().set_profile_picture(bytes(&a.picture).await?).await.map_err(failed)?;
+            answer(DONE)
+        }
+        A::ProfileRemovePicture(_) => {
+            client.profile().remove_profile_picture().await.map_err(failed)?;
+            answer(DONE)
+        }
+        A::ProfilePresence(a) => {
+            let status = match a.presence {
+                t::Presence::Online => PresenceStatus::Available,
+                t::Presence::Offline => PresenceStatus::Unavailable,
+            };
+            client.presence().set(status).await.map_err(failed).and_then(done)
+        }
+
+        A::ChannelList(_) => {
+            answer(channels.list_subscribed().await.map_err(failed)?.iter().map(channel).collect::<Vec<_>>())
+        }
+        A::ChannelCreate(a) => {
+            answer(channel(&channels.create(&a.name, a.description.as_deref()).await.map_err(failed)?))
+        }
+        A::ChannelGet(a) => answer(channel(&channels.get_metadata(&jid(&a.channel.0)?).await.map_err(failed)?)),
+        A::ChannelPreview(a) => {
+            answer(channel(&channels.get_metadata_by_invite(code_of(&a.invite)).await.map_err(failed)?))
+        }
+        A::ChannelUpdate(a) => {
+            let id = jid(&a.channel.0)?;
+            answer(channel(&channels.update(&id, a.name.as_deref(), a.description.as_deref()).await.map_err(failed)?))
+        }
+        A::ChannelDelete(a) => channels.delete(&jid(&a.channel.0)?).await.map_err(failed).and_then(done),
+        A::ChannelSetPicture(a) => {
+            let data = bytes(&a.picture).await?;
+            answer(channel(&channels.set_picture(&jid(&a.channel.0)?, &data).await.map_err(failed)?))
+        }
+        A::ChannelRemovePicture(a) => {
+            answer(channel(&channels.remove_picture(&jid(&a.channel.0)?).await.map_err(failed)?))
+        }
+        A::ChannelFollow(a) => answer(channel(&channels.join(&jid(&a.channel.0)?).await.map_err(failed)?)),
+        A::ChannelUnfollow(a) => channels.leave(&jid(&a.channel.0)?).await.map_err(failed).and_then(done),
+        A::ChannelMute(a) => channels.set_follower_mute(&jid(&a.channel.0)?, true).await.map_err(failed).and_then(done),
+        A::ChannelUnmute(a) => {
+            channels.set_follower_mute(&jid(&a.channel.0)?, false).await.map_err(failed).and_then(done)
+        }
+        A::ChannelMessages(a) => {
+            let count = a.limit.unwrap_or(50).clamp(1, 100);
+            let list = channels.get_messages(jid(&a.channel.0)?, count, a.before).await.map_err(failed)?;
+            let one = |m: &NewsletterMessage| t::ChannelMessage {
+                id: m.message_id.as_ref().map(|id| text(id.as_str())),
+                server_id: m.server_id,
+                timestamp: m.timestamp,
+                kind: format!("{:?}", m.message_type).to_lowercase(),
+                text: m.message.as_ref().and_then(super::linked::readable),
+                views: m.views_count,
+                forwards: m.forwards_count,
+                reactions: m.reactions.iter().map(|r| t::Count { name: r.code.clone(), count: r.count }).collect(),
+            };
+            answer(list.iter().map(one).collect::<Vec<_>>())
+        }
+        A::ChannelReact(a) => {
+            channels.send_reaction_raw(&jid(&a.channel.0)?, a.server_id, &a.emoji).await.map_err(failed)?;
+            answer(DONE)
+        }
+        A::ChannelLive(a) => {
+            let seconds = channels.subscribe_live_updates(jid(&a.channel.0)?).await.map_err(failed)?;
+            answer(ChannelLiveFor { seconds })
+        }
+        A::ChannelFollowers(a) => {
+            let count = a.limit.unwrap_or(100).clamp(1, 1000);
+            let list = channels.get_followers(&jid(&a.channel.0)?, count).await.map_err(failed)?;
+            let one = |f: &NewsletterFollower| t::Follower {
+                id: text(f.phone_jid.as_ref().unwrap_or(&f.jid)),
+                name: f.display_name.clone(),
+                role: f.role.as_ref().map(|r| format!("{r:?}").to_lowercase()),
+            };
+            answer(list.iter().map(one).collect::<Vec<_>>())
+        }
+        A::ChannelTransfer(a) => {
+            channels.change_owner(&jid(&a.channel.0)?, &jid(&a.user.0)?).await.map_err(failed).and_then(done)
+        }
+        A::ChannelDemote(a) => {
+            channels.demote_admin(&jid(&a.channel.0)?, &jid(&a.user.0)?).await.map_err(failed).and_then(done)
+        }
+
+        A::LabelList(_) => {
+            let view = client.labels().view().await.map_err(failed)?;
+            let one = |l: &ChatLabel| t::Label {
+                id: l.id.clone(),
+                name: l.name.clone(),
+                color: l.color,
+                chats: view.memberships.iter().filter(|m| m.label_id == l.id).map(|m| text(&m.chat_jid)).collect(),
+            };
+            answer(view.labels.iter().map(one).collect::<Vec<_>>())
+        }
+        A::LabelSave(a) => {
+            client.labels().create_label(&a.label, &a.name, a.color).await.map_err(failed).and_then(done)
+        }
+        A::LabelDelete(a) => client.labels().delete_label(&a.label).await.map_err(failed).and_then(done),
+        A::LabelAdd(a) => {
+            client.labels().add_chat_label(&a.label, &jid(&a.chat.0)?).await.map_err(failed).and_then(done)
+        }
+        A::LabelTake(a) => {
+            client.labels().remove_chat_label(&a.label, &jid(&a.chat.0)?).await.map_err(failed).and_then(done)
+        }
+        A::QuickReplySave(a) => {
+            let replies = client.quick_replies();
+            replies.set_quick_reply(&a.id, &a.shortcut, &a.message, a.keywords, 0).await.map_err(failed).and_then(done)
+        }
+        A::QuickReplyDelete(a) => client.quick_replies().delete_quick_reply(&a.id).await.map_err(failed).and_then(done),
+
+        A::ChatTyping(a) => {
+            let state = match a.state {
+                t::Typing::Typing => ChatActivity::Typing,
+                t::Typing::Recording => ChatActivity::RecordingAudio,
+                t::Typing::Stopped => ChatActivity::Idle,
+            };
+            client.chatstate().send(&jid(&a.chat.0)?, state).await.map_err(failed).and_then(done)
+        }
+        A::ChatArchive(a) => chats.archive_chat(&jid(&a.chat.0)?, None).await.map_err(failed).and_then(done),
+        A::ChatUnarchive(a) => chats.unarchive_chat(&jid(&a.chat.0)?, None).await.map_err(failed).and_then(done),
+        A::ChatPin(a) => chats.pin_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done),
+        A::ChatUnpin(a) => chats.unpin_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done),
+        A::ChatMute(a) => {
+            let chat = jid(&a.chat.0)?;
+            let result = match a.seconds {
+                Some(s) => chats.mute_chat_until(&chat, (crate::core::now() + i64::from(s)) * 1000).await,
+                None => chats.mute_chat(&chat).await,
+            };
+            result.map_err(failed).and_then(done)
+        }
+        A::ChatUnmute(a) => chats.unmute_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done),
+        A::ChatLock(a) => chats.lock_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done),
+        A::ChatUnlock(a) => chats.unlock_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done),
+        A::ChatUnread(a) => chats.mark_chat_as_read(&jid(&a.chat.0)?, false, None).await.map_err(failed).and_then(done),
+        A::ChatClear(a) => {
+            let starred = if a.keep_starred { StarredMessages::Keep } else { StarredMessages::Delete };
+            let media = if a.keep_media { MediaDeletion::Keep } else { MediaDeletion::Delete };
+            let options = ClearChatOptions::default().with_starred_messages(starred).with_media(media);
+            chats.clear_chat_with_options(&jid(&a.chat.0)?, options, None).await.map_err(failed).and_then(done)
+        }
+        A::ChatDelete(a) => {
+            chats.delete_chat(&jid(&a.chat.0)?, !a.keep_media, None).await.map_err(failed).and_then(done)
+        }
+        A::ChatDisappearing(a) => {
+            let chat = jid(&a.chat.0)?;
+            if chat.is_group() {
+                return groups.set_ephemeral(chat, a.seconds).await.map_err(failed).and_then(done);
+            }
+            client.set_chat_disappearing_timer(chat, a.seconds).await.map_err(failed)?;
+            answer(DONE)
+        }
+
+        A::Edit(a) => {
+            let target = Target::of(a.key)?;
+            let mut body = wa::Message::default();
+            body.conversation = Some(a.text);
+            sent(client.edit_message(EditRequest::new(target.get()?, body)).await.map_err(failed)?)
+        }
+        A::Revoke(a) => sent(client.revoke_message(&Target::of(a.key)?.get()?).await.map_err(failed)?),
+        A::DeleteForMe(a) => {
+            let target = Target::of(a.key)?;
+            chats
+                .delete_message_for_me(&target.get()?, !a.keep_media, Some(a.sent_at))
+                .await
+                .map_err(failed)
+                .and_then(done)
+        }
+        A::React(a) => sent(client.send_reaction(&Target::of(a.key)?.get()?, &a.emoji).await.map_err(failed)?),
+        A::Star(a) => {
+            let target = Target::of(a.key)?;
+            let target = target.get()?;
+            let result = if a.on { chats.star_message(&target).await } else { chats.unstar_message(&target).await };
+            result.map_err(failed).and_then(done)
+        }
+        A::PinMessage(a) => {
+            let target = Target::of(a.key)?;
+            let target = target.get()?;
+            let Some(seconds) = a.seconds else {
+                return sent(client.unpin_message(&target).await.map_err(failed)?);
+            };
+            let duration = match seconds {
+                0..=86_400 => PinDuration::Hours24,
+                86_401..=604_800 => PinDuration::Days7,
+                _ => PinDuration::Days30,
+            };
+            sent(client.pin_message(&target, duration).await.map_err(failed)?)
+        }
+        A::MarkRead(a) => {
+            let (chat, sender) = (jid(&a.chat)?, a.sender.as_deref().map(jid).transpose()?);
+            let ids: Vec<&str> = a.ids.iter().map(String::as_str).collect();
+            let result = if a.played {
+                client.mark_as_played(&chat, sender.as_ref(), &ids).await
+            } else {
+                client.mark_as_read(&chat, sender.as_ref(), &ids).await
+            };
+            result.map_err(failed).and_then(done)
+        }
+    }
+}

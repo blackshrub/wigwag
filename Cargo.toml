@@ -9,7 +9,7 @@ description = "Self-hosted WhatsApp API gateway in Rust, compatible with GOWA"
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.92"
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["multipart"] }
 base64 = "0.23.1"
 futures-util = "0.3.34"
 hex = "0.4.3"
@@ -17,21 +17,24 @@ hmac = "0.13.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 jiff = "1.1.1"
 qrcode = "0.15.0"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
 rusqlite = "0.43"
+schemars = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+serde_path_to_error = "0.1.20"
 serde_urlencoded = "0.7.1"
 sha2 = "0.11.3"
 subtle = "2.6.1"
-tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "signal", "sync"] }
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 uuid = { version = "1.30.0", features = ["v4"] }
 whatsapp-rust = "0.9"
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", features = ["json"] }
+reqwest = { version = "0.13.5", features = ["json", "multipart"] }
+serde_urlencoded = "0.7.1"
 tempfile = "3.27.0"
 
 [profile.release]

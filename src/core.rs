@@ -8,12 +8,16 @@ use std::time::Duration;
 use anyhow::Result;
 use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
 use tokio::time::{Instant, timeout, timeout_at};
 
+use crate::access::Access;
 use crate::engine::{Engine, Inbound, Link, LinkEvent, Outgoing, SendFailure, Sink};
+use crate::media::MediaStore;
+use crate::ops::whatsapp::Act;
 use crate::store::Store;
 use crate::webhook;
 
@@ -66,6 +70,8 @@ impl From<anyhow::Error> for ApiError {
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
+    /// `user:password` pairs and keys from the configuration. They may do everything.
+    pub owner_secrets: Vec<String>,
     pub webhook_url: Option<String>,
     pub webhook_secret: String,
     pub webhook_events: Option<String>,
@@ -74,7 +80,7 @@ pub struct Settings {
     pub answer_within: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Message {
     pub id: String,
     pub device_id: String,
@@ -113,7 +119,7 @@ fn message(r: &Row) -> rusqlite::Result<Message> {
     })
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Device {
     pub id: String,
     pub jid: Option<String>,
@@ -177,6 +183,8 @@ pub struct Core {
     pub store: Store,
     pub settings: Settings,
     pub hooks_due: Notify,
+    pub media: MediaStore,
+    pub access: Access,
     engine: Arc<dyn Engine>,
     lines: RwLock<HashMap<String, Arc<Line>>>,
     notices: broadcast::Sender<Arc<Notice>>,
@@ -212,8 +220,12 @@ pub fn address(phone: &str) -> Result<String, ApiError> {
 
 impl Core {
     pub async fn start(store: Store, engine: Arc<dyn Engine>, settings: Settings) -> Result<Arc<Self>> {
+        let access = Access::open(&store, &settings.owner_secrets).await?;
+        let media = MediaStore::open(store.folder.join("media"))?;
         let core = Arc::new_cyclic(|me| Self {
             store,
+            media,
+            access,
             settings,
             hooks_due: Notify::new(),
             engine,
@@ -289,6 +301,26 @@ impl Core {
 
     pub fn is_online(&self, id: &str) -> bool {
         self.line(id).is_ok_and(|l| l.online.load(Ordering::Relaxed))
+    }
+
+    /// Asks WhatsApp one thing and gives its answer the promised shape.
+    pub async fn act<A: Act>(&self, device: &str, input: A) -> Result<A::Output, ApiError> {
+        let line = self.line(device)?;
+        let offline =
+            || ApiError::new(409, "DEVICE_NOT_READY", format!("The device \"{device}\" is not connected to WhatsApp."));
+        if !line.online.load(Ordering::Relaxed) {
+            return Err(offline());
+        }
+        let link = line.link.lock().await.clone().ok_or_else(offline)?;
+        let mut action = input.action();
+        if let Some(media) = action.media() {
+            self.media.fill(media).await?;
+        }
+        let name = action.name();
+        let answer = timeout(Duration::from_secs(60), link.act(action))
+            .await
+            .map_err(|_| ApiError::new(504, "WA_NO_ANSWER", "WhatsApp did not answer in time. Try again."))??;
+        serde_json::from_value(answer).map_err(|e| anyhow::Error::from(e).context(name).into())
     }
 
     async fn connect(&self, id: &str, line: &Line) -> Result<()> {
