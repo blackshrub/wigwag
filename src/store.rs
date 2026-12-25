@@ -99,6 +99,15 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// The writer has set up the file. Doing it again here takes a lock, and the first readers would wait for each other.
+fn reader(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.pragma_update(None, "query_only", true)?;
+    conn.set_prepared_statement_cache_capacity(64);
+    Ok(conn)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = connect(path).with_context(|| format!("open {}", path.display()))?;
@@ -135,17 +144,25 @@ impl Store {
         F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
     {
         let readers = self.readers.clone();
-        tokio::task::spawn_blocking(move || {
-            let idle = readers.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
-            let conn = match idle {
-                Some(conn) => conn,
-                None => connect(&readers.path)?,
-            };
-            let result = f(&conn);
-            readers.idle.lock().unwrap_or_else(|e| e.into_inner()).push(conn);
-            Ok(result?)
-        })
-        .await?
+        tokio::task::spawn_blocking(move || readers.run(f)).await?
+    }
+
+    /// For a handful of rows found through an index: moving that to another thread costs more than the read itself.
+    pub fn read_now<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+        self.readers.run(f)
+    }
+}
+
+impl Readers {
+    fn run<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+        let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let conn = match idle {
+            Some(conn) => conn,
+            None => reader(&self.path)?,
+        };
+        let result = f(&conn);
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).push(conn);
+        Ok(result?)
     }
 }
 

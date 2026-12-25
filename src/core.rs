@@ -325,8 +325,8 @@ impl Core {
     pub async fn devices(&self) -> Result<Vec<Device>, ApiError> {
         let rows: Vec<Device> = self
             .store
-            .read(|c| {
-                c.prepare(
+            .read_now(|c| {
+                c.prepare_cached(
                     "SELECT id, jid, name, restricted_until, restricted_reason, created_at,
                         (SELECT count(*) FROM messages m WHERE m.device_id = d.id AND m.from_me = 1 AND m.state IN (0, 1))
                      FROM devices d ORDER BY created_at, id",
@@ -344,8 +344,7 @@ impl Core {
                     })
                 })?
                 .collect()
-            })
-            .await?;
+            })?;
         Ok(rows
             .into_iter()
             .map(|mut d| {
@@ -473,10 +472,8 @@ impl Core {
     }
 
     pub async fn message(&self, device: &str, id: &str) -> Result<Message, ApiError> {
-        let (device, wanted) = (device.to_owned(), id.to_owned());
         let sql = format!("SELECT {MESSAGE} FROM messages WHERE device_id = ?1 AND id = ?2");
-        let found =
-            self.store.read(move |c| c.prepare_cached(&sql)?.query_row([device, wanted], message).optional()).await?;
+        let found = self.store.read_now(|c| c.prepare_cached(&sql)?.query_row([device, id], message).optional())?;
         found.ok_or_else(|| ApiError::new(404, "MESSAGE_NOT_FOUND", format!("There is no message \"{id}\".")))
     }
 

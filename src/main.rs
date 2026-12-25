@@ -30,8 +30,16 @@ fn kept_secret(path: &Path, prefix: &str) -> Result<(String, bool)> {
     Ok((made, true))
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// More threads than this made nothing faster on a 64 core machine, and the slowest first requests 80 times slower.
+const THREADS: usize = 8;
+
+fn main() -> Result<()> {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let threads = env(&["KABAR_THREADS"]).map_or(Ok(cores.min(THREADS)), |v| v.parse())?;
+    tokio::runtime::Builder::new_multi_thread().worker_threads(threads.max(1)).enable_all().build()?.block_on(run())
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt().with_env_filter(env(&["KABAR_LOG"]).unwrap_or_else(|| "kabar=info,warn".into())).init();
     if std::env::args().nth(1).as_deref() == Some("check") {
         let folder = std::env::temp_dir().join(format!("check-{}", uuid::Uuid::new_v4().simple()));
