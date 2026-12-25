@@ -684,7 +684,8 @@ async fn calls(c: &mut Client) {
     while c.call("GET", "/call/status", json!({})).await["recording_ready"] != true {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    c.ask("GET", "/call/recording", id.clone()).await;
+    let recording = c.ask("GET", "/call/recording", id.clone()).await;
+    assert_eq!(recording.0, 200, "{}", recording.1);
     c.call("POST", "/call/media", act("discard_recording")).await;
     c.call_token = None;
     assert_eq!(c.call("POST", "/call/hangup", id).await["state"], "ended");

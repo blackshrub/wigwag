@@ -669,15 +669,16 @@ async fn keep_tape(core: &Core, device: &str, live: &Live, mut frames: mpsc::Rec
     file.flush().await?;
     drop(file);
     let id = core.media.adopt(part).await.map_err(|e| anyhow::anyhow!(e.message))?;
-    let call = {
-        let mut now = live.now.lock().unwrap();
-        now.about.recording = now.tape.is_some();
-        now.about.recording_id = Some(id.clone());
-        now.about.id.clone()
-    };
+    let call = live.about().id;
     let (row, one, media) = (device.to_owned(), call.clone(), id.clone());
     let sql = "UPDATE calls SET recording = ?3 WHERE device_id = ?1 AND id = ?2";
     core.store.write(move |c| c.execute(sql, params![row, one, media])).await?;
+    {
+        // Only now, so whoever sees that it is ready can also get it.
+        let mut now = live.now.lock().unwrap();
+        now.about.recording = now.tape.is_some();
+        now.about.recording_id = Some(id.clone());
+    }
     let seconds = size as usize / (RATE * 4);
     core.device_event(device, "call.recording", json!({ "call_id": call, "media_id": id, "seconds": seconds })).await
 }
