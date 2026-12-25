@@ -82,7 +82,8 @@ async fn run() -> Result<()> {
     if first {
         tracing::info!("Your API key is in {}", key_file.display());
     }
-    axum::serve(socket, router(core))
+    // Built once here. Given as a plain router, axum copies and rebuilds every route for each new connection.
+    axum::serve(socket, router(core).with_state(()).into_make_service())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

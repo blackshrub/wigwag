@@ -25,16 +25,19 @@ five rounds, middle value. The load is `GET /devices` with a login, from 64 conn
 
 | Part | GOWA | Kabar | State |
 | --- | --- | --- | --- |
-| Requests per second | 98,370 | 115,635 | ahead |
-| Slowest 1% of requests | 2.64 ms | 1.18 ms | ahead |
-| Memory after start | 42.7 MB | 11.5 MB | ahead |
-| Memory after the load | 60.9 MB | 15.0 MB | ahead |
-| Ready after start | 177 ms | 141 ms | ahead |
-| Program size | 44.5 MB | 29.4 MB | ahead |
+| Requests per second | 96,123 | 101,326 | ahead |
+| Slowest 1% of requests | 3.11 ms | 1.50 ms | ahead |
+| Memory after start | 42.8 MB | 16.9 MB | ahead |
+| Memory after the load | 61.0 MB | 19.6 MB | ahead |
+| Ready after start | 180 ms | 177 ms | level |
+| Program size | 44.5 MB | 34.6 MB | ahead |
 | Sending, receiving and media | not measured | not measured | needs a linked number |
 
 The first run of this comparison went to GOWA: 82,599 requests per second against its 99,872, and 48 ms for the slowest 1% against 2.97 ms.
 Two things were wrong on our side. Small reads were handed to another thread, and 64 threads opened the database at the same moment.
+
+The measurement also caught a third fault, when Kabar went from 15 to 117 operations: every new connection copied and rebuilt all routes,
+which took the slowest 1% to 81 ms and the memory after the load to 123 MB. The routes are now built once.
 
 ## API
 
