@@ -364,6 +364,25 @@ mod tests {
         opened.unwrap_or_else(|e| panic!("{kind} from {who:?}: {e:?}")).plaintext.to_vec()
     }
 
+    /// The messages that waited for the shop while its old gateway was off.
+    async fn open_all(shop: &mut SignalProtocolStoreAdapter, address: impl Fn(&str) -> String) {
+        let sealed = include_str!("../../tests/moves/gowa/sealed.json");
+        let sealed: Vec<Value> = serde_json::from_str(sealed).unwrap();
+        assert_eq!(sealed.len(), 5);
+        for message in &sealed {
+            let from: Jid = address(message["from"].as_str().unwrap()).parse().unwrap();
+            let bytes = STANDARD.decode(message["sealed"].as_str().unwrap()).unwrap();
+            let opened = match message["group"].as_str() {
+                Some(group) => {
+                    let name = make_sender_key_name_for_jid(&group.parse().unwrap(), &from);
+                    group_decrypt(&bytes, &mut shop.sender_key_store, &name).await.unwrap().to_vec()
+                }
+                None => open(shop, &from, message["kind"].as_str().unwrap(), &bytes).await,
+            };
+            assert_eq!(String::from_utf8(opened).unwrap(), message["text"].as_str().unwrap());
+        }
+    }
+
     /// The proof behind "without a new QR code": messages that whatsmeow sealed for the old gateway open here.
     #[tokio::test]
     async fn keys_of_whatsmeow_open_and_seal_messages_here() {
@@ -380,21 +399,7 @@ mod tests {
         let mut shop = hands(stores.remove(0)).await;
         let mut office = hands(stores.remove(0)).await;
 
-        let sealed = include_str!("../../tests/moves/gowa/sealed.json");
-        let sealed: Vec<Value> = serde_json::from_str(sealed).unwrap();
-        assert_eq!(sealed.len(), 5);
-        for message in &sealed {
-            let from: Jid = message["from"].as_str().unwrap().parse().unwrap();
-            let bytes = STANDARD.decode(message["sealed"].as_str().unwrap()).unwrap();
-            let opened = match message["group"].as_str() {
-                Some(group) => {
-                    let name = make_sender_key_name_for_jid(&group.parse().unwrap(), &from);
-                    group_decrypt(&bytes, &mut shop.sender_key_store, &name).await.unwrap().to_vec()
-                }
-                None => open(&mut shop, &from, message["kind"].as_str().unwrap(), &bytes).await,
-            };
-            assert_eq!(String::from_utf8(opened).unwrap(), message["text"].as_str().unwrap());
-        }
+        open_all(&mut shop, |hidden| hidden.into()).await;
 
         // And the other way: what this side seals, the other side opens, again and again.
         let ids = |n: usize| old.numbers[n].keys.lid.as_deref().unwrap().parse::<Jid>().unwrap();
@@ -406,6 +411,98 @@ mod tests {
             let back = message_encrypt(b"got it", &ids(0).to_protocol_address(), sessions, people).await.unwrap();
             assert_eq!(open(&mut shop, &ids(1), "msg", back.serialize()).await, b"got it");
         }
+    }
+
+    /// The folder of an old release: its own tables, with what they can hold of the made-up rows.
+    fn old_folder(tables: &str, at: &Path) -> std::path::PathBuf {
+        let (newest, old) = (at.join("newest"), at.join("old"));
+        std::fs::create_dir_all(&newest).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        folder(&newest);
+        let (keys, history) = tables.split_once("-- chatstorage.db").map_or((tables, None), |(k, h)| (k, Some(h)));
+        for (name, sql) in [("whatsapp.db", Some(keys)), ("chatstorage.db", history)] {
+            let Some(sql) = sql else { continue };
+            let db = rusqlite::Connection::open(old.join(name)).unwrap();
+            db.execute_batch(&format!("PRAGMA foreign_keys = OFF; {sql}")).unwrap();
+            db.execute("ATTACH ?1 AS newest", [newest.join(name).to_str().unwrap()]).unwrap();
+            let names = |sql: &str, table: &str| -> Vec<String> {
+                let mut query = db.prepare(sql).unwrap();
+                query.query_map([table], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+            };
+            let versions = "'whatsmeow_version', 'schema_info'";
+            for table in names(
+                &format!(
+                    "SELECT name FROM main.sqlite_master WHERE type = 'table' AND ?1 = '' AND name NOT IN ({versions})"
+                ),
+                "",
+            ) {
+                let both = "SELECT name FROM pragma_table_info(?1, 'main')
+                            WHERE name IN (SELECT name FROM pragma_table_info(?1, 'newest'))";
+                let both = names(both, &table).join(", ");
+                if !both.is_empty() {
+                    let copy = format!("INSERT INTO main.{table} ({both}) SELECT {both} FROM newest.{table}");
+                    db.execute_batch(&copy).unwrap_or_else(|e| panic!("{table}: {e}"));
+                }
+            }
+            // Before there were hidden ids, every address was a phone number.
+            if name == "whatsapp.db" && !tables.contains("whatsmeow_lid_map") {
+                for (table, column) in
+                    [("identity_keys", "their_id"), ("sessions", "their_id"), ("sender_keys", "sender_id")]
+                {
+                    let phone = format!("replace(replace({column}, '100000000001', '6281100001'), '_1:', ':')");
+                    db.execute_batch(&format!("UPDATE whatsmeow_{table} SET {column} = {phone}")).unwrap();
+                }
+            }
+        }
+        old
+    }
+
+    #[tokio::test]
+    async fn every_old_release_moves() {
+        let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/moves/gowa/tables");
+        let mut kept: Vec<_> = std::fs::read_dir(kept).unwrap().map(|f| f.unwrap().path()).collect();
+        kept.sort();
+        assert!(!kept.is_empty());
+        let mut failed = Vec::new();
+        for file in kept {
+            let release = file.file_stem().unwrap().to_string_lossy().into_owned();
+            let tables = std::fs::read_to_string(&file).unwrap();
+            // One release that fails must not hide the next.
+            let one = async { tokio::task::spawn_local(async move { moves(&tables).await }).await };
+            if let Err(e) = tokio::task::LocalSet::new().run_until(one).await {
+                let said = e.into_panic();
+                let plain = said.downcast_ref::<&str>().map(ToString::to_string);
+                failed.push(format!(
+                    "{release}: {}",
+                    said.downcast_ref::<String>().cloned().or(plain).unwrap_or_default()
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    async fn moves(tables: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let old = crate::moves::read(&old_folder(tables, dir.path()), dir.path());
+        let old = old.unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!((old.numbers.len(), old.doubts()), (3, Vec::new()));
+        let past = |n: usize| (old.numbers[n].past.chats.len(), old.numbers[n].past.messages.len());
+        // Without a history of its own, whatsmeow still knows the pinned chat.
+        let expected = if tables.contains("-- chatstorage.db") { (2, 4) } else { (1, 0) };
+        assert_eq!((past(0), past(1), past(2)), (expected, (0, 0), (0, 0)));
+        let engine = Linked::open(&dir.path().join("sessions.db")).await.unwrap();
+        let mut stores = Vec::new();
+        for number in &old.numbers {
+            let adopted = engine.adopt(&number.keys).await.unwrap();
+            assert_eq!((adopted.conversations, adopted.unreadable), (1, 0));
+            stores.push(engine.db.store(adopted.session));
+        }
+        let phones = !tables.contains("whatsmeow_lid_map");
+        let address = |hidden: &str| match phones {
+            true => hidden.replace("100000000001", "6281100001").replace("@lid", "@s.whatsapp.net"),
+            false => hidden.into(),
+        };
+        open_all(&mut hands(stores.remove(0)).await, address).await;
     }
 
     #[tokio::test]

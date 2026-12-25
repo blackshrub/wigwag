@@ -58,7 +58,8 @@ fn newer(keys: &Copy, history: Option<&Copy>) -> Result<Vec<String>> {
 fn numbers(keys: &Copy, history: Option<&Copy>) -> Result<Vec<Number>> {
     let hidden = keys.all("whatsmeow_lid_map", "WHERE ?1 = ''", "", |r| Ok((r.get("lid")?, r.get("pn")?)))?;
     let hidden: HashMap<String, String> = hidden.into_iter().collect();
-    whatsmeow(keys, &hidden)?.into_iter().map(|of| number(of, keys, history, &hidden)).collect()
+    let all = whatsmeow(keys, &hidden)?.into_iter().enumerate();
+    all.map(|(place, of)| number(of, keys, history, &hidden, place == 0)).collect()
 }
 
 type Records = Vec<(Peer, Vec<u8>)>;
@@ -169,6 +170,7 @@ fn number(
     db: &Copy,
     history: Option<&Copy>,
     hidden: &HashMap<String, String>,
+    first: bool,
 ) -> Result<Number> {
     let plain = format!("{}@{NUMBER}", keys.jid.split([':', '@']).next().unwrap_or_default());
     // One person is one chat, also when the old gateway knew only the hidden id at first.
@@ -207,24 +209,29 @@ fn number(
         if let Some(row) = row {
             (number.id, number.webhook, number.proxy, number.linked_at) = row;
         }
-        let own = [number.id.clone(), keys.jid.clone(), plain.clone()];
+        let mut own = vec![number.id.clone(), keys.jid.clone(), plain.clone()];
+        // Before version 8 there was one number, and its history did not say whose it is.
+        own.extend(first.then(String::new));
+        let whose = |table| -> Result<&str> {
+            let says = history.has_column(table, "device_id")?;
+            Ok(if says { "WHERE device_id = ?1" } else { "WHERE ?1 = ''" })
+        };
+        let (of_chats, of_messages) = (whose("chats")?, whose("messages")?);
         for id in &own {
-            for (chat, name, last_at, disappearing, archived) in
-                history.all("chats", "WHERE device_id = ?1", id, |r| {
-                    Ok((
-                        r.get::<_, String>("jid")?,
-                        maybe::<String>(r, "name").filter(|n| !n.is_empty()),
-                        seconds(r, "last_message_time"),
-                        maybe::<u32>(r, "ephemeral_expiration").unwrap_or_default(),
-                        maybe::<bool>(r, "archived").unwrap_or_default(),
-                    ))
-                })?
-            {
+            for (chat, name, last_at, disappearing, archived) in history.all("chats", of_chats, id, |r| {
+                Ok((
+                    r.get::<_, String>("jid")?,
+                    maybe::<String>(r, "name").filter(|n| !n.is_empty()),
+                    seconds(r, "last_message_time"),
+                    maybe::<u32>(r, "ephemeral_expiration").unwrap_or_default(),
+                    maybe::<bool>(r, "archived").unwrap_or_default(),
+                ))
+            })? {
                 let id = one(chat);
                 let chat = PastChat { id: id.clone(), name, last_at, disappearing, archived, ..PastChat::default() };
                 chats.entry(id).or_insert(chat);
             }
-            for message in history.all("messages", "WHERE device_id = ?1", id, |r| {
+            for message in history.all("messages", of_messages, id, |r| {
                 let text = |column| maybe::<String>(r, column).filter(|t| !t.is_empty());
                 let bytes = |column| maybe::<Vec<u8>>(r, column).filter(|b| !b.is_empty());
                 Ok(Earlier {
