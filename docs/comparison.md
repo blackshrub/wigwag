@@ -49,7 +49,7 @@ uses more than that cannot switch yet. "fake WhatsApp only" means a test calls e
 | --- | --- | --- | --- |
 | Health, app, metrics | 4 | 1 | behind |
 | Devices | 20 | 7 | behind |
-| Send | 26 | 24 kinds of message and one general route. No blast, no repeating schedule | ahead on kinds, behind on blasts (fake WhatsApp only) |
+| Send | 26 | 23 kinds of message and one general route. No blast, no repeating schedule | ahead on kinds, behind on blasts (fake WhatsApp only) |
 | Message actions | 13 | 18, with forward, cancel, vote counts and file download | fake WhatsApp only |
 | User and contacts | 19 | 20 | fake WhatsApp only |
 | Chats, labels, quick replies | 14 | 20 | fake WhatsApp only |
