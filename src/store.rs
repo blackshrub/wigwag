@@ -286,7 +286,8 @@ fn reader(path: &Path) -> rusqlite::Result<Connection> {
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = connect(path).with_context(|| format!("open {}", path.display()))?;
-        conn.execute_batch(SCHEMA)?;
+        // One transaction, because each statement alone would wait for the disk: 35 waits instead of one.
+        conn.execute_batch(&format!("BEGIN IMMEDIATE; {SCHEMA} COMMIT;"))?;
         let (writer, jobs) = mpsc::channel();
         std::thread::Builder::new().name("store-writer".into()).spawn(move || write_loop(&conn, &jobs))?;
         let folder = path.parent().unwrap_or(Path::new(".")).to_owned();

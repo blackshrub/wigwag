@@ -2,7 +2,7 @@
 //! answers 2xx.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -86,6 +86,8 @@ pub struct Webhooks {
     server: Wish,
     secret: String,
     all: RwLock<Vec<Webhook>>,
+    /// One that checks certificates and one that accepts any. Made at the first delivery.
+    clients: [OnceLock<reqwest::Client>; 2],
 }
 
 fn urls(list: &str) -> impl Iterator<Item = &str> {
@@ -126,7 +128,11 @@ impl Webhooks {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(Self { server, secret: settings.webhook_secret.clone(), all: RwLock::new(all) })
+        Ok(Self { server, secret: settings.webhook_secret.clone(), all: RwLock::new(all), clients: Default::default() })
+    }
+
+    fn http(&self, any_certificate: bool) -> &reqwest::Client {
+        self.clients[usize::from(any_certificate)].get_or_init(|| client(any_certificate))
     }
 
     fn receivers(&self, device: &str, event: &str, payload: &Value) -> Vec<(String, String)> {
@@ -237,10 +243,9 @@ fn cause(e: &reqwest::Error) -> String {
 }
 
 fn client(any_certificate: bool) -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::tls::client(if any_certificate { crate::tls::accepting_anything() } else { crate::tls::trusting() })
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
-        .danger_accept_invalid_certs(any_certificate)
         .build()
         .expect("the HTTP client starts")
 }
@@ -266,7 +271,6 @@ fn due(c: &Connection, busy: &str) -> rusqlite::Result<BTreeMap<Lane, Vec<Parcel
 
 /// One lane per webhook and device: events of one device arrive in order, and a slow receiver holds up only itself.
 pub async fn deliver(core: Arc<Core>) {
-    let clients = [client(false), client(true)];
     let mut busy: HashSet<String> = HashSet::new();
     let mut working: JoinSet<String> = JoinSet::new();
     loop {
@@ -279,9 +283,9 @@ pub async fn deliver(core: Arc<Core>) {
             for ((webhook, url, device), parcels) in lanes.into_iter().take(LANES - working.len()) {
                 let lane = format!("{webhook} {url} {device}");
                 busy.insert(lane.clone());
-                let (core, clients) = (core.clone(), clients.clone());
+                let core = core.clone();
                 working.spawn(async move {
-                    core.serve_receiver(&webhook, &url, &clients, parcels).await;
+                    core.serve_receiver(&webhook, &url, parcels).await;
                     lane
                 });
             }
@@ -356,14 +360,14 @@ pub fn check(wish: &Wish) -> Result<(), ApiError> {
 }
 
 impl Core {
-    async fn serve_receiver(&self, webhook: &str, url: &str, clients: &[reqwest::Client; 2], parcels: Vec<Parcel>) {
+    async fn serve_receiver(&self, webhook: &str, url: &str, parcels: Vec<Parcel>) {
         for parcel in parcels {
             let Some(wish) = self.webhooks.wish(webhook) else {
                 let sql = "UPDATE deliveries SET next_at = NULL, error = 'The webhook was removed.' WHERE seq = ?1";
                 let _ = self.store.write(move |c| c.execute(sql, [parcel.seq])).await;
                 continue;
             };
-            let http = &clients[usize::from(wish.accept_invalid_certificate)];
+            let http = self.webhooks.http(wish.accept_invalid_certificate);
             let start = Instant::now();
             let (status, error) = post(http, url, &wish, &self.webhooks.secret, &parcel).await;
             let took = start.elapsed().as_millis() as i64;
@@ -449,9 +453,9 @@ impl Core {
         let parcel =
             Parcel { seq: 0, request_id: uuid::Uuid::new_v4().to_string(), body: body.to_string(), attempts: 0 };
         let start = Instant::now();
-        let http = client(wish.accept_invalid_certificate);
+        let http = self.webhooks.http(wish.accept_invalid_certificate);
         let first = urls(&wish.url).next().unwrap_or_default();
-        let (status, error) = post(&http, first, &wish, &self.webhooks.secret, &parcel).await;
+        let (status, error) = post(http, first, &wish, &self.webhooks.secret, &parcel).await;
         Ok(Tested { ok: error.is_none(), status, error, took_ms: start.elapsed().as_millis() as u64 })
     }
 

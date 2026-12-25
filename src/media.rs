@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -95,20 +95,21 @@ fn allowed(url: &reqwest::Url, trusted: &Trusted) -> Result<(), String> {
 }
 
 /// An HTTP client for addresses that callers choose.
-fn outside(trusted: &Trusted) -> reqwest::Result<reqwest::Client> {
+fn outside(trusted: &Trusted) -> reqwest::Client {
     let known = trusted.clone();
     let hops = reqwest::redirect::Policy::custom(move |hop| match allowed(hop.url(), &known) {
         _ if hop.previous().len() > 5 => hop.error("too many redirects"),
         Ok(()) => hop.follow(),
         Err(why) => hop.error(why),
     });
-    reqwest::Client::builder()
+    crate::tls::client(crate::tls::trusting())
         .dns_resolver(Arc::new(PublicOnly(trusted.clone())))
         .redirect(hops)
         .no_proxy()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(300))
         .build()
+        .expect("the HTTP client starts")
 }
 
 /// The type of a file from its first bytes, because names and headers are often wrong.
@@ -139,7 +140,8 @@ pub fn kind_of(head: &[u8]) -> Option<&'static str> {
 
 pub struct MediaStore {
     folder: PathBuf,
-    http: reqwest::Client,
+    /// Made for the first file that comes from a link.
+    http: OnceLock<reqwest::Client>,
     trusted: Trusted,
 }
 
@@ -148,7 +150,11 @@ impl MediaStore {
     pub fn open(folder: PathBuf, trusted: Vec<String>) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&folder)?;
         let trusted = Arc::new(trusted);
-        Ok(Self { folder, http: outside(&trusted)?, trusted })
+        Ok(Self { folder, http: OnceLock::new(), trusted })
+    }
+
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| outside(&self.trusted))
     }
 
     /// Two letters of the hash as a folder keeps every folder small.
@@ -213,7 +219,7 @@ impl MediaStore {
             }
             ApiError::new(422, "MEDIA_UNREACHABLE", format!("The file could not be fetched from {host}: {why}."))
         };
-        let answer = self.http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(&unreachable)?;
+        let answer = self.http().get(url).send().await.and_then(|r| r.error_for_status()).map_err(&unreachable)?;
         self.receive(answer.bytes_stream().map(|piece| piece.map_err(&unreachable))).await
     }
 
@@ -255,7 +261,7 @@ impl MediaStore {
         let address: reqwest::Url = url.parse().map_err(|_| bad(format!("\"{url}\" is not a web address.")))?;
         allowed(&address, &self.trusted).map_err(|why| bad(format!("This page cannot be read: {why}.")))?;
         let unread = |_| ApiError::new(422, "PAGE_UNREACHABLE", "The page could not be read.");
-        let ask = self.http.get(address).timeout(Duration::from_secs(8)).header("user-agent", "Kabar link preview");
+        let ask = self.http().get(address).timeout(Duration::from_secs(8)).header("user-agent", "Kabar link preview");
         let answer = ask.send().await.and_then(|r| r.error_for_status()).map_err(unread)?;
         let at = answer.url().clone();
         let mut body = answer.bytes_stream();

@@ -12,7 +12,6 @@ use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto};
 use whatsapp_rust::http::UreqHttpClient;
 use whatsapp_rust_tokio_transport::{BoxedStream, StreamDialer, TokioTransportError};
 
@@ -94,14 +93,9 @@ impl Proxy {
         match self.0.scheme() {
             "http" => connect(&mut stream, host, port, self.login()).await?,
             "https" => {
-                let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.into() };
-                let config = ClientConfig::builder_with_provider(Arc::new(crypto::aws_lc_rs::default_provider()))
-                    .with_safe_default_protocol_versions()
-                    .map_err(io::Error::other)?
-                    .with_root_certificates(roots)
-                    .with_no_client_auth();
                 let name = ServerName::try_from(at).map_err(io::Error::other)?;
-                let mut stream = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, stream).await?;
+                let mut stream =
+                    tokio_rustls::TlsConnector::from(Arc::new(crate::tls::trusting())).connect(name, stream).await?;
                 connect(&mut stream, host, port, self.login()).await?;
                 return Ok(Box::new(stream));
             }
@@ -198,7 +192,7 @@ impl StreamDialer for Proxy {
 pub(super) async fn reach(proxy: Option<&Proxy>) -> Reach {
     let started = Instant::now();
     let answer = async {
-        let mut client = reqwest::Client::builder().timeout(PATIENCE).no_proxy();
+        let mut client = crate::tls::client(crate::tls::trusting()).timeout(PATIENCE).no_proxy();
         if let Some(proxy) = proxy {
             client = client.proxy(reqwest::Proxy::all(proxy.whole())?);
         }

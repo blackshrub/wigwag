@@ -1,6 +1,6 @@
 //! The operations as REST routes below `/v1`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, RawPathParams, Request};
@@ -186,7 +186,7 @@ fn filter(verb: Verb) -> MethodFilter {
 pub fn router(registry: Arc<Registry>, core: Arc<Core>) -> Router {
     let mut router = Router::new();
     for (index, op) in registry.ops().iter().enumerate() {
-        let (registry, core, fields) = (registry.clone(), core.clone(), Arc::new(Fields::of(op)));
+        let (registry, core, fields) = (registry.clone(), core.clone(), Arc::new(OnceLock::new()));
         let answer = move |Extension(caller): Extension<Caller>, path: RawPathParams, request: Request| {
             let (registry, core, fields) = (registry.clone(), core.clone(), fields.clone());
             async move {
@@ -196,7 +196,7 @@ pub fn router(registry: Arc<Registry>, core: Arc<Core>) -> Router {
                 let key = key.map(str::to_owned);
                 let asked = if op.is_file { request.headers().clone() } else { HeaderMap::new() };
                 let kept = core.clone();
-                let result = match gather(&fields, &core, &path, request).await {
+                let result = match gather(fields.get_or_init(|| Fields::of(op)), &core, &path, request).await {
                     Ok(input) => registry.call(op, core, caller, key, input).await,
                     Err(e) => Err(e),
                 };

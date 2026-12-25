@@ -1,8 +1,9 @@
 //! The HTTP API: GOWA's routes for existing clients, and `/v1` for new ones.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Extension, Path, Query, Request, State};
@@ -32,7 +33,9 @@ type App = State<Arc<Core>>;
 
 pub fn router(core: Arc<Core>) -> Router {
     let registry = Arc::new(crate::ops::all());
-    let description = Json(crate::ops::openapi::document(&registry));
+    let described = registry.clone();
+    let description = LazyLock::new(move || Bytes::from(crate::ops::openapi::document(&described).to_string()));
+    let description = Arc::new(description);
     let guarded = core.clone();
     let private = Router::new()
         .route("/v1/events", get(events))
@@ -56,7 +59,13 @@ pub fn router(core: Arc<Core>) -> Router {
         .route("/health", get(async || "OK"))
         .route("/statics/qrcode/{file}", get(qr_picture))
         .with_state(core)
-        .route("/v1/openapi.json", get(async move || description.clone()))
+        .route(
+            "/v1/openapi.json",
+            get(async move || {
+                // Made at the first request, because most starts are never asked for it.
+                ([(header::CONTENT_TYPE, "application/json")], Bytes::clone(&description))
+            }),
+        )
         .merge(private)
 }
 

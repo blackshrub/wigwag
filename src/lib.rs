@@ -24,4 +24,5 @@ pub mod rules;
 pub mod schedule;
 pub mod store;
 pub mod template;
+mod tls;
 pub mod webhook;
