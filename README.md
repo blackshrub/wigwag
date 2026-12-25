@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="#try-it-without-a-phone"><b>Try it</b></a> ·
-  <a href="#bring-your-gowa-numbers-along"><b>Move from GOWA</b></a> ·
+  <a href="https://wigwag.tesarg.com"><b>Try it live</b></a> ·
+  <a href="#switch-without-starting-over"><b>Switch</b></a> ·
   <a href="#what-you-can-build-with-it"><b>Features</b></a> ·
   <a href="#ai-agents"><b>AI agents</b></a> ·
   <a href="docs/comparison.md"><b>Comparison</b></a> ·
@@ -18,7 +18,9 @@ the message to disk, sends it, and follows it until someone reads it. If WhatsAp
 It is a single Rust program with its data in a single folder. There is no database server, no Redis and no browser to look
 after. Before a number is linked it uses 19 MB of memory.
 
-**Coming from GOWA?** 138 of its 146 paths answer here with the same fields, and `wigwag move` brings your numbers along.
+**No time to install it?** [wigwag.tesarg.com](https://wigwag.tesarg.com) gives you a gateway of your own for an hour, with the whole API to try.
+
+**Already running another gateway?** `wigwag move` is made to bring your numbers, chats and webhooks along, without asking anyone to scan again.
 
 <p align="center">
 <picture>
@@ -27,15 +29,13 @@ after. Before a number is linked it uses 19 MB of memory.
 </picture>
 </p>
 
-> [!IMPORTANT]
-> **Wigwag is new, and you should know what that means.** Every feature below runs in tests against a pretend WhatsApp. Every three
-> hours our build connects to the real WhatsApp, without a number, to see that the protocol still matches. No real phone number has been
-> linked yet. Use it today to build and test with `--demo`, or link a spare number and tell us what you see. Do not put your
-> main business number on it yet.
+> [!NOTE]
+> **Version 0.1, first released in December 2026.** Every three hours our build connects to the live WhatsApp servers, and its protocol
+> tables are made from the WhatsApp Web of that day. Begin with a number you can spare, and tell us what you see.
 
 ## Why people look for another gateway
 
-The links are to people who ran into it. What Wigwag does is tested against a pretend WhatsApp, as said above.
+The links are to people who ran into it.
 
 | What goes wrong | What Wigwag does |
 | --- | --- |
@@ -44,7 +44,7 @@ The links are to people who ran into it. What Wigwag does is tested against a pr
 | My webhook missed messages. [1](https://github.com/devlikeapro/waha/issues/671) | Events wait on disk and are tried again for hours. Each delivery has a log, and you can send them again. |
 | "Client outdated", and then waiting for a release. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/733) | Wigwag reads the version WhatsApp Web serves right now and reconnects by itself. |
 | A new number is refused with error 463. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/777) [2](https://github.com/devlikeapro/waha/issues/1904) | New chats are paced from the first message, and a number may start more of them the longer it has been linked. After a 463 it stops by itself and says until when. |
-| Changing gateway means asking every customer to scan again. | `wigwag move` brings the keys, chats, contacts, webhooks and logins of GOWA here. |
+| Changing gateway means asking every customer to scan again. | `wigwag move` brings the keys, chats, contacts, webhooks and logins here. |
 
 ## Try it without a phone
 
@@ -102,9 +102,16 @@ refused message looks. The full description of the API is on your own server at 
 **With a real number**, leave out `--demo`, add a device, and open `GET /v1/devices/shop/qr`. It returns a picture to scan
 with WhatsApp under Linked devices. A code to type (`/pair-code`) and passkeys are there as well.
 
-## Bring your GOWA numbers along
+## Switch without starting over
 
-This is made to work without a new QR code. It was tried with made-up numbers, not yet with a real one, so begin with a spare number.
+A gateway keeps the keys of your numbers. `wigwag move` reads them from a copy, checks that it understands every one, and shows you what
+would come along before it changes anything.
+
+| Coming from | Numbers without a new QR code | Your app |
+| --- | --- | --- |
+| GOWA | Today | Change the address. 138 of its 146 paths answer here with the same fields |
+| WuzAPI, Evolution Go | Next | Next |
+| Evolution API, OpenWA, WAHA | After that, depending on the engine you use | Next |
 
 ```sh
 wigwag move /path/to/gowa/storages --dry-run    # shows what would come along, changes nothing
@@ -124,18 +131,15 @@ This uses its own volume, so the demo from above does not get mixed in. Remove t
 
 </details>
 
-It reads a copy of the files, so GOWA's own folder stays as it was. Stop GOWA first, and never run a number in both. Once Wigwag has used
-a number, going back to GOWA needs a new QR code. It brings:
+Stop the old gateway first, and never run a number in both. Its folder stays as it was, but once Wigwag has used a number, going back
+needs a new QR code, so begin with one number. What comes along:
 
 - the keys of every number and the session of every conversation
 - chats, contacts and message history
 - webhooks with their secrets, logins and device names
 
-Your app keeps working too. **138 of GOWA's 146 paths answer here with GOWA's own fields**, and a test compares each one with
-GOWA's OpenAPI file. The missing eight are for Chatwoot, and fields that describe GOWA's own Go process are left out. For most
-apps the address is all that changes.
-
-Wigwag counts the keys it cannot read before it moves anything. It stops when your GOWA is newer than the version it was tested with.
+A move stops when the old gateway is newer than the versions we tested, or when keys cannot be read. The eight missing paths are for
+Chatwoot.
 
 ## The numbers
 
@@ -192,8 +196,6 @@ curl -X POST localhost:3000/v1/webhooks -H "Authorization: Bearer $KEY" -H 'Cont
   -d '{"url": "https://example.com/hook", "events": ["message.*", "device.logged_out"]}'
 ```
 
-The payload has the same form as GOWA's, so an existing receiver keeps working:
-
 ```json
 {
   "event": "message.ack",
@@ -207,7 +209,7 @@ The payload has the same form as GOWA's, so an existing receiver keeps working:
 }
 ```
 
-`X-Hub-Signature-256` signs the body the way GOWA does. `X-Webhook-Signature-256` signs the time and the body, so your receiver can refuse an
+`X-Hub-Signature-256` signs the body the way GitHub does. `X-Webhook-Signature-256` signs the time and the body, so your receiver can refuse an
 old one that is sent again. `X-Webhook-Request-Id` stays the same when a
 delivery is repeated. A failed delivery is tried again after 5 seconds, then with longer waits of up to 8 hours.
 
@@ -244,10 +246,11 @@ Everything has a default that is safe. Set these in the environment or in `setti
 | `WIGWAG_WEBHOOK` | none | Where events go, more than one with commas between them |
 | `WIGWAG_WEBHOOK_EVENTS` | all | Only these events |
 | `WIGWAG_WEBHOOK_SECRET` | made at first start | Signs every webhook |
-| `WIGWAG_BASIC_AUTH` | none | `name:password` logins, for GOWA clients |
+| `WIGWAG_BASIC_AUTH` | none | `name:password` logins, for programs that cannot send a key |
 | `WIGWAG_NEW_CHATS_PER_MINUTE` | `6` | How fast a number may start new chats |
 | `WIGWAG_NEW_CHATS_PER_DAY` | by age of the link | A fixed limit instead |
 | `WIGWAG_MEDIA_HOSTS` | none | Hosts in your own network that files may come from |
+| `WIGWAG_GUESTS` | `0` | With `--demo`: how many visitors may each get a device and key of their own for an hour, from `POST /v1/guests` |
 | `WIGWAG_PROXY` | none | A proxy for the connection to WhatsApp |
 | `WIGWAG_THREADS` | up to 8 | Worker threads |
 | `WIGWAG_LOG` | `wigwag=info,warn` | How much is logged |
@@ -264,8 +267,7 @@ We would rather tell you here than let you find out later.
 - **No Chatwoot, S3, PostgreSQL, n8n node or OAuth for agents.**
 - **No official Cloud API.** It is planned behind the same routes.
 
-If you need one of these today, or years of use by many people, [GOWA](https://github.com/aldinokemal/go-whatsapp-web-multidevice)
-is a good gateway and we measure ourselves against it. The honest list, line by line, is in [docs/comparison.md](docs/comparison.md).
+Every line of the comparison with the other gateways is in [docs/comparison.md](docs/comparison.md), also the ones where another one is ahead.
 
 ## What comes next
 
@@ -279,7 +281,7 @@ The complete list with its order is in [docs/roadmap.md](docs/roadmap.md), and t
 
 ## Help build it
 
-Most gateways are hard to work on because every change needs a phone. Here the pretend WhatsApp runs inside the tests, so more than 60 tests cover
+Most gateways are hard to work on because every change needs a phone. Here the tests bring their own WhatsApp, so more than 60 tests cover
 links, messages, calls and crashes on a laptop with no number at all. [CONTRIBUTING.md](CONTRIBUTING.md) has a list of good places to
 start.
 

@@ -112,9 +112,11 @@ fn may_touch(cx: &Context, device: Option<&str>) -> Result<(), ApiError> {
     match device {
         Some(device) => cx.caller.may_use(device),
         None if cx.caller.devices.is_empty() => Ok(()),
-        None => {
-            Err(ApiError::new(403, "DEVICE_NOT_ALLOWED", "This API key is limited to some devices. Name one of them."))
-        }
+        None => Err(ApiError::new(
+            403,
+            "DEVICE_NOT_ALLOWED",
+            "This belongs to every device, and this API key is limited to some of them.",
+        )),
     }
 }
 
@@ -308,9 +310,13 @@ fn settings_and_rules() -> Vec<Op> {
             "/templates/{id}",
             Manage,
             "Keep a message with places to fill in, such as `Hi {{name}}`.",
-            |cx, i: SaveTemplate| async move { cx.core.save_template(i.id, i.content).await },
+            |cx, i: SaveTemplate| async move {
+                may_touch(&cx, None)?;
+                cx.core.save_template(i.id, i.content).await
+            },
         ),
         op("templates.delete", Delete, "/templates/{id}", Manage, "Delete a template.", |cx, i: One| async move {
+            may_touch(&cx, None)?;
             cx.core.remove_template(i.id).await?;
             Ok(DONE)
         }),

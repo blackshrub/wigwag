@@ -18,7 +18,7 @@ through it from the first step to the last. Open parts are in [roadmap.md](roadm
 | Who | What they want | How it goes | Needs |
 | --- | --- | --- | --- |
 | Developer of a web shop | One-time codes and order updates | Builds against test numbers, then links a real one without changing code | test mode, SDK, delivery states |
-| Team that runs GOWA today | To move without risk | `wigwag move --dry-run`, then `wigwag move`. Same address, login and device names | move, GOWA routes |
+| Team that runs another gateway today | To move without risk | `wigwag move --dry-run`, then `wigwag move`. Same address, login and device names | move, GOWA routes |
 | Team on another gateway | The same, from OpenWA, Evolution API, WAHA or WuzAPI | The same command. A QR code only where the old gateway keeps no keys | more readers, more routes |
 | Person who debugs at night | Why a message did not arrive | Opens the message, reads each step with its time and the next thing to do | message story |
 | Developer whose server was down | The events that were missed | Asks for everything since nine o'clock again | replay |

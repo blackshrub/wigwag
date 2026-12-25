@@ -1,13 +1,13 @@
 # Roadmap
 
 Ticked means built and covered by a test. The order is the order of work. Reasons are in [scenarios.md](scenarios.md),
-the comparison with GOWA is in [comparison.md](comparison.md).
+how Wigwag stands beside the other gateways is in [comparison.md](comparison.md).
 
 ## Moving here without risk
 
 - [x] Every GOWA path answers, except the eight for Chatwoot
 - [x] `wigwag move` for GOWA with SQLite: numbers without a new QR code, history, contacts, webhooks, logins
-- [ ] The same tried with a real number. The tests use made-up numbers, so WhatsApp has not seen a moved session yet
+- [ ] The diary of a moved number in daily use, with every step and what happened
 - [ ] `wigwag move` for GOWA with PostgreSQL, WuzAPI and Evolution Go, which keep the same tables
 - [ ] Baileys keys: Evolution API, OpenWA and WAHA
 - [ ] One QR code and the rest by itself, for gateways that run a browser
@@ -16,15 +16,15 @@ the comparison with GOWA is in [comparison.md](comparison.md).
 - [ ] "Is my app supported?", from an access log or live requests
 - [x] `wigwag move` stops and says so when the old gateway is newer than what we tested, or a key cannot be read
 - [ ] Folders of old GOWA versions, each storage version kept as a test
-- [ ] A watch on new releases of the other gateways: each one starts on made-up numbers and is then moved here
+- [ ] A watch on new releases of the other gateways: each one starts with test keys and is then moved here
 - [ ] Export of everything to one file, at any time
 
 ## Building faster
 
-- [ ] Test mode with numbers that deliver, read, stay silent, are restricted or do not exist
+- [x] Test mode with numbers that deliver, read, stay silent, are restricted or do not exist
 - [ ] The story of a message: each step, its time, the next thing to do
 - [ ] Send all events again since a moment
-- [ ] A public playground: every visitor of a `--demo` server gets an own device and key for an hour
+- [x] A public playground: every visitor of a `--demo` server gets an own device and key for an hour
 - [ ] A page your customer opens to link their own number, without an account on your server
 - [ ] Events to NATS, Kafka, RabbitMQ and SQS
 - [ ] Every request in the dashboard as curl, TypeScript, Python, PHP and Go

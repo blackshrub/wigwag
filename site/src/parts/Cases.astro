@@ -1,0 +1,46 @@
+---
+const cases = [
+  ['twice', 'Your app sends the same order twice', 'A timeout, a retry, a double click. Give the request a key, and the second one gets the first message back.', 'Send it twice'],
+  ['order', 'Which order was this message for?', 'Put your own fields on a message. They stay with it and come back every time you read it.', 'Send with an order number'],
+  ['away', 'Your server was down for a while', 'Events have numbers. Say which one you saw last, and you get everything after it, in order.', 'Look away for four seconds'],
+  ['many', 'One notice for four people', 'Names filled in, a pause between them, and a result for each person instead of one tick for all.', 'Send to four people'],
+  ['courier', 'Where is the courier?', 'A live location that moves on the map of the customer. Each update is one small request.', 'Drive past the shop'],
+  ['agent', 'Let an AI agent do it', 'The same operations are tools over MCP. A key can be limited to one number, or to reading.', 'Ask as an agent'],
+] as const;
+---
+<section class="wrap" id="cases">
+  <h2>Six jobs that usually need your own code</h2>
+  <p class="lead">Press one. It runs here, on the same sandbox, and you see the calls.</p>
+  <ol class="log">
+    {cases.map(([id, title, what, press]) => (
+      <li data-case={id}>
+        <div class="what">
+          <h3>{title}</h3>
+          <p>{what}</p>
+          <button type="button">{press}</button>
+        </div>
+        <div class="tape" role="status" aria-label={`Result: ${title}`}><p class="wait">Nothing sent yet.</p></div>
+      </li>
+    ))}
+  </ol>
+</section>
+<script src="../scripts/cases.ts"></script>
+<style>
+  section { padding-top: 112px; }
+  .lead { margin-top: 14px; font-size: 1.125rem; color: #dfe7f8; }
+  .log { margin-top: 40px; border-top: 1px solid var(--line); }
+  .log > li { display: grid; grid-template-columns: minmax(0, 0.82fr) minmax(0, 1fr); gap: 24px 56px; padding: 30px 0; border-bottom: 1px solid var(--line); }
+  .what p { max-width: 46ch; margin: 8px 0 16px; color: var(--mist); }
+  .what button { min-height: 44px; padding: 0 16px; border: 1.5px solid #47609a; border-radius: 11px; background: none; font-weight: 650; transition: background 0.15s, border-color 0.15s; }
+  .what button:hover { background: var(--night); border-color: var(--mist); }
+  .what button[disabled] { opacity: 0.6; cursor: progress; }
+  .tape { min-height: 148px; padding: 14px 18px; border-radius: 4px 14px 14px 4px; background: #111f3a; border-left: 3px solid var(--line); font: 500 0.8125rem/1.65 var(--mono); transition: border-color 0.3s; }
+  .tape:global(.live) { border-color: var(--yellow); }
+  .tape:global(.done) { border-color: var(--mint); }
+  .wait { font: 400 1rem/1.5 var(--sans); color: var(--mist); }
+  .tape :global(.row) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; overflow-wrap: anywhere; animation: slide 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .tape :global(.row b) { font-weight: 500; color: var(--yellow); white-space: nowrap; }
+  .tape :global(.sum) { margin-top: 10px; font: 650 1rem/1.4 var(--sans); animation: slide 0.28s; }
+  @keyframes slide { from { opacity: 0; transform: translateY(6px); } }
+  @media (max-width: 720px) { section { padding-top: 76px; } .log > li { grid-template-columns: minmax(0, 1fr); padding: 24px 0; } }
+</style>

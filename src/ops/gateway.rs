@@ -310,8 +310,13 @@ fn devices() -> Vec<Op> {
             Session,
             "Add a device. Link a number to it with the QR code or a pairing code.",
             |cx, i: CreateDevice| async move {
-                if let Some(id) = &i.id {
-                    cx.caller.may_use(id)?;
+                match &i.id {
+                    Some(id) => cx.caller.may_use(id)?,
+                    None if cx.caller.devices.is_empty() => {}
+                    None => {
+                        let reason = "This API key is limited to some devices. Name one of them in `id`.";
+                        return Err(ApiError::new(403, "DEVICE_NOT_ALLOWED", reason));
+                    }
                 }
                 cx.core.add_device(NewDevice { id: i.id, webhook: i.webhook, proxy: i.proxy }).await
             },

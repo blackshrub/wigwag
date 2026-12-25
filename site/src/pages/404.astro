@@ -1,0 +1,16 @@
+---
+import Page from '../layouts/Page.astro';
+import pigeon from '../art/pigeon.svg?raw';
+---
+<Page title="No page here: Wigwag" about="This address has no page." at="/404">
+  <div class="wrap lost">
+    <div class="bird" set:html={pigeon} />
+    <h1>The pigeon found no page here.</h1>
+    <p>Try the <a href="/">front page</a> or the <a href="/api">API</a>.</p>
+  </div>
+</Page>
+<style>
+  .lost { display: grid; justify-items: center; gap: 16px; padding: 12vh 0; text-align: center; }
+  .bird { width: 220px; }
+  h1 { font-size: clamp(2rem, 1.4rem + 2vw, 3rem); }
+</style>

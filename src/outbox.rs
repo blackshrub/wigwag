@@ -743,6 +743,7 @@ impl Core {
                 }
                 Plan::Send(due) => due,
             };
+            self.tell("message.state", device, vec![due.out.id.clone()], json!({ "state": state_name(SENDING) }));
             match self.hand_over(link, &mut due).await? {
                 Ok(()) => {}
                 Err(SendFailure::Permanent { code, reason }) => self.fail(device, &due.out.id, code, &reason).await?,

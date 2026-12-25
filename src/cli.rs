@@ -24,7 +24,7 @@ const HELP: &str = "Moves the numbers of another gateway here, without a new QR 
   --untested  Move also when the other gateway is newer than Wigwag was tested with, or when
               no key of a number can be read.
 
-The old folder is only read. It works for GOWA with SQLite.";
+The old folder is only read. It reads GOWA with SQLite today, and others follow.";
 
 /// Finds the other gateway: the named folder, else one in Docker, else one near this folder.
 fn find(named: Option<&str>, scratch: &Path) -> Result<Old> {

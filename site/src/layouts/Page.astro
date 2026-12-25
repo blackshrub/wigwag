@@ -1,0 +1,72 @@
+---
+import '../styles/global.css';
+import flag from '../art/flag.svg?raw';
+import field from '../data/field.json';
+
+interface Props { title: string; about: string; at: string }
+const { title, about, at } = Astro.props;
+const url = new URL(at, Astro.site).href;
+const code = 'https://github.com/blackshrub/wigwag';
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={about} />
+    <link rel="canonical" href={url} />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin />
+    <meta name="theme-color" content="#0e1a30" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={about} />
+    <meta property="og:url" content={url} />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content={new URL('/og.png', Astro.site).href} />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <a class="hidden" href="#main">Skip to the page</a>
+    <div class="art" set:html={flag} />
+    <header>
+      <nav class="wrap" aria-label="Main">
+        <a class="name" href="/"><img src="/icon.svg" width="32" height="32" alt="" />Wigwag</a>
+        <a href="/#cases">Hard cases</a>
+        {field.rounds > 1 && <a href="/#compare">Compare</a>}
+        <a href="/api" aria-current={at === '/api' ? 'page' : undefined}>API</a>
+        <a class="code" href={code}>GitHub</a>
+      </nav>
+    </header>
+    <main id="main"><slot /></main>
+    <footer>
+      <div class="wrap">
+        <p>
+          <b>Why the name?</b> A wigwag is a message sent by waving one flag. The US Army Signal Corps used it in the 1860s, and flags on
+          hilltops passed the words on.
+        </p>
+        <p class="quiet">
+          <a href={code}>Source</a>, MIT licence. Not made or approved by WhatsApp or Meta. WhatsApp is their trademark. This site sets no
+          cookies. Your sandbox is kept in this browser and deleted after an hour.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>
+<style>
+  .art { position: absolute; width: 0; height: 0; overflow: hidden; }
+  header { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--ink) 88%, transparent); backdrop-filter: blur(10px); }
+  nav { display: flex; align-items: center; gap: 4px; height: 60px; }
+  nav a { padding: 8px 12px; border-radius: 9px; font-weight: 550; font-size: 1rem; text-decoration: none; white-space: nowrap; }
+  nav a:hover, nav a[aria-current] { background: var(--night); }
+  nav a.name { display: flex; align-items: center; gap: 10px; margin-right: auto; padding-left: 0; font-weight: 800; font-size: 1.25rem; letter-spacing: -0.02em; }
+  nav a.name:hover { background: none; }
+  .name img { border-radius: 8px; }
+  footer { margin-top: 96px; padding: 40px 0 56px; border-top: 1px solid var(--line); }
+  footer .wrap { display: grid; gap: 28px; grid-template-columns: 1fr 1fr; font-size: 0.9375rem; }
+  @media (max-width: 720px) {
+    nav a { padding: 8px 9px; font-size: 0.9375rem; }
+    nav a[href='/#cases'] { display: none; }
+    footer .wrap { grid-template-columns: 1fr; }
+  }
+</style>

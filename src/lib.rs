@@ -11,6 +11,7 @@ pub mod core;
 pub mod engine;
 pub mod events;
 mod gowa;
+pub mod guests;
 pub mod health;
 pub mod http;
 mod inbox;

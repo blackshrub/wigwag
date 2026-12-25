@@ -32,9 +32,9 @@ const THREADS: usize = 8;
 const HELP: &str = "Wigwag, a self-hosted WhatsApp gateway
 
   wigwag                 Start. The API key is written to a file in the data folder
-  wigwag --demo          Start with a pretend WhatsApp: no phone needed, nothing is sent
+  wigwag --demo          Start without a phone, to try and to build. Nothing is sent
   wigwag check           Connect to WhatsApp once without a number and report what happened
-  wigwag move [folder]   Bring numbers here from GOWA. `wigwag move --help` says more
+  wigwag move [folder]   Bring numbers here from another gateway. `wigwag move --help` says more
 
 Settings come from the environment or from settings.env in the data folder:
   WIGWAG_LISTEN          Address and port (127.0.0.1:3000)
@@ -90,7 +90,7 @@ async fn run() -> Result<()> {
     let file = data.join("wigwag.db");
     let opened = (!moving).then(|| tokio::task::spawn_blocking(move || Store::open(&file)));
     let engine: Arc<dyn Engine> =
-        if demo { Arc::new(Fake::default()) } else { Arc::new(Linked::open(&data.join("sessions.db")).await?) };
+        if demo { Arc::new(Fake::lively()) } else { Arc::new(Linked::open(&data.join("sessions.db")).await?) };
     let webhook_secret = match env(&["WIGWAG_WEBHOOK_SECRET", "WHATSAPP_WEBHOOK_SECRET"]) {
         Some(secret) => secret,
         None => kept_secret(&data.join("webhook-secret"), "")?.0,
@@ -99,7 +99,12 @@ async fn run() -> Result<()> {
     let (key, first) = kept_secret(&key_file, "wigwag_")?;
     let logins = env(&["WIGWAG_BASIC_AUTH", "APP_BASIC_AUTH"]);
     let logins = logins.iter().flat_map(|l| l.split(',')).map(|l| l.trim().to_owned());
+    let guests: usize = env(&["WIGWAG_GUESTS"]).map_or(Ok(0), |v| v.parse()).context("WIGWAG_GUESTS is a number")?;
+    if guests > 0 && !demo {
+        anyhow::bail!("WIGWAG_GUESTS gives keys to anyone who asks, so it works only together with --demo.");
+    }
     let settings = Settings {
+        guests,
         owner_secrets: logins.chain([key]).collect(),
         webhook_url: env(&["WIGWAG_WEBHOOK", "WHATSAPP_WEBHOOK"]),
         webhook_secret,

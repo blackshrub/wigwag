@@ -1,0 +1,32 @@
+@font-face { font-family: Bricolage; src: url(/fonts/bricolage.woff2) format('woff2'); font-weight: 400 800; font-display: swap; }
+@font-face { font-family: 'Bricolage before'; src: local('Arial'); size-adjust: 96%; ascent-override: 97%; descent-override: 28%; line-gap-override: 0%; }
+@font-face { font-family: Plex; src: url(/fonts/plexmono.woff2) format('woff2'); font-weight: 500; font-display: swap; }
+:root {
+  --ink: #0e1a30; --night: #16264a; --dusk: #2c3563; --cream: #fff4df; --paper: #fbf1dd; --red: #e23d28; --red-deep: #c22f1c;
+  --yellow: #f7c65b; --mist: #b9c7e4; --line: #2b3d68; --mint: #7fd6b4;
+  --sans: Bricolage, 'Bricolage before', system-ui, sans-serif; --mono: Plex, ui-monospace, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+*, ::before, ::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 72px; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--ink); color: var(--cream); font: 400 1.0625rem/1.55 var(--sans); }
+h1, h2, h3, p, ol, ul, pre, figure, dl, dd { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+h1, h2, h3 { font-weight: 750; line-height: 1.08; letter-spacing: -0.015em; text-wrap: balance; }
+h2 { font-size: clamp(1.9rem, 1.3rem + 2.2vw, 3rem); }
+h3 { font-size: 1.2rem; letter-spacing: -0.005em; }
+a { color: inherit; text-underline-offset: 3px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+code, pre, kbd { font-family: var(--mono); font-size: 0.875em; }
+pre { overflow-x: auto; line-height: 1.6; tab-size: 2; }
+:focus-visible { outline: 3px solid var(--yellow); outline-offset: 3px; border-radius: 6px; }
+.wrap { width: min(1180px, 100% - 40px); margin-inline: auto; }
+.quiet { color: var(--mist); }
+.go { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 22px; border: 0; border-radius: 12px; background: var(--red); color: #fff; font-weight: 700; text-decoration: none; transition: background 0.15s, transform 0.15s; }
+.go:hover { background: var(--red-deep); }
+.go:active { transform: translateY(1px) scale(0.985); }
+.go[disabled] { opacity: 0.6; cursor: progress; }
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.k { color: #9fb6e8; } .s { color: var(--yellow); } .n { color: var(--mint); }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition-duration: 0.01ms !important; } html { scroll-behavior: auto; } }

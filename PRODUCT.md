@@ -8,7 +8,7 @@ A wigwag is a message sent by waving a flag.
 ## Who it is for
 
 Developers and small teams who already send WhatsApp messages from their own software: order updates, reminders,
-one-time codes, replies from a support desk. Many of them run go-whatsapp-web-multidevice (GOWA) today.
+one-time codes, replies from a support desk. Many of them run another self-hosted gateway today.
 
 It also serves the person who never sees the API, such as a shop admin or an office volunteer. They link the number, read
 chats, and see in plain words when WhatsApp has restricted it.
@@ -31,7 +31,7 @@ flexible API and the best interface. We hold ourselves to it:
 
 | Aim | Shown by |
 | --- | --- |
-| Fastest | A benchmark script anyone can run against GOWA and other gateways on one machine |
+| Fastest | A benchmark script anyone can run against every similar gateway on one machine |
 | Most reliable | Tests that kill the process mid-send and cut the power mid-write, with no message lost or sent twice |
 | Most compatible | A real connection every three hours with the version WhatsApp Web serves at that moment |
 | Most complete | `docs/parity.md` fully ticked, then the features the others lack |
@@ -45,8 +45,8 @@ or failed with the reason.
 
 ## Rules the product keeps
 
-1. A request that works on GOWA works here: same paths, same fields, same webhook payloads. Differences are listed in
-   the docs.
+1. Whoever moves here keeps their numbers and as much of their code as possible. The routes of the gateways people come from
+   answer with the same fields, and differences are listed in the docs.
 2. Wigwag never reports a message as sent before WhatsApp has accepted it.
 3. A message or webhook that was accepted survives a restart. A retry never sends it twice.
 4. When WhatsApp restricts a number, Wigwag stops new chats from that number and shows until when.
@@ -86,10 +86,10 @@ Both sit behind the same API, so moving a number to the official one does not me
 - 2026-12-25: The name is Wigwag. The word WhatsApp stays out of the repository, image and domain names, because it is Meta's.
 - 2026-12-25: People get the same program in two forms: a Docker image for Intel, AMD and ARM servers, and files for Linux, Windows
   and macOS. A `setup` command asks only what has no safe default and ends with a linked number. Nobody edits a file by hand.
-- 2026-12-25: Every kind of failure that GOWA's users reported becomes a rule in the design with a test, not a repair afterwards.
+- 2026-12-25: Every kind of failure that users of the other gateways reported becomes a rule in the design with a test, not a repair afterwards.
 - 2026-12-25: Rust with the whatsapp-rust library. Rattle was considered and rejected: its authors call it a research
   preview that is not maintained and should not be deployed.
-- 2026-12-25: GOWA's REST contract is the compatibility target, because people can then switch without changing code.
+- 2026-12-25: GOWA's REST contract is the first one we answer, because its users can then switch without changing code. Others follow.
 - 2026-12-25: One binary and one folder. Nothing else to install or run.
 - 2026-12-25: English everywhere: interface, API, docs, examples and test data.
 - 2026-12-25: Our own journal takes over from SQLite for messages, queue and webhooks. It confirmed 27,000 writes a

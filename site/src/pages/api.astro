@@ -1,0 +1,86 @@
+---
+import Page from '../layouts/Page.astro';
+import data from '../../public/operations.json';
+
+const ORDER = ['messages', 'devices', 'webhooks', 'events', 'chats', 'contacts', 'groups', 'blasts', 'schedules', 'templates', 'rules'];
+const place = (area: string) => (ORDER.indexOf(area) + 1 || 99);
+const areas = Object.entries(data.areas).sort(([a], [b]) => place(a) - place(b));
+const total = areas.reduce((sum, [, list]) => sum + list.length, 0);
+const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_', ' ');
+---
+<Page title={`Wigwag API: ${total} operations you can run here`} about={`Every operation of the Wigwag WhatsApp gateway, with its fields and an example. Run any of them on your own sandbox, without an account.`} at="/api">
+  <div class="wrap page">
+    <aside>
+      <label class="hidden" for="find">Search the operations</label>
+      <input id="find" type="search" placeholder="Search, for example poll" autocomplete="off" />
+      <nav aria-label="Areas">
+        {areas.map(([area, list]) => <a href={`#${area}`}>{name(area)} <span>{list.length}</span></a>)}
+      </nav>
+    </aside>
+    <div class="list">
+      <h1>{total} operations to try right here</h1>
+      <p class="lead">
+        Open one, change the example, press Run. It goes to a sandbox of your own that lasts an hour. For your code there is
+        <a href="/v1/openapi.json">the OpenAPI file</a>, and all but three of these are also tools for AI agents at <code>/mcp</code>.
+      </p>
+      <p id="none" hidden>Nothing has that word. Try a shorter one, or look through the areas.</p>
+      {areas.map(([area, list]) => (
+        <section id={area}>
+          <h2>{name(area)}</h2>
+          {list.map((op) => (
+            <details id={op.id}>
+              <summary><b class={op.verb}>{op.verb}</b><span class="about">{op.about}</span><code>{op.path.replace('/v1', '')}</code></summary>
+            </details>
+          ))}
+        </section>
+      ))}
+    </div>
+  </div>
+</Page>
+<script src="../scripts/api.ts"></script>
+<style is:global>
+  .page { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 56px; padding-top: 40px; }
+  .page aside { position: sticky; top: 76px; align-self: start; max-height: calc(100vh - 90px); overflow: auto; padding: 4px; }
+  .page input, .page textarea { width: 100%; min-height: 44px; padding: 8px 12px; border: 1.5px solid var(--line); border-radius: 10px; background: #111f3a; }
+  .page ::placeholder { color: #93a4c8; opacity: 1; }
+  .page aside nav { display: grid; margin-top: 14px; }
+  .page aside a { display: flex; justify-content: space-between; padding: 5px 10px; border-radius: 8px; font-size: 0.9375rem; text-decoration: none; }
+  .page aside a:hover { background: var(--night); }
+  .page aside span { color: var(--mist); font-variant-numeric: tabular-nums; }
+  .page h1 { font-size: clamp(2rem, 1.4rem + 2vw, 3rem); }
+  .page .lead { max-width: 64ch; margin: 14px 0 8px; color: #dfe7f8; }
+  .page #none { margin-top: 32px; font-size: 1.125rem; }
+  .page section { padding-top: 40px; content-visibility: auto; contain-intrinsic-size: auto 600px; }
+  .page section h2 { margin-bottom: 10px; font-size: 1.5rem; }
+  .page details { border-top: 1px solid var(--line); }
+  .page summary { display: grid; grid-template-columns: 62px minmax(0, 1fr) minmax(0, 0.9fr); gap: 14px; align-items: baseline; padding: 11px 8px; cursor: pointer; list-style: none; }
+  .page summary::-webkit-details-marker { display: none; }
+  .page summary:hover, .page details[open] summary { background: #13213f; }
+  .page summary b { font: 500 0.8125rem var(--mono); color: var(--mint); }
+  .page summary b:is(.POST, .PUT, .PATCH) { color: var(--yellow); }
+  .page summary b.DELETE { color: #ff9c8a; }
+  .page summary code { color: var(--mist); overflow-wrap: anywhere; font-size: 0.8125rem; }
+  .page .open { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 28px; padding: 18px 8px 30px; }
+  .page .open h3 { margin-bottom: 8px; font-size: 1rem; }
+  .page .open dl > div { padding: 8px 0; border-top: 1px solid var(--line); font-size: 0.9375rem; line-height: 1.45; }
+  .page .open dt { font-family: var(--mono); font-size: 0.8125rem; overflow-wrap: anywhere; }
+  .page .open dt span { color: var(--mist); }
+  .page .open dt em { margin-left: 6px; font-style: normal; color: var(--yellow); }
+  .page .open dd { color: #cfd9f0; }
+  .page .open label { display: grid; gap: 4px; margin-bottom: 10px; font-size: 0.9375rem; }
+  .page .open textarea { font: 500 0.8125rem/1.6 var(--mono); resize: vertical; field-sizing: content; max-height: 420px; }
+  .page .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0 12px; }
+  .page .acts .copy { min-height: 44px; padding: 0 14px; border: 1.5px solid #47609a; border-radius: 11px; background: none; }
+  .page .acts .go { min-height: 44px; }
+  .page .acts output { font: 500 0.875rem var(--mono); color: var(--mint); }
+  .page .acts output.no { color: #ff9c8a; }
+  .page .open pre { max-height: 380px; padding: 14px 16px; overflow: auto; border-radius: 12px; background: #111f3a; font-size: 0.8125rem; }
+  @media (max-width: 860px) {
+    .page { grid-template-columns: minmax(0, 1fr); gap: 20px; padding-top: 16px; }
+    .page aside { top: 60px; z-index: 2; margin-inline: -4px; background: var(--ink); max-height: none; padding-block: 8px; }
+    .page aside nav { display: flex; overflow-x: auto; margin-top: 8px; } .page aside a { gap: 6px; padding: 8px 10px; white-space: nowrap; }
+    .page summary { grid-template-columns: 56px minmax(0, 1fr); } .page summary code { grid-column: 2; }
+    .page .open { grid-template-columns: minmax(0, 1fr); }
+    .page section { scroll-margin-top: 90px; }
+  }
+</style>

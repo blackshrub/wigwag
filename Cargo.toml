@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
-description = "Self-hosted WhatsApp API gateway in Rust, compatible with GOWA"
+description = "Self-hosted WhatsApp gateway that follows every message until it is read"
 
 [dependencies]
 anyhow = "1.0.105"

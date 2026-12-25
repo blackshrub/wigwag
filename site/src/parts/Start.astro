@@ -1,0 +1,72 @@
+---
+const moves = [
+  ['GOWA', 'Today', 'Change the address. 138 of its 146 paths answer here with the same fields.'],
+  ['WuzAPI, Evolution Go', 'Next', 'Same family of keys, so no new QR code there either.'],
+  ['Evolution API, OpenWA, WAHA', 'After that', 'Depends on the engine you use. A browser profile needs one new QR code per number.'],
+];
+const missing = ['A dashboard', 'A ready Docker image and program files', 'Chatwoot, S3, PostgreSQL and an n8n node', 'The official Cloud API behind the same routes'];
+---
+<section class="wrap move" id="switch">
+  <h2>Switch without asking anyone to scan again</h2>
+  <p>
+    Your old gateway holds the keys of your numbers. <code>wigwag move</code> reads a copy, checks that it understands every key, and lists
+    what would come along: conversations, contacts, history, webhooks with their secrets, and logins. Then it asks once.
+  </p>
+  <dl>
+    {moves.map(([from, when, what]) => <div><dt>{from}</dt><dd class="when">{when}</dd><dd>{what}</dd></div>)}
+  </dl>
+</section>
+
+<section class="run" id="run">
+  <div class="wrap">
+    <div>
+      <h2>Run your own</h2>
+      <p>One program, one folder. No database server, no Redis, no browser to look after. The first build takes a few minutes.</p>
+      <p>
+        <code>--demo</code> gives you the practice phones from this page. Leave it out and scan the code at
+        <code>/v1/devices/shop/qr</code> to link a number. This is version 0.1, so begin with one you can spare.
+      </p>
+      <p class="links"><a class="go" href="https://github.com/blackshrub/wigwag">Get it on GitHub</a> <a href="/api">Read the API</a></p>
+    </div>
+    <pre><code>{`git clone https://github.com/blackshrub/wigwag
+cd wigwag
+docker build -t wigwag .
+docker run -d --name wigwag \\
+  -p 127.0.0.1:3000:3000 \\
+  -v wigwag:/data wigwag --demo
+
+docker exec wigwag cat /data/api-key`}</code></pre>
+    <div class="later">
+      <h3>Not there yet</h3>
+      <ul>{missing.map((m) => <li>{m}</li>)}</ul>
+      <p><a href="https://github.com/blackshrub/wigwag/blob/main/docs/roadmap.md">The roadmap</a> has the order.</p>
+    </div>
+    <div class="later">
+      <h3>Can a number be banned?</h3>
+      <p>
+        Yes. That can happen with every program that links as a device, and it breaks WhatsApp's terms. Write to people who expect it.
+        Wigwag paces new chats and stops them when WhatsApp restricts a number. It has no tricks for hiding automation and will not get any.
+      </p>
+    </div>
+  </div>
+</section>
+<style>
+  .move { padding-top: 104px; }
+  .move > p { max-width: 68ch; margin-top: 16px; color: #dfe7f8; }
+  dl { margin-top: 32px; border-top: 1px solid var(--line); }
+  dl > div { display: grid; grid-template-columns: 1.1fr 0.5fr 2fr; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--line); }
+  dt { font-weight: 700; } .when { color: var(--yellow); font-weight: 650; }
+  .run { margin-top: 104px; padding: 72px 0; background: var(--night); }
+  .run .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 40px 64px; align-items: start; }
+  .run .wrap > * { min-width: 0; }
+  .run p { max-width: 58ch; margin-top: 14px; color: #dfe7f8; }
+  .run pre { padding: 22px 24px; border-radius: 16px; background: var(--ink); }
+  .links { display: flex; flex-wrap: wrap; gap: 20px; align-items: center; }
+  .later { padding-top: 24px; border-top: 1px solid #38508a; }
+  .later ul { margin-top: 12px; } .later li { padding: 4px 0; color: #dfe7f8; }
+  @media (max-width: 720px) {
+    .move, .run { margin-top: 0; } .move { padding: 72px 0; }
+    dl > div { grid-template-columns: 1fr auto; gap: 4px 16px; } dl dd:last-child { grid-column: 1 / -1; color: var(--mist); }
+    .run .wrap { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>

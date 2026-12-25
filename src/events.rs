@@ -79,6 +79,8 @@ impl Reader {
             }
             match self.notices.recv().await {
                 Ok(n) if PASSING.contains(&n.event) => {
+                    // A new state is often stored as an event as well, and nothing else tells of that one.
+                    self.behind = n.event == "message.state";
                     if self.filter.wants(&self.caller, n.event, &n.device_id) {
                         self.ready.push_back(Event {
                             id: None,

@@ -21,8 +21,13 @@ pub struct Api {
 
 impl Api {
     pub async fn start() -> Self {
+        Self::with(Arc::new(Fake::default()), 0).await
+    }
+
+    pub async fn with(whatsapp: Arc<Fake>, guests: usize) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let settings = Settings {
+            guests,
             owner_secrets: vec!["owner".into()],
             new_chats_per_minute: 100,
             answer_within: 30,
@@ -30,7 +35,6 @@ impl Api {
             ..Default::default()
         };
         let store = Store::open(&dir.path().join("t.db")).unwrap();
-        let whatsapp = Arc::new(Fake::default());
         let core = Core::start(store, whatsapp.clone(), settings).await.unwrap();
         let shared = core.clone();
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

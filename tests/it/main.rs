@@ -6,6 +6,7 @@ mod common;
 mod content;
 mod flow;
 mod gowa;
+mod guests;
 mod moves;
 mod ops;
 mod payloads;

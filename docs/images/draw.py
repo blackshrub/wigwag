@@ -303,7 +303,7 @@ def journey_narrow():
 
 def overview_narrow():
     w, h = 390, 742
-    rows = [("Your app", "240 operations over HTTP"), ("Your GOWA client", "138 of its 146 paths"), ("Your AI agent", "every operation is a tool"), ("Your screen", "live events"), ("Your server", "signed webhooks")]
+    rows = [("Your app", "240 operations over HTTP"), ("Your old client", "same paths, same fields"), ("Your AI agent", "237 tools over MCP"), ("Your screen", "live events"), ("Your server", "signed webhooks")]
     inside = [("Keys and limits", "new chats are paced"), ("Queue on disk", "stored first, sent once"), ("Rules, blasts, schedules", "with opt-outs"), ("Media and calls", "converted, recorded")]
     body = flag("flag") + f'<rect width="{w}" height="{h}" rx="20" fill="{INK}"/>'
     for i, (name, about) in enumerate(rows):
@@ -315,7 +315,7 @@ def overview_narrow():
         y = 418 + i * 57
         body += f'<rect x="34" y="{y}" width="322" height="50" rx="10" fill="#fff"/>' + text(name, 46, y + 22, 16.5, INK, 700) + text(about, 46, y + 41, 14.5, "#4A5674", 500)
     body += f'<g transform="translate(187 662)">{bubble(0, 0, 16)}</g><rect x="20" y="690" width="350" height="38" rx="11" fill="{NIGHT}"/>' + text("WhatsApp, as a linked device", 195, 715, 16.5, CREAM, 700, anchor="middle")
-    svg("overview-narrow.svg", w, h, body, "Apps, GOWA clients, AI agents, live events and webhooks connect to one Wigwag program, which talks to WhatsApp as a linked device", ".x{opacity:1}")
+    svg("overview-narrow.svg", w, h, body, "Apps, clients of other gateways, AI agents, live events and webhooks connect to one Wigwag program, which talks to WhatsApp as a linked device", ".x{opacity:1}")
 
 
 def charts():
@@ -341,8 +341,8 @@ def overview():
     w, h = 1280, 560
     left = [
         ("Your app", "HTTP: 240 operations under /v1"),
-        ("Your GOWA client", "138 of its 146 paths, same answers"),
-        ("Your AI agent", "MCP: every operation is a tool"),
+        ("Your old client", "the paths of GOWA, others follow"),
+        ("Your AI agent", "MCP: 237 of them as tools"),
         ("Your screen", "live events, continued where you left"),
         ("Your server", "signed webhooks, repeated for hours"),
     ]
@@ -371,7 +371,18 @@ def overview():
     for y, x, width, fill in ((196, 1106, 84, "#3B5083"), (232, 1130, 96, "#5C79BE"), (268, 1106, 68, "#3B5083"), (304, 1146, 80, "#5C79BE")):
         body += f'<rect x="{x}" y="{y}" width="{width}" height="26" rx="9" fill="{fill}"/>'
     body += text("their phone", 1166, 370, 17, MIST, 500, anchor="middle") + text("linked device", 1028, 254, 15, MIST, 500, anchor="middle")
-    svg("overview.svg", w, h, body, "Apps, GOWA clients, AI agents, live events and webhooks connect to one Wigwag program, which talks to WhatsApp as a linked device", css)
+    svg("overview.svg", w, h, body, "Apps, clients of other gateways, AI agents, live events and webhooks connect to one Wigwag program, which talks to WhatsApp as a linked device", css)
+
+
+def site():
+    """The flag and the pigeon for the website, where the page itself moves them."""
+    art = HERE / "../../site/src/art"
+    plain = flag("flag", still=True).replace("<defs>", "").replace("</defs>", "")
+    grad, cloth = plain.split("</linearGradient>")
+    (art / "flag.svg").write_text(f'<svg xmlns="http://www.w3.org/2000/svg"><defs>{grad}</linearGradient><symbol id="flag" overflow="visible">{cloth}</symbol></defs></svg>\n')
+    bird = f'<g transform="translate(66 -14)"><g class="arm">{pole(142, 92)}</g></g>{pigeon()}{wing()}'
+    (art / "pigeon.svg").write_text(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="-75 -175 260 250" overflow="visible" aria-hidden="true">{bird}</svg>\n')
+    (HERE / "../../site/public/icon.svg").write_bytes((HERE / "logo.svg").read_bytes())
 
 
 def main():
@@ -394,6 +405,7 @@ def main():
     overview()
     overview_narrow()
     charts()
+    site()
 
 
 main()

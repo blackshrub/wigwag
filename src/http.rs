@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -61,6 +61,7 @@ pub fn router(core: Arc<Core>) -> Router {
     Router::new()
         .route("/health", get(async || "OK"))
         .route("/statics/qrcode/{file}", get(qr_picture))
+        .route("/v1/guests", post(welcome))
         .route("/v1/devices/{device}/calls/{call}/audio", get(call_sound))
         .route("/v1/devices/{device}/calls/{call}/video", get(call_pictures))
         .with_state(core)
@@ -72,6 +73,11 @@ pub fn router(core: Arc<Core>) -> Router {
             }),
         )
         .merge(private)
+}
+
+/// No key is asked for here, because this is where a visitor gets one.
+async fn welcome(State(core): App) -> Result<Response, ApiError> {
+    Ok((StatusCode::CREATED, Json(core.welcome().await?)).into_response())
 }
 
 async fn qr_picture(State(core): App, Path(file): Path<String>) -> Result<Response, ApiError> {
@@ -212,7 +218,9 @@ async fn events(
             let event = if let Some(id) = e.id { event.id(id.to_string()) } else { event };
             event.json_data(&e).map_err(std::io::Error::other)
         });
-        let sse = Sse::new(stream).keep_alive(KeepAlive::default());
+        // Said at once, because many proxies hold back the answer until its first bytes.
+        let hello = futures_util::stream::once(async { Ok(Event::default().comment("ready")) });
+        let sse = Sse::new(hello.chain(stream)).keep_alive(KeepAlive::default());
         // Proxies such as nginx would otherwise collect events before passing them on.
         return Ok(([("x-accel-buffering", "no")], sse).into_response());
     };

@@ -1,5 +1,6 @@
 //! An engine without WhatsApp, for tests and for trying the dashboard with `--demo`.
 //! Numbers that end in 463 are refused the way WhatsApp refuses a new chat from a restricted number.
+//! With `--demo` the people behind the other numbers take their time and have habits, see `PEOPLE`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,8 +25,39 @@ use super::{
 
 type Peers = Arc<Mutex<HashMap<String, async_channel::Sender<()>>>>;
 
+/// What the person behind a number does with a message.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Habit {
+    Answers,
+    Reads,
+    LeavesUnread,
+    /// The phone is off, so nothing is delivered.
+    IsOff,
+    HasNoWhatsApp,
+    IsRefused,
+}
+
+/// Test numbers. The last three digits decide, and everyone else reads.
+pub const PEOPLE: [(&str, Habit, &str); 6] = [
+    ("6281200000001", Habit::Answers, "Reads it and writes back"),
+    ("6281200000002", Habit::Reads, "Reads it and stays silent"),
+    ("6281200000100", Habit::LeavesUnread, "Gets it and does not open it"),
+    ("6281200000200", Habit::IsOff, "Has the phone switched off"),
+    ("6281200000404", Habit::HasNoWhatsApp, "Is not on WhatsApp"),
+    ("6281200000463", Habit::IsRefused, "Never wrote to you, and WhatsApp refuses new chats"),
+];
+
+fn habit(chat: &str) -> Habit {
+    let phone = chat.split('@').next().unwrap_or_default();
+    let known = PEOPLE.iter().find(|(number, ..)| phone.ends_with(&number[number.len() - 3..]));
+    known.filter(|_| chat.ends_with("@s.whatsapp.net")).map_or(Habit::Reads, |(_, habit, _)| *habit)
+}
+
 #[derive(Default)]
 pub struct Fake {
+    /// People take their time and have habits, and every device has a world of its own.
+    lively: bool,
+    worlds: Mutex<HashMap<String, Arc<Mutex<World>>>>,
     next: AtomicI32,
     /// How many times each message id reached "WhatsApp". WhatsApp itself drops repeats of an id.
     pub seen: Arc<Mutex<HashMap<String, u32>>>,
@@ -46,6 +78,13 @@ pub struct Fake {
 }
 
 impl Fake {
+    /// The one behind `--demo`. Tests use the default, which answers at once.
+    pub fn lively() -> Self {
+        // Counts on from the clock, because a demo folder may hold devices of an earlier start.
+        let start = i32::try_from(crate::core::now() - 1_700_000_000).unwrap_or(0);
+        Self { lively: true, next: AtomicI32::new(start), ..Self::default() }
+    }
+
     /// A new process talking to the same "WhatsApp".
     pub fn remembering(earlier: &Fake) -> Self {
         Self { seen: earlier.seen.clone(), world: earlier.world.clone(), ..Self::default() }
@@ -77,6 +116,7 @@ impl Fake {
 }
 
 struct FakeLink {
+    lively: bool,
     device: String,
     jid: String,
     world: Arc<Mutex<World>>,
@@ -174,11 +214,16 @@ impl Engine for Fake {
     ) -> Result<Arc<dyn Link>> {
         let known = self.moved.lock().unwrap().get(&session).cloned();
         let scan = known.is_none();
-        let (jid, name) = known.unwrap_or_else(|| (format!("62800000{session:04}@s.whatsapp.net"), "Demo".to_owned()));
+        let (jid, name) = known.unwrap_or_else(|| (format!("628{session:09}@s.whatsapp.net"), "Demo".to_owned()));
+        let world = match self.lively {
+            true => self.worlds.lock().unwrap().entry(device.into()).or_default().clone(),
+            false => self.world.clone(),
+        };
         let link = Arc::new(FakeLink {
+            lively: self.lively,
             device: device.into(),
             jid: jid.clone(),
-            world: self.world.clone(),
+            world,
             sink: sink.clone(),
             seen: self.seen.clone(),
             sent: self.sent.clone(),
@@ -213,6 +258,29 @@ impl Engine for Fake {
     }
 }
 
+/// What someone who answers writes back.
+fn reply(to: &Outgoing) -> Inbound {
+    let text = match &to.content {
+        Content::Text { text, .. } => format!("I read: {text}"),
+        other => format!("Thank you for the {}!", other.kind().replace('_', " ")),
+    };
+    Inbound {
+        id: format!("3EB0{}", &uuid::Uuid::new_v4().simple().to_string()[..18]).to_uppercase(),
+        sender: to.chat.clone(),
+        chat: to.chat.clone(),
+        from_me: false,
+        name: "Ana".into(),
+        content: Content::Text { text, link_preview: false },
+        change: None,
+        reply_to: Some(to.id.clone()),
+        mentions: vec![],
+        sender_lid: None,
+        origin: None,
+        raw: None,
+        at: 0,
+    }
+}
+
 #[async_trait]
 impl Link for FakeLink {
     async fn prepare(&self, message: &Outgoing) -> Result<Vec<u8>, SendFailure> {
@@ -241,22 +309,36 @@ impl Link for FakeLink {
     }
 
     async fn send(&self, message: &Outgoing) -> Result<(), SendFailure> {
-        *self.seen.lock().unwrap().entry(message.id.clone()).or_default() += 1;
+        // Only tests ask for these two lists, and in a playground they would grow for ever.
+        if !self.lively {
+            *self.seen.lock().unwrap().entry(message.id.clone()).or_default() += 1;
+        }
         if self.lose_answers.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let refused = message.chat.split('@').next().is_some_and(|n| n.ends_with("463")).then(|| "463".to_owned());
+        let habit = habit(&message.chat);
+        if self.lively {
+            if habit == Habit::HasNoWhatsApp {
+                let reason = "This number is not on WhatsApp.".into();
+                return Err(SendFailure::Permanent { code: "NOT_ON_WHATSAPP", reason });
+            }
+            tokio::time::sleep(Duration::from_millis(450)).await;
+        }
+        let refused = (habit == Habit::IsRefused).then(|| "463".to_owned());
         let accepted = refused.is_none();
-        if accepted {
+        if accepted && !self.lively {
             self.sent.lock().unwrap().push(message.clone());
         }
         self.sink.event(&self.device, LinkEvent::Ack { id: message.id.clone(), refused }).await;
-        if accepted {
+        if accepted && !(self.lively && habit == Habit::IsOff) {
             let (sink, device, id, chat) =
                 (self.sink.clone(), self.device.clone(), message.id.clone(), message.chat.clone());
+            let steps = if self.lively && habit == Habit::LeavesUnread { 1 } else { 2 };
+            let answer = (self.lively && habit == Habit::Answers).then(|| reply(message));
+            let pauses = if self.lively { [700, 1100] } else { [20, 20] };
             tokio::spawn(async move {
-                for read in [false, true] {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                for (read, pause) in [false, true].into_iter().zip(pauses).take(steps) {
+                    tokio::time::sleep(Duration::from_millis(pause)).await;
                     let event = LinkEvent::Receipt {
                         ids: vec![id.clone()],
                         chat: chat.clone(),
@@ -266,6 +348,10 @@ impl Link for FakeLink {
                         at: crate::core::now(),
                     };
                     sink.event(&device, event).await;
+                }
+                if let Some(answer) = answer {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    let _ = sink.inbound(&device, vec![Inbound { at: crate::core::now(), ..answer }]).await;
                 }
             });
         }
