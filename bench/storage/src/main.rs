@@ -304,7 +304,7 @@ struct Job {
 }
 
 fn new_message(seq: u32) -> Op {
-    let body = format!("Halo Kak, pesanan nomor {seq} sudah dikirim hari ini. Terima kasih sudah berbelanja di toko kami.");
+    let body = format!("Hi Sam, order number {seq} was shipped today and should arrive by Friday. Thank you for shopping with us.");
     Op::Insert { seq, id: id_of(seq), chat: chat_of(seq), body: body.into() }
 }
 fn id_of(seq: u32) -> String {

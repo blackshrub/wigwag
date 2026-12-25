@@ -56,7 +56,7 @@ async fn a_message_is_followed_until_it_is_read() {
     let dir = tempfile::tempdir().unwrap();
     let core = open(&dir, Arc::default(), settings()).await;
     linked(&core).await;
-    let m = core.send(to("6281200000001", "halo")).await.unwrap();
+    let m = core.send(to("6281200000001", "hello")).await.unwrap();
     assert_eq!(m.state, "queued");
     until(|| async { state(&core, &m.id).await == "read" }).await;
 }
@@ -71,7 +71,7 @@ async fn a_crash_before_the_answer_loses_nothing_and_repeats_the_same_id() {
     let ids: Vec<String> = {
         let mut ids = Vec::new();
         for n in 0..50 {
-            ids.push(core.send(to(&format!("62812000{n:05}"), "halo")).await.unwrap().id);
+            ids.push(core.send(to(&format!("62812000{n:05}"), "hello")).await.unwrap().id);
         }
         ids
     };
@@ -104,18 +104,18 @@ async fn a_restricted_number_stops_new_chats_but_keeps_old_ones() {
     let core = open(&dir, engine.clone(), settings()).await;
     linked(&core).await;
     let wait = Duration::from_secs(5);
-    let known = core.send(to("6281200000001", "satu")).await.unwrap();
+    let known = core.send(to("6281200000001", "one")).await.unwrap();
     core.settle("shop", &known.id, wait).await.unwrap();
 
-    let refused = core.send(to("6281200000463", "halo")).await.unwrap();
+    let refused = core.send(to("6281200000463", "hello")).await.unwrap();
     let refused = core.settle("shop", &refused.id, wait).await.unwrap();
     assert_eq!(refused.error_code.as_deref(), Some("WA_REACHOUT_TIMELOCK"));
     until(|| async { core.device("shop").await.unwrap().restricted_until.is_some() }).await;
 
-    let fresh = core.send(to("6281200000002", "halo")).await.unwrap();
+    let fresh = core.send(to("6281200000002", "hello")).await.unwrap();
     assert_eq!(core.settle("shop", &fresh.id, wait).await.unwrap().state, "failed");
     assert!(!engine.seen.lock().unwrap().contains_key(&fresh.id), "it must not reach WhatsApp");
-    let old = core.send(to("6281200000001", "dua")).await.unwrap();
+    let old = core.send(to("6281200000001", "two")).await.unwrap();
     assert_ne!(core.settle("shop", &old.id, wait).await.unwrap().state, "failed");
 }
 
@@ -141,7 +141,7 @@ async fn webhooks_are_signed_ordered_and_repeated_with_the_same_id() {
     let core =
         open(&dir, Arc::default(), Settings { webhook_url: Some(url), webhook_events: events, ..settings() }).await;
     linked(&core).await;
-    core.send(to("6281200000001", "halo")).await.unwrap();
+    core.send(to("6281200000001", "hello")).await.unwrap();
     until(|| async { seen.lock().unwrap().len() >= 3 }).await;
 
     let seen = seen.lock().unwrap();
@@ -163,7 +163,7 @@ async fn webhooks_are_signed_ordered_and_repeated_with_the_same_id() {
 async fn the_http_api_is_closed_without_a_key_and_answers_like_gowa() {
     let dir = tempfile::tempdir().unwrap();
     let core = open(&dir, Arc::default(), settings()).await;
-    let app = router(core.clone(), Access::new(["kabar_test".into(), "admin:rahasia".into()]));
+    let app = router(core.clone(), Access::new(["kabar_test".into(), "admin:secret".into()]));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", socket.local_addr().unwrap());
     tokio::spawn(async { axum::serve(socket, app).await });
@@ -172,7 +172,7 @@ async fn the_http_api_is_closed_without_a_key_and_answers_like_gowa() {
     assert_eq!(http.get(format!("{base}/devices")).send().await.unwrap().status(), 401);
     assert_eq!(http.get(format!("{base}/devices")).bearer_auth("wrong").send().await.unwrap().status(), 401);
     assert_eq!(
-        http.get(format!("{base}/devices")).basic_auth("admin", Some("rahasia")).send().await.unwrap().status(),
+        http.get(format!("{base}/devices")).basic_auth("admin", Some("secret")).send().await.unwrap().status(),
         200
     );
 
@@ -180,18 +180,18 @@ async fn the_http_api_is_closed_without_a_key_and_answers_like_gowa() {
         http.post(format!("{base}{path}")).bearer_auth("kabar_test").header("Idempotency-Key", key).json(&body).send()
     };
     assert_eq!(call("/devices", "", json!({ "device_id": "shop" })).await.unwrap().status(), 200);
-    let offline = call("/send/message", "", json!({ "phone": "6281200000001", "message": "halo" })).await.unwrap();
+    let offline = call("/send/message", "", json!({ "phone": "6281200000001", "message": "hello" })).await.unwrap();
     assert_eq!(offline.status(), 409);
     core.login("shop").await.unwrap();
     until(|| async { core.is_online("shop") }).await;
 
-    let body = json!({ "phone": "6281200000001", "message": "halo" });
+    let body = json!({ "phone": "6281200000001", "message": "hello" });
     let first: Value = call("/send/message", "order-1", body.clone()).await.unwrap().json().await.unwrap();
     assert_eq!((&first["code"], &first["message"]), (&json!("SUCCESS"), &json!("Success")));
     let again: Value = call("/send/message", "order-1", body).await.unwrap().json().await.unwrap();
     assert_eq!(first["results"]["message_id"], again["results"]["message_id"], "one key, one message");
-    let other = call("/send/message", "order-1", json!({ "phone": "6281200000001", "message": "lain" })).await.unwrap();
+    let other = call("/send/message", "order-1", json!({ "phone": "6281200000001", "message": "something else" })).await.unwrap();
     assert_eq!(other.status(), 409);
-    let local = call("/v1/messages", "", json!({ "to": "0812000", "text": "halo" })).await.unwrap();
+    let local = call("/v1/messages", "", json!({ "to": "0812000", "text": "hello" })).await.unwrap();
     assert_eq!(local.status(), 400);
 }

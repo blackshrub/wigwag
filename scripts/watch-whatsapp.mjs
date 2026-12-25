@@ -62,9 +62,22 @@ const CORE = new Set(['tokens', 'stanza', 'incoming', 'srvreq', 'notif', 'iq']);
 
 function protocol() {
   const [now, last] = [path.join(state, 'protocol-new'), path.join(state, 'protocol')];
-  fs.rmSync(now, { recursive: true, force: true });
-  const read = run(bin('whatspec'), ['update', '--cache', path.join(scratch, 'bundles'), '--out', now]);
-  if (read.status !== 0) throw new Error(`could not read the protocol: ${(read.stderr ?? '').trim().split('\n').at(-1)}`);
+  const count = (folder) => {
+    const lock = path.join(folder, 'bundles.lock.json');
+    return fs.existsSync(lock) ? JSON.parse(fs.readFileSync(lock, 'utf8')).bundleCount : 0;
+  };
+  // WhatsApp Web often serves a small set of its files (250 of 943 on 2026-12-25). Read as the whole, that looks like
+  // hundreds of removed features, so a set that shrank is thrown away and asked for again.
+  const enough = count(last) * 0.8;
+  for (let attempt = 1; ; attempt++) {
+    const cache = path.join(scratch, 'bundles');
+    for (const folder of [now, cache]) fs.rmSync(folder, { recursive: true, force: true });
+    const read = run(bin('whatspec'), ['update', '--cache', cache, '--out', now], { timeout: 180_000 });
+    if (read.status === 0 && count(now) >= enough) break;
+    const why = read.status === 0 ? `only ${count(now)} of ${count(last)} files` : (read.stderr ?? '').trim().split('\n').at(-1);
+    console.log(`protocol, attempt ${attempt}: ${why}`);
+    if (attempt === 6) throw new Error(`could not read the whole protocol: ${why}`);
+  }
   const version = JSON.parse(fs.readFileSync(path.join(now, 'manifest.json'), 'utf8')).waVersion;
   if (fs.existsSync(last)) {
     const diff = JSON.parse(run(bin('whatspec'), ['diff', last, now, '--json']).stdout);

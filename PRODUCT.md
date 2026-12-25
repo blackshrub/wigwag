@@ -11,17 +11,30 @@ one-time codes, replies from a support desk. Many of them run go-whatsapp-web-mu
 It also serves the person who never sees the API, such as a shop admin or an office volunteer. They link the number, read
 chats, and see in plain words when WhatsApp has restricted it.
 
-## What we aim to be
+## Our philosophy
 
-The fastest, most reliable and most complete WhatsApp gateway. We say each of these in public only once it is shown:
+We want this to be the fastest, most reliable and most compatible WhatsApp gateway ever made, with the most complete and
+flexible API and the best interface. We hold ourselves to it:
+
+1. **We measure, then we choose.** No part gets in because it is the usual choice. Every engine, library and format is
+   tested against its best rivals on our own workload, and the numbers are kept in `bench/`.
+2. **We build our own engine where ours wins.** If a part we write is faster and at least as safe, we use ours. If it is
+   not, we use the better one and keep trying.
+3. **Fast never means less safe.** A speed result counts only after the part has passed the power-cut and crash tests.
+4. **We compare on everything.** Features, API, reliability, security, speed, memory, setup and interface, against every
+   gateway people really use. Where another one is ahead, that is our next task.
+5. **We move when WhatsApp moves.** The version and protocol WhatsApp Web serves are checked all day against our build.
+6. **We claim only what anyone can repeat.** Each claim comes with the command that proves it, and we publish the results
+   we lose too.
 
 | Aim | Shown by |
 | --- | --- |
 | Fastest | A benchmark script anyone can run against GOWA and other gateways on one machine |
-| Most reliable | Tests that kill the process mid-send and find no lost and no double message |
+| Most reliable | Tests that kill the process mid-send and cut the power mid-write, with no message lost or sent twice |
+| Most compatible | A real connection every three hours with the version WhatsApp Web serves at that moment |
+| Most complete | `docs/parity.md` fully ticked, then the features the others lack |
 | Secure | A published threat list, each entry with a test |
-| Most complete | `docs/parity.md` fully ticked, then the features GOWA lacks |
-| Friendly | People from both audiences finish the main task without help |
+| Best to use | People from both audiences finish the main task without help |
 
 ## Main job
 
@@ -55,20 +68,24 @@ Both sit behind the same API, so moving a number to the official one does not me
 
 ## Terms
 
-| English | Indonesian | Meaning |
-| --- | --- | --- |
-| Device | Perangkat | One linked WhatsApp number |
-| Link | Tautkan | Connect a number by QR or code |
-| Queued | Antre | Stored by Kabar, not yet handed to WhatsApp |
-| Sending | Mengirim | Handed to WhatsApp, no answer yet |
-| Accepted | Diterima WhatsApp | WhatsApp's server confirmed it |
-| Delivered | Sampai | It reached the recipient's phone |
-| Read | Dibaca | The recipient opened it |
-| Restricted | Dibatasi | WhatsApp blocks new chats for a while |
+| Term | Meaning |
+| --- | --- |
+| Device | One linked WhatsApp number |
+| Link | Connect a number by QR or code |
+| Queued | Stored by the gateway, not yet handed to WhatsApp |
+| Sending | Handed to WhatsApp, no answer yet |
+| Accepted | WhatsApp's server confirmed it |
+| Delivered | It reached the recipient's phone |
+| Read | The recipient opened it |
+| Restricted | WhatsApp blocks new chats for a while |
 
 ## Decisions
 
 - 2026-12-25: Rust with the whatsapp-rust library. Rattle was considered and rejected: its authors call it a research
   preview that is not maintained and should not be deployed.
 - 2026-12-25: GOWA's REST contract is the compatibility target, because people can then switch without changing code.
-- 2026-12-25: SQLite by default, so the whole gateway is one binary and one folder.
+- 2026-12-25: One binary and one folder. Nothing else to install or run.
+- 2026-12-25: English everywhere: interface, API, docs, examples and test data.
+- 2026-12-25: Our own journal takes over from SQLite for messages, queue and webhooks. It confirmed 27,000 writes a
+  second for 64 callers, against 11,000 for the next best of four engines (`bench/storage/README.md`). Until it is
+  built in, the store is SQLite.
