@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// A phone number with country code, or a WhatsApp address such as `120363025@g.us`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, JsonSchema)]
@@ -60,12 +61,52 @@ pub struct Facts {
     pub height: Option<u32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub animated: bool,
+    /// SHA-256 of a received file, in base64.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     /// A small JPEG in base64.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
     /// 64 steps of loudness in base64.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waveform: Option<String>,
+}
+
+/// Where a received message came from and what it belongs to. The names are those of GOWA's webhooks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Origin {
+    /// The Meta ad that started the chat: `ctwa_clid`, `source_id`, `source_url`, `source_app`, `ad_title`, `ad_body` and more.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub referral: Map<String, Value>,
+    /// The way into the chat, such as `entry_point_conversion_source` and `entry_point_conversion_app`.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub conversion: Map<String, Value>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forwarded: bool,
+    /// How many times it was forwarded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwarding_score: Option<u32>,
+    /// Seconds until it disappears.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expiration: Option<u32>,
+    /// The message that opened the album this picture is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<String>,
+    /// How many pictures and videos follow, on the message that opens an album.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album: Option<AlbumSize>,
+    /// The text it answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quoted_body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replied_to_sender: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AlbumSize {
+    pub expected_image_count: u32,
+    pub expected_video_count: u32,
 }
 
 /// The message an action is about.
@@ -75,6 +116,23 @@ pub struct Key {
     pub id: String,
     pub sender: Option<String>,
     pub from_me: bool,
+}
+
+/// A poll or an event, with the secret that its answers are encrypted with.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Question {
+    pub key: Key,
+    pub secret: Option<String>,
+    /// The message as WhatsApp sent it, which holds the secret when it came from someone else.
+    pub raw: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Going {
+    Going,
+    NotGoing,
+    Maybe,
 }
 
 /// The message that WhatsApp accepted.
@@ -100,7 +158,7 @@ pub struct Participant {
     pub role: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Group {
     pub id: String,
     pub name: Option<String>,
@@ -108,13 +166,30 @@ pub struct Group {
     pub owner: Option<String>,
     pub created_at: Option<u64>,
     pub participant_count: Option<u32>,
-    /// Left out in lists. Ask for one group to get them.
+    /// Left out in lists, unless you ask for the details.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub participants: Vec<Participant>,
     pub settings: Option<GroupState>,
     /// The community this group belongs to.
     pub community: Option<String>,
     pub is_community: bool,
+    /// The rest is known only when you ask for one group, or for the details of all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub described_at: Option<u64>,
+    /// The country of the phone number that made the group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_country: Option<String>,
+    /// People are named by WhatsApp's hidden ids instead of phone numbers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hides_numbers: bool,
+    /// The announcement group of its community.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_announcement_group: bool,
+    /// WhatsApp closed this group.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspended: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -192,6 +267,8 @@ pub struct Person {
     pub business_name: Option<String>,
     /// How many devices this account uses.
     pub devices: u32,
+    /// The numbers of the linked devices. 0 is the phone.
+    pub device_numbers: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -210,7 +287,7 @@ pub struct Found {
     pub is_business: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Channel {
     pub id: String,
     pub name: String,
@@ -295,6 +372,7 @@ pub enum PrivacySetting {
     Messages,
     /// Extra protection against unknown people.
     Defense,
+    Stickers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -304,6 +382,8 @@ pub enum PrivacyValue {
     Contacts,
     /// Contacts apart from those left out on the phone.
     ContactsExcept,
+    /// Only for `stickers`: the contacts chosen on the phone.
+    ChosenContacts,
     Nobody,
     /// Only for `online`.
     SameAsLastSeen,
@@ -327,6 +407,7 @@ pub struct Privacy {
     pub calls: Option<PrivacyValue>,
     pub messages: Option<PrivacyValue>,
     pub defense: Option<PrivacyValue>,
+    pub stickers: Option<PrivacyValue>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -413,4 +494,35 @@ pub struct Order {
     pub subtotal: Option<Price>,
     pub total: Option<Price>,
     pub created_at: Option<i64>,
+}
+
+/// Which public channels to show.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryView {
+    #[default]
+    Recommended,
+    Trending,
+    Popular,
+    New,
+    Featured,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelCategory {
+    Business,
+    Entertainment,
+    Lifestyle,
+    News,
+    Organizations,
+    People,
+    Sports,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Directory {
+    pub channels: Vec<Channel>,
+    /// Pass it as `after` to read on. Nothing on the last page.
+    pub next: Option<String>,
 }

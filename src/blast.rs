@@ -117,6 +117,8 @@ pub struct Recipient {
     pub status: String,
     pub message_id: Option<String>,
     pub error: Option<String>,
+    /// When it went to WhatsApp.
+    pub sent_at: Option<i64>,
 }
 
 type Line = (usize, String, Variables);
@@ -203,7 +205,7 @@ const SELECT: &str =
 /// How far each message got decides the state of its person, so there is one truth.
 const PEOPLE: &str = "SELECT p.n, p.chat, p.variables, CASE WHEN p.status <> 'handed' THEN p.status ELSE
         CASE m.state WHEN 2 THEN 'sent' WHEN 3 THEN 'delivered' WHEN 4 THEN 'read' WHEN -1 THEN 'failed' ELSE 'sending' END END AS status,
-        p.message_id, coalesce(p.error, m.error)
+        p.message_id, coalesce(p.error, m.error), iif(m.state >= 2, m.created_at, NULL)
     FROM blast_people p JOIN blasts b ON b.id = p.blast_id
     LEFT JOIN messages m ON m.device_id = b.device_id AND m.id = p.message_id AND m.chat = p.chat
     WHERE p.blast_id = ?1";
@@ -398,6 +400,7 @@ impl Core {
                         status: r.get(3)?,
                         message_id: r.get(4)?,
                         error: r.get(5)?,
+                        sent_at: r.get(6)?,
                     })
                 })?
                 .collect()

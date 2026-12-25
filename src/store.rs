@@ -245,6 +245,15 @@ CREATE TABLE IF NOT EXISTS rule_uses (
     at INTEGER NOT NULL,
     PRIMARY KEY (rule_id, chat)
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS live_channels (
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    channel TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    renewed_at INTEGER,
+    next_at INTEGER NOT NULL,
+    error TEXT,
+    PRIMARY KEY (device_id, channel)
+) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS keys (
     id TEXT PRIMARY KEY,
     hash BLOB NOT NULL UNIQUE,

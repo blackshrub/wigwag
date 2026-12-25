@@ -14,6 +14,7 @@ use sha2::Sha256;
 use tokio::task::JoinSet;
 
 use crate::core::{ApiError, Core, Settings, now};
+use crate::health::Counts;
 use crate::ops::types::Address;
 
 const WAITS: [i64; 10] = [5, 15, 60, 300, 900, 3600, 7200, 14400, 28800, 28800];
@@ -367,6 +368,8 @@ impl Core {
             let (status, error) = post(http, url, &wish, &self.webhooks.secret, &parcel).await;
             let took = start.elapsed().as_millis() as i64;
             let failed = error.is_some();
+            let health = &self.health;
+            Counts::add(if failed { &health.webhooks_refused } else { &health.webhooks_delivered }, 1);
             let wait = WAITS.get(parcel.attempts as usize);
             let next = wait.filter(|_| failed).map(|w| now() + w);
             let done = (!failed).then(now);
@@ -398,8 +401,10 @@ impl Core {
         self.webhooks.wish(id).ok_or_else(|| missing(id))
     }
 
-    pub async fn save_webhook(&self, id: String, device: Option<String>, wish: Wish) -> Result<Webhook, ApiError> {
+    pub async fn save_webhook(&self, id: String, device: Option<String>, mut wish: Wish) -> Result<Webhook, ApiError> {
         check(&wish)?;
+        // An empty secret takes the own secret away. Signing with an empty key would protect nothing.
+        wish.secret = wish.secret.filter(|s| !s.is_empty());
         let text = serde_json::to_string(&wish).map_err(anyhow::Error::from)?;
         let (row, owner, at) = (id.clone(), device.clone(), now());
         self.store

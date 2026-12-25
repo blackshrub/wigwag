@@ -55,6 +55,9 @@ struct ListChats {
     /// Only chats with unread messages.
     #[serde(default)]
     unread: bool,
+    /// Only chats with pictures, videos, sounds, documents or stickers.
+    #[serde(default)]
+    with_files: bool,
     /// 1 to 500, 50 when left out.
     limit: Option<i64>,
     #[serde(default)]
@@ -103,7 +106,9 @@ struct Hits {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Page {
+struct ListCalls {
+    /// Only calls from this person or in this group.
+    chat: Option<Address>,
     /// 1 to 500, 50 when left out.
     limit: Option<i64>,
     #[serde(default)]
@@ -136,6 +141,9 @@ struct StatusText {
     /// Who can see it. Everyone in the address book when left out.
     #[serde(default)]
     audience: Vec<Address>,
+    /// Let the people who see it share it further.
+    #[serde(default)]
+    reshare: bool,
     /// Unix time in seconds to post it at. It is posted at once when left out.
     send_at: Option<i64>,
     /// Wait up to this many seconds for WhatsApp's answer.
@@ -151,6 +159,9 @@ struct StatusFile {
     /// Who can see it. Everyone in the address book when left out.
     #[serde(default)]
     audience: Vec<Address>,
+    /// Let the people who see it share it further.
+    #[serde(default)]
+    reshare: bool,
     /// Unix time in seconds to post it at. It is posted at once when left out.
     send_at: Option<i64>,
     /// Wait up to this many seconds for WhatsApp's answer.
@@ -165,6 +176,9 @@ struct StatusVoice {
     /// Who can hear it. Everyone in the address book when left out.
     #[serde(default)]
     audience: Vec<Address>,
+    /// Let the people who see it share it further.
+    #[serde(default)]
+    reshare: bool,
     /// Unix time in seconds to post it at. It is posted at once when left out.
     send_at: Option<i64>,
     /// Wait up to this many seconds for WhatsApp's answer.
@@ -197,8 +211,7 @@ fn color(field: &str, text: Option<&str>, otherwise: u32) -> Result<u32, ApiErro
 async fn post(
     cx: Context,
     content: Content,
-    audience: Vec<Address>,
-    style: Option<Style>,
+    extras: Extras,
     send_at: Option<i64>,
     wait: u64,
 ) -> Result<Message, ApiError> {
@@ -206,7 +219,7 @@ async fn post(
         device: cx.device.clone(),
         chat: STATUS.into(),
         content,
-        extras: Extras { audience, style, ..Extras::default() },
+        extras,
         reply_to: None,
         idempotency_key: cx.idempotency_key.clone(),
         send_at,
@@ -280,6 +293,7 @@ pub fn ops() -> Vec<Op> {
                     query: i.query,
                     archived: i.archived,
                     unread: i.unread,
+                    with_files: i.with_files,
                     limit: i.limit.unwrap_or(50),
                     offset: i.offset,
                 };
@@ -325,8 +339,9 @@ pub fn ops() -> Vec<Op> {
             "/devices/{device}/calls",
             Read,
             "List the calls this number got.",
-            |cx, i: Page| async move {
-                let (calls, total) = cx.core.calls(&cx.device, i.limit.unwrap_or(50), i.offset).await?;
+            |cx, i: ListCalls| async move {
+                let chat = i.chat.map(|c| c.0);
+                let (calls, total) = cx.core.calls(&cx.device, chat, i.limit.unwrap_or(50), i.offset).await?;
                 Ok(Calls { calls, total })
             },
         ),
@@ -359,7 +374,9 @@ pub fn ops() -> Vec<Op> {
                     font: i.font,
                 };
                 let content = Content::Text { text: i.text, link_preview: false };
-                post(cx, content, i.audience, Some(style), i.send_at, i.wait_seconds).await
+                let extras =
+                    Extras { audience: i.audience, reshare: i.reshare, style: Some(style), ..Extras::default() };
+                post(cx, content, extras, i.send_at, i.wait_seconds).await
             },
         )
         .status(202),
@@ -371,7 +388,8 @@ pub fn ops() -> Vec<Op> {
             "Post an image as a status update.",
             |cx, i: StatusFile| async move {
                 let content = Content::Image { file: i.file, caption: i.caption, view_once: false, compress: true };
-                post(cx, content, i.audience, None, i.send_at, i.wait_seconds).await
+                let extras = Extras { audience: i.audience, reshare: i.reshare, ..Extras::default() };
+                post(cx, content, extras, i.send_at, i.wait_seconds).await
             },
         )
         .status(202),
@@ -383,7 +401,8 @@ pub fn ops() -> Vec<Op> {
             "Post a video as a status update.",
             |cx, i: StatusFile| async move {
                 let content = Content::Video { file: i.file, caption: i.caption, view_once: false, compress: true };
-                post(cx, content, i.audience, None, i.send_at, i.wait_seconds).await
+                let extras = Extras { audience: i.audience, reshare: i.reshare, ..Extras::default() };
+                post(cx, content, extras, i.send_at, i.wait_seconds).await
             },
         )
         .status(202),
@@ -395,7 +414,8 @@ pub fn ops() -> Vec<Op> {
             "Post a voice note as a status update. Any audio file is converted.",
             |cx, i: StatusVoice| async move {
                 let content = Content::Voice { file: i.file, view_once: false };
-                post(cx, content, i.audience, None, i.send_at, i.wait_seconds).await
+                let extras = Extras { audience: i.audience, reshare: i.reshare, ..Extras::default() };
+                post(cx, content, extras, i.send_at, i.wait_seconds).await
             },
         )
         .status(202),

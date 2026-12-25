@@ -54,6 +54,7 @@ pub struct Wanted {
     pub query: Option<String>,
     pub archived: Option<bool>,
     pub unread: bool,
+    pub with_files: bool,
     pub limit: i64,
     pub offset: i64,
 }
@@ -183,8 +184,12 @@ pub(crate) fn echo(action: &Action) -> Option<Echo> {
     }
 }
 
+pub(crate) fn number(id: &str) -> String {
+    id.split(['@', ':']).next().unwrap_or_default().to_owned()
+}
+
 /// Words a person typed, as a search that finds the beginnings of words. Quotes keep signs from being read as commands.
-fn words(query: &str) -> String {
+pub(crate) fn words(query: &str) -> String {
     let word = |w: &str| format!("\"{}\"*", w.replace('"', "\"\""));
     query.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
 }
@@ -312,15 +317,18 @@ impl Core {
         let read = move |c: &Connection| {
             let fits = "WHERE c.device_id = ?1 AND c.last_at IS NOT NULL AND c.chat NOT LIKE '%@broadcast'
                 AND (?2 IS NULL OR c.archived = ?2) AND (NOT ?3 OR c.unread > 0)
+                AND (NOT ?5 OR EXISTS (SELECT 1 FROM messages m WHERE m.device_id = c.device_id AND m.chat = c.chat
+                    AND m.kind IN (SELECT value FROM json_each(?6))))
                 AND (?4 IS NULL OR c.name LIKE ?4 OR p.saved_name LIKE ?4 OR p.own_name LIKE ?4 OR c.chat LIKE ?4)";
-            let filter = params![device, wanted.archived, wanted.unread, like];
+            let kinds = serde_json::json!(crate::outbox::WITH_FILES).to_string();
+            let filter = params![device, wanted.archived, wanted.unread, like, wanted.with_files, kinds];
             let count = format!(
                 "SELECT count(*) FROM chats c LEFT JOIN people p ON p.device_id = c.device_id AND p.id = c.chat {fits}"
             );
             let total = c.prepare_cached(&count)?.query_row(filter, |r| r.get(0))?;
             let rows = c
                 .prepare_cached(&format!(
-                    "SELECT {CHAT} {fits} ORDER BY c.pinned_at IS NULL, c.last_at DESC, c.chat LIMIT ?5 OFFSET ?6"
+                    "SELECT {CHAT} {fits} ORDER BY c.pinned_at IS NULL, c.last_at DESC, c.chat LIMIT ?7 OFFSET ?8"
                 ))?
                 .query_map(
                     params![
@@ -328,6 +336,8 @@ impl Core {
                         wanted.archived,
                         wanted.unread,
                         like,
+                        wanted.with_files,
+                        kinds,
                         wanted.limit.clamp(1, 500),
                         wanted.offset.max(0)
                     ],
@@ -398,6 +408,11 @@ impl Core {
             ORDER BY seq LIMIT 1";
         let read = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
         Ok(self.store.read_now(|c| c.prepare_cached(sql)?.query_row([device, chat], read).optional())?)
+    }
+
+    /// A name to show for someone: the saved one, their own, or the number.
+    pub(crate) fn shown(&self, device: &str, id: &str) -> String {
+        self.name_of(device, id).unwrap_or_else(|| number(id))
     }
 
     pub(crate) fn name_of(&self, device: &str, id: &str) -> Option<String> {

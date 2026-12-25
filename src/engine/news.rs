@@ -1,15 +1,15 @@
 //! What happens around messages, in Kabar's words: presence, typing, groups, calls, names, chat settings and history.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use whatsapp_rust::Jid;
 use whatsapp_rust::types::call::{CallAction, IncomingCall};
-use whatsapp_rust::types::events::{Event, GroupUpdate, LazyHistorySync};
+use whatsapp_rust::types::events::{Event, GroupUpdate, LazyHistorySync, NewsletterLiveUpdateMessage};
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus};
 use whatsapp_rust::wacore::stanza::groups::{GroupNotificationAction as G, GroupParticipantInfo};
 use whatsapp_rust::waproto::whatsapp as wa;
 
 use super::linked::person;
-use super::{CallNews, ChatChange, Inbound, Known, LinkEvent, Past, PastChat};
+use super::{CallNews, ChatChange, Inbound, Known, LinkEvent, Passkey, Past, PastChat};
 
 fn plain(jid: &Jid) -> String {
     person(jid, None)
@@ -29,12 +29,43 @@ pub(super) fn translate(event: &Event) -> Option<LinkEvent> {
         Event::ChatPresence(p) => LinkEvent::Typing {
             chat: person(&p.source.chat, p.source.sender_alt.as_ref().filter(|_| !p.source.is_group)),
             who: person(&p.source.sender, p.source.sender_alt.as_ref()),
+            lid: super::linked::hidden(&p.source),
             state: match p.state {
                 ChatActivity::Typing => "composing",
                 ChatActivity::RecordingAudio => "recording",
                 _ => "paused",
             },
         },
+        Event::PairPasskeyRequest(p) => LinkEvent::Passkey(Passkey::Asked(p.request_options_json.clone())),
+        Event::PairPasskeyConfirmation(p) => {
+            LinkEvent::Passkey(Passkey::Compare { code: p.code.clone(), known: p.skip_handoff_ux })
+        }
+        Event::PairPasskeyError(p) => LinkEvent::Passkey(Passkey::Failed(p.error.clone())),
+        Event::NewsletterLiveUpdate(u) => {
+            let one = |m: &NewsletterLiveUpdateMessage| {
+                let counts: Map<_, _> = m.reactions.iter().map(|r| (r.code.clone(), r.count.into())).collect();
+                json!({ "server_id": m.server_id, "forwards_count": m.forwards_count, "reaction_counts": counts })
+            };
+            let messages: Vec<Value> = u.messages.iter().map(one).collect();
+            let data = json!({ "newsletter_id": u.newsletter_jid.to_string(), "messages": messages });
+            LinkEvent::Channel { event: "newsletter.message", data }
+        }
+        // A full sync repeats every label there is. Those did not change now.
+        Event::LabelEditUpdate(l) if !l.from_full_sync => {
+            let a = &l.action;
+            let data = json!({
+                "label_id": l.label_id, "name": a.name, "color": a.color, "deleted": a.deleted.unwrap_or(false),
+                "order_index": a.order_index, "is_active": a.is_active, "predefined_id": a.predefined_id.map(|n| n.to_string()),
+                "type": a.r#type.map(|t| format!("{t:?}")), "is_immutable": a.is_immutable,
+                "mute_end_time_ms": a.mute_end_time_ms,
+            });
+            LinkEvent::Label { event: "label.edit", data }
+        }
+        Event::LabelAssociationUpdate(l) if !l.from_full_sync => {
+            let labeled = l.action.labeled.unwrap_or(false);
+            let data = json!({ "label_id": l.label_id, "labeled": labeled, "chat_id": plain(&l.chat_jid) });
+            LinkEvent::Label { event: "label.association", data }
+        }
         Event::GroupUpdate(g) => return group(g),
         Event::IncomingCall(c) => return call(c),
         Event::MissedCall(m) => LinkEvent::Call(CallNews {
@@ -91,6 +122,7 @@ pub(super) fn translate(event: &Event) -> Option<LinkEvent> {
         Event::MarkChatAsReadUpdate(u) => chat(&u.jid, ChatChange::Read(u.action.read.unwrap_or(true))),
         Event::ClearChatUpdate(u) => chat(&u.jid, ChatChange::Cleared),
         Event::DeleteChatUpdate(u) => chat(&u.jid, ChatChange::Deleted),
+        Event::DeleteMessageForMeUpdate(d) if !d.from_full_sync => LinkEvent::Removed { id: d.message_id.clone() },
         Event::HistorySync(h) => return Some(LinkEvent::Past(past(h)?)),
         _ => return None,
     })
@@ -142,6 +174,9 @@ fn group(g: &GroupUpdate) -> Option<LinkEvent> {
     let changed = |name: &str, field: &str, value: Value| {
         let mut data = json!({ "chat_id": id, "changes": [name], "changed_by": by });
         data[field] = value;
+        if name == "name" {
+            data["name_set_by"] = json!(by);
+        }
         Some(LinkEvent::Group { event: "group.info", data })
     };
     match &*g.action {

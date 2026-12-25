@@ -198,7 +198,8 @@ async fn the_http_api_is_closed_without_a_key_and_answers_like_gowa() {
 
     let body = json!({ "phone": "6281200000001", "message": "hello" });
     let first: Value = call("/send/message", "order-1", body.clone()).await.unwrap().json().await.unwrap();
-    assert_eq!((&first["code"], &first["message"]), (&json!("SUCCESS"), &json!("Success")));
+    assert_eq!(first["code"], "SUCCESS");
+    assert!(first["message"].as_str().unwrap().starts_with("Message sent to 6281200000001@s.whatsapp.net"), "{first}");
     let again: Value = call("/send/message", "order-1", body).await.unwrap().json().await.unwrap();
     assert_eq!(first["results"]["message_id"], again["results"]["message_id"], "one key, one message");
     let other = call("/send/message", "order-1", json!({ "phone": "6281200000001", "message": "something else" }))

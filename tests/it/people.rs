@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use kabar::content::Content;
 use kabar::core::now;
-use kabar::engine::{CallNews, ChatChange, Known, LinkEvent, Past, PastChat};
+use kabar::engine::{CallNews, ChatChange, Known, LinkEvent, Passkey, Past, PastChat};
 use serde_json::{Value, json};
 
 use crate::common::Api;
@@ -14,7 +14,7 @@ const FRIEND: &str = "6281234567890";
 const FRIEND_JID: &str = "6281234567890@s.whatsapp.net";
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
-fn ring(id: &str, step: &'static str) -> CallNews {
+pub fn ring(id: &str, step: &'static str) -> CallNews {
     CallNews {
         id: id.into(),
         from: FRIEND_JID.into(),
@@ -32,10 +32,66 @@ fn ring(id: &str, step: &'static str) -> CallNews {
 }
 
 /// The payloads of one kind of event, oldest first.
-async fn told(api: &mut Api, event: &str) -> Vec<Value> {
+pub async fn told(api: &mut Api, event: &str) -> Vec<Value> {
     let log = api.call("events.list", json!({ "after": 0, "limit": 500 })).await;
     let fits = |e: &&Value| e["event"] == event;
     log.as_array().unwrap().iter().filter(fits).map(|e| e["data"].clone()).collect()
+}
+
+async fn online(api: &mut Api) {
+    for _ in 0..500 {
+        if api.call("devices.get", json!({})).await["state"] == "logged_in" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the device did not come online");
+}
+
+/// One call to every operation about how a device connects.
+pub async fn connection(api: &mut Api) {
+    assert_eq!(api.call("server.info", json!({})).await["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(api.call("server.metrics", json!({})).await["devices"][0]["online"], true);
+    api.call("devices.reconnect", json!({})).await;
+    online(api).await;
+    let set = api.call("devices.set_proxy", json!({ "proxy": "socks5://me:pass@10.0.0.1:1080" })).await;
+    assert_eq!((&set["reconnected"], &set["proxy"], &set["in_use"]), (&json!(true), &set["in_use"], &set["proxy"]));
+    assert!(!api.call("devices.proxy", json!({})).await.to_string().contains("pass"));
+    online(api).await;
+    let bad = json!({ "proxy": "ftp://10.0.0.1" });
+    assert_eq!(api.ask("owner", "PUT", "/v1/devices/shop/proxy", bad).await.0, 400);
+    assert_eq!(api.call("devices.check_proxy", json!({ "proxy": "http://unreachable:1" })).await["reachable"], false);
+    assert_eq!(api.call("devices.set_proxy", json!({ "proxy": null })).await["in_use"], Value::Null);
+    online(api).await;
+
+    let answer = json!({
+        "id": "BBBB", "rawId": "BBBB", "type": "public-key",
+        "response": { "clientDataJSON": "AAAA", "authenticatorData": "AAAA", "signature": "AAAA" },
+    });
+    let early = api.ask("owner", "POST", "/v1/devices/shop/passkey", answer.clone()).await;
+    assert_eq!(early.0, 409, "nothing asked for a passkey: {}", early.1);
+    let asked = Passkey::Asked(json!({ "challenge": "AAAA" }).to_string());
+    api.whatsapp.tell("shop", LinkEvent::Passkey(asked)).await;
+    assert_eq!(api.call("devices.passkey", json!({})).await["status"], "awaiting_response");
+    api.call("devices.answer_passkey", answer).await;
+    while api.call("devices.passkey", json!({})).await["status"] != "awaiting_confirmation" {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    api.call("devices.confirm_passkey", json!({})).await;
+    while api.call("devices.passkey", json!({})).await["status"] != "none" {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(told(api, "device.passkey").await.len(), 2);
+
+    let own = json!({ "url": "http://127.0.0.1:9/own", "events": ["message"], "secret": "s" });
+    assert_eq!(api.call("devices.set_webhook", own).await["has_secret"], true);
+    let changed = api.call("devices.set_webhook", json!({ "events": [] })).await;
+    assert_eq!((&changed["url"], &changed["events"]), (&json!("http://127.0.0.1:9/own"), &json!([])));
+    // The secret for the old address does not go to a new one.
+    let moved = api.call("devices.set_webhook", json!({ "url": "http://127.0.0.1:9/new" })).await;
+    assert_eq!((&moved["url"], &moved["has_secret"]), (&json!("http://127.0.0.1:9/new"), &json!(false)));
+    assert_eq!(api.call("devices.set_webhook", json!({ "url": "" })).await["url"], "");
+    assert_eq!(api.call("devices.webhook", json!({})).await["has_secret"], false);
 }
 
 /// One call to every operation of this area.
@@ -239,7 +295,7 @@ async fn presence_typing_and_groups_are_told() {
     api.whatsapp.deliver("shop", m).await.unwrap();
     let who = || FRIEND_JID.to_owned();
     api.whatsapp.tell("shop", LinkEvent::Presence { who: who(), online: false, last_seen: Some(1_700_000_000) }).await;
-    api.whatsapp.tell("shop", LinkEvent::Typing { chat: who(), who: who(), state: "recording" }).await;
+    api.whatsapp.tell("shop", LinkEvent::Typing { chat: who(), who: who(), lid: None, state: "recording" }).await;
     let data = json!({ "chat_id": "1@g.us", "type": "join", "jids": [FRIEND_JID] });
     api.whatsapp.tell("shop", LinkEvent::Group { event: "group.participants", data: data.clone() }).await;
     let seen = told(&mut api, "presence").await;

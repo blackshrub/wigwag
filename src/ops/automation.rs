@@ -157,11 +157,11 @@ fn webhooks() -> Vec<Op> {
             Change,
             "/webhooks/{id}",
             Manage,
-            "Change a webhook. Only the fields you send change.",
+            "Change a webhook. Only the fields you send change. A new url clears the secret and headers unless you send them too.",
             |cx, i: Patch<webhook::Wish, Id>| async move {
                 let id = i.beside.clone().unwrap_or_default();
                 let known = one_webhook(&cx, &id)?;
-                let wish = i.apply(&cx.core.webhook_wish(&id)?)?;
+                let wish = i.webhook(&cx.core.webhook_wish(&id)?)?;
                 cx.core.save_webhook(id, known.device, wish).await
             },
         ),

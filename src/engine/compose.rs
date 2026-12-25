@@ -350,6 +350,12 @@ fn context(message: &Outgoing) -> wa::ContextInfo {
     if message.extras.forwarded {
         (out.is_forwarded, out.forwarding_score) = (Some(true), Some(1));
     }
+    if message.extras.reshare {
+        // Without this WhatsApp shows no share button, whatever the privacy settings say.
+        let mut can = wa::context_info::FeatureEligibilities::default();
+        can.can_be_reshared = Some(true);
+        out.feature_eligibilities = MessageField::some(can);
+    }
     out
 }
 
@@ -602,8 +608,17 @@ pub(super) async fn compose(
             ask.context_info = with.context();
             out.request_phone_number_message = MessageField::some(ask);
         }
+        Content::LocationRequest { text, footer } => {
+            let flow = vec![("send_location", json!({}))];
+            let mut inner = with.interactive(None, text, footer.as_ref(), None, flow).await?;
+            inner.context_info = with.context();
+            out.interactive_message = MessageField::some(inner);
+        }
         Content::Choice { .. } => {
             return Err(permanent("NOT_SENDABLE", "Only people can answer with a button or a list row."));
+        }
+        Content::Order { .. } => {
+            return Err(permanent("NOT_SENDABLE", "Only customers can order from a catalog."));
         }
         Content::Other { kind, .. } => {
             return Err(permanent("NOT_SENDABLE", format!("Messages of the kind \"{kind}\" cannot be sent again.")));
@@ -757,6 +772,7 @@ mod tests {
                 "currency": "IDR", "price": 125000.0, "file": photo }),
             json!({ "type": "group_invite", "group": "120363000000000000@g.us", "code": "AbC", "name": "Team" }),
             json!({ "type": "phone_request" }),
+            json!({ "type": "location_request", "text": "Where are you?", "footer": "F" }),
         ] {
             let message = outgoing(serde_json::from_value(content.clone()).unwrap());
             let whole = compose(&client, &uploaded, &message).await.unwrap();
@@ -830,5 +846,42 @@ mod tests {
         let image = edited.image_message.as_option().unwrap();
         assert_eq!((image.caption.as_deref(), image.direct_path.as_deref()), (Some("New"), Some("/v/t62/x")));
         assert!(!matches!(read::change(&edited), Some(Change::Edit { .. })));
+    }
+
+    #[test]
+    fn an_ad_an_album_and_a_forward_are_read() {
+        let mut ad = wa::context_info::ExternalAdReplyInfo::default();
+        (ad.ctwa_clid, ad.title, ad.source_app) = (Some("clid".into()), Some("Tea".into()), Some("instagram".into()));
+        ad.media_url = Some(String::new());
+        let mut context = wa::ContextInfo::default();
+        context.external_ad_reply = MessageField::some(ad);
+        (context.conversion_source, context.conversion_data) = (Some("ctwa_ad".into()), Some(b"{}".to_vec()));
+        (context.is_forwarded, context.forwarding_score) = (Some(true), Some(4));
+        (context.stanza_id, context.participant) = (Some("Q1".into()), Some("1@s.whatsapp.net".into()));
+        let mut before = wa::Message::default();
+        before.conversation = Some("Before".into());
+        context.quoted_message = MessageField::some(before);
+        let mut text = wa::message::ExtendedTextMessage::default();
+        (text.text, text.context_info) = (Some("Hi".into()), MessageField::some(context));
+        let mut message = wa::Message::default();
+        message.extended_text_message = MessageField::some(text);
+        let mut key = wa::MessageKey::default();
+        key.id = Some("ALBUM".into());
+        let mut link = wa::MessageAssociation::default();
+        link.association_type = Some(wa::message_association::AssociationType::MEDIA_ALBUM);
+        link.parent_message_key = MessageField::some(key);
+        let mut about = wa::MessageContextInfo::default();
+        about.message_association = MessageField::some(link);
+        message.message_context_info = MessageField::some(about);
+
+        let origin = serde_json::to_value(super::super::read::origin(&message)).unwrap();
+        let wanted = serde_json::json!({
+            "referral": { "ctwa_clid": "clid", "ad_title": "Tea", "source_app": "instagram" },
+            "conversion": { "conversion_source": "ctwa_ad", "conversion_data": "e30=" },
+            "forwarded": true, "forwarding_score": 4, "album_id": "ALBUM", "quoted_body": "Before",
+            "replied_to_sender": "1@s.whatsapp.net",
+        });
+        assert_eq!(origin, wanted);
+        assert_eq!(super::super::read::origin(&wa::Message::default()), None);
     }
 }

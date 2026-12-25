@@ -71,7 +71,11 @@ actions! {
     routes {
         // Groups
         /// List the groups this number is in.
-        "groups.list" Get "/groups" Read GroupList {} -> Vec<Group>;
+        "groups.list" Get "/groups" Read GroupList {
+            /// Also ask for the people, the settings and the dates.
+            #[serde(default)]
+            details: bool,
+        } -> Vec<Group>;
         /// Create a group.
         "groups.create" Post "/groups" Manage GroupCreate {
             name: String,
@@ -107,6 +111,8 @@ actions! {
         /// Read the address of a group's picture.
         "groups.picture" Get "/groups/{group}/picture" Read GroupPicture {
             group: Address, #[serde(default)] small: bool,
+            /// Read the picture of the community itself.
+            #[serde(default)] community: bool,
         } -> Picture;
         /// Change the picture of a group.
         "groups.set_picture" Put "/groups/{group}/picture" Manage GroupSetPicture {
@@ -367,8 +373,31 @@ actions! {
         "channels.react" Post "/channels/{channel}/messages/{server_id}/reaction" Send ChannelReact {
             channel: Address, server_id: u64, #[serde(default)] emoji: String,
         } -> Done;
-        /// Receive views and reactions of a channel live for a few minutes.
-        "channels.live" Post "/channels/{channel}/live" Read ChannelLive { channel: Address } -> ChannelLiveFor;
+        /// Find public channels by words, or browse them.
+        "channels.directory" Get "/channels/directory" Read ChannelDirectory {
+            /// Words to search for. Without them the channels of `view` are listed.
+            query: Option<String>,
+            #[serde(default)]
+            view: DirectoryView,
+            /// Two letters each, such as ID or US. Only for browsing.
+            #[serde(default)]
+            countries: Vec<String>,
+            #[serde(default)]
+            categories: Vec<ChannelCategory>,
+            /// 1 to 100, 50 when left out.
+            limit: Option<u32>,
+            /// `next` of the previous page.
+            after: Option<String>,
+        } -> Directory;
+        /// Read how the views and reactions of a channel's messages changed.
+        "channels.counts" Get "/channels/{channel}/counts" Read ChannelCounts {
+            channel: Address,
+            /// Only messages after this `server_id`.
+            after: u64,
+            limit: Option<u32>,
+            /// Only changes since this time, in Unix seconds.
+            since: Option<i64>,
+        } -> Vec<ChannelMessage>;
         /// List the followers of a channel this number runs.
         "channels.followers" Get "/channels/{channel}/followers" Read ChannelFollowers {
             channel: Address, limit: Option<u32>,
@@ -451,6 +480,10 @@ actions! {
         DeleteForMe { key: Key, sent_at: i64, keep_media: bool } -> Done;
         /// React to a message. An empty emoji takes the reaction back.
         React { key: Key, emoji: String } -> Sent;
+        /// Vote in a poll. The options replace an earlier vote, and none takes it back.
+        Vote { question: Question, options: Vec<String> } -> Sent;
+        /// Answer an invitation to an event.
+        AnswerEvent { question: Question, answer: Going } -> Sent;
         /// Star or unstar a message.
         Star { key: Key, on: bool } -> Done;
         /// Pin a message in its chat for a number of seconds, or unpin it.
@@ -461,6 +494,10 @@ actions! {
         Decline { call: String, from: String, creator: String } -> Done;
         /// Ask the phone for older messages. They arrive later.
         AskHistory { chat: String, id: String, from_me: bool, at: i64, count: u32 } -> Done;
+        /// Receive views and reactions of a channel live for a few minutes.
+        ChannelLive { channel: Address } -> ChannelLiveFor;
+        /// One message of a channel as WhatsApp sent it, to fetch its file.
+        ChannelRaw { channel: Address, server_id: u64 } -> RawMessage;
         /// Delete a status update for everyone who got it.
         StatusRevoke { id: String, audience: Vec<Address> } -> Sent;
     }
@@ -470,6 +507,16 @@ actions! {
 pub struct ChannelLiveFor {
     /// How long the live updates keep coming.
     pub seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RawMessage {
+    pub id: Option<String>,
+    /// The kind of message in GOWA's words.
+    pub kind: String,
+    pub name: Option<String>,
+    pub mime: Option<String>,
+    pub raw: Vec<u8>,
 }
 
 impl Action {

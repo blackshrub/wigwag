@@ -61,7 +61,7 @@ impl Core {
                 tracing::warn!(device, error = e.message, "could not decline a call");
             }
         }
-        let name = self.name_of(device, &news.from);
+        let name = self.shown(device, &news.from);
         let (row, hooks) = (device.to_owned(), self.webhooks.clone());
         let told = self
             .store
@@ -90,7 +90,7 @@ impl Core {
                     news.platform, news.version, news.at, over
                 ])?;
                 let mut payload = json!({
-                    "call_id": news.id, "from": news.from, "sender_display_name": name.unwrap_or_default(),
+                    "call_id": news.id, "from": news.from, "sender_display_name": name,
                     "timestamp": webhook::rfc3339(news.at),
                 });
                 let event = match news.step {
@@ -131,18 +131,23 @@ impl Core {
         Ok(())
     }
 
-    pub async fn calls(&self, device: &str, limit: i64, offset: i64) -> Result<(Vec<Call>, i64), ApiError> {
+    pub async fn calls(
+        &self,
+        device: &str,
+        chat: Option<String>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<Call>, i64), ApiError> {
         let device = device.to_owned();
+        let fits = "WHERE device_id = ?1 AND (?2 IS NULL OR caller = ?2 OR group_id = ?2)";
         let read = move |c: &rusqlite::Connection| {
             let total = c
-                .prepare_cached("SELECT count(*) FROM calls WHERE device_id = ?1")?
-                .query_row([&device], |r| r.get(0))?;
-            let sql = format!(
-                "SELECT {CALL} FROM calls WHERE device_id = ?1 ORDER BY started_at DESC, id LIMIT ?2 OFFSET ?3"
-            );
+                .prepare_cached(&format!("SELECT count(*) FROM calls {fits}"))?
+                .query_row(params![device, chat], |r| r.get(0))?;
+            let sql = format!("SELECT {CALL} FROM calls {fits} ORDER BY started_at DESC, id LIMIT ?3 OFFSET ?4");
             let rows = c
                 .prepare_cached(&sql)?
-                .query_map(params![device, limit.clamp(1, 500), offset.max(0)], call)?
+                .query_map(params![device, chat, limit.clamp(1, 500), offset.max(0)], call)?
                 .collect::<rusqlite::Result<_>>()?;
             Ok((rows, total))
         };

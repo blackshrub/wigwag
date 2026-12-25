@@ -5,13 +5,14 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::types::{Address, Key as MessageKey, Media, Sent};
-use super::whatsapp::{DeleteForMe, Edit, MarkRead, PinMessage, React, Revoke, Star};
+use super::types::{Address, Going, Key as MessageKey, Media, Question, Sent};
+use super::whatsapp::{AnswerEvent, DeleteForMe, Edit, MarkRead, PinMessage, React, Revoke, Star, Vote};
 use super::{Context, DONE, Done, Nothing, Op, Scope, Verb, op};
 use crate::access::{Key, NewKey};
 use crate::content::{self, Content, Extras, SendAny};
 use crate::core::{ApiError, Device, Login, Message, NewDevice, NewMessage, STATUS, now};
 use crate::engine::Change;
+use crate::outbox::Which;
 use crate::webhook::Wish;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -21,6 +22,8 @@ struct CreateDevice {
     id: Option<String>,
     /// Where to send the events of this device. More webhooks can be added later.
     webhook: Option<Wish>,
+    /// Go to WhatsApp through this proxy, such as `socks5://user:password@host:1080`.
+    proxy: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -78,18 +81,9 @@ struct FileInfo {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ListMessages {
-    chat: Option<Address>,
-    /// Continue from `next_before` of the page you have.
-    before: Option<i64>,
-    /// 1 to 200, 50 when left out.
-    limit: Option<i64>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-struct Messages {
-    messages: Vec<Message>,
-    next_before: Option<i64>,
+struct ChannelFile {
+    channel: Address,
+    server_id: u64,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -110,6 +104,21 @@ struct EditMessage {
 struct ReactToMessage {
     id: String,
     emoji: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct VoteFor {
+    id: String,
+    /// The answers, written exactly like in the poll. None takes the vote back.
+    options: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AnswerInvitation {
+    id: String,
+    answer: Going,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -168,6 +177,48 @@ async fn target(cx: &Context, id: &str) -> Result<(MessageKey, Message), ApiErro
     Ok((key, m))
 }
 
+/// A poll or an event with what is needed to answer it.
+async fn question(cx: &Context, id: &str) -> Result<(Question, Option<Content>), ApiError> {
+    let (key, m) = target(cx, id).await?;
+    let secret = cx.core.secret_of(&cx.device, id)?;
+    Ok((Question { key, secret, raw: cx.core.raw_message(&cx.device, id)? }, m.content))
+}
+
+async fn vote(cx: &Context, i: VoteFor) -> Result<Sent, ApiError> {
+    let wrong = |text: String| ApiError::new(400, "VALIDATION_ERROR", text);
+    let (question, content) = question(cx, &i.id).await?;
+    let (options, most) = match content {
+        Some(Content::Poll { options, choices, .. }) => (options, choices as usize),
+        Some(Content::Quiz { options, .. }) => (options, 1),
+        _ => return Err(ApiError::new(400, "NOT_A_POLL", "This message is not a poll or a quiz.")),
+    };
+    if let Some(unknown) = i.options.iter().find(|o| !options.contains(o)) {
+        return Err(wrong(format!("options: \"{unknown}\" is not an answer of this poll.")));
+    }
+    // WhatsApp writes 0 for a poll where every answer may be picked.
+    if most > 0 && i.options.len() > most {
+        return Err(wrong(format!("options: this poll takes at most {most}.")));
+    }
+    let sent = cx.core.act(&cx.device, Vote { question, options: i.options.clone() }).await?;
+    cx.core.note_answer(&cx.device, &i.id, &i.options).await?;
+    Ok(sent)
+}
+
+async fn answer_event(cx: &Context, i: AnswerInvitation) -> Result<Sent, ApiError> {
+    let (question, content) = question(cx, &i.id).await?;
+    if !matches!(content, Some(Content::Event { .. })) {
+        return Err(ApiError::new(400, "NOT_AN_EVENT", "This message is not an event."));
+    }
+    let word = match i.answer {
+        Going::Going => "going",
+        Going::NotGoing => "not_going",
+        Going::Maybe => "maybe",
+    };
+    let sent = cx.core.act(&cx.device, AnswerEvent { question, answer: i.answer }).await?;
+    cx.core.note_answer(&cx.device, &i.id, &[word.into()]).await?;
+    Ok(sent)
+}
+
 async fn mark(cx: Context, id: String, played: bool) -> Result<Done, ApiError> {
     let (key, _) = target(&cx, &id).await?;
     if key.from_me {
@@ -201,7 +252,7 @@ async fn forward(cx: &Context, i: Forward) -> Result<Message, ApiError> {
         Content::Image { view_once: true, .. } | Content::Video { view_once: true, .. } => {
             return Err(refuse("A view once message cannot be forwarded."));
         }
-        Content::Other { .. } | Content::Choice { .. } | Content::Album { .. } => {
+        Content::Other { .. } | Content::Choice { .. } | Content::Order { .. } | Content::Album { .. } => {
             return Err(refuse("This kind of message cannot be forwarded. The pictures of an album can, one by one."));
         }
         _ => {}
@@ -262,7 +313,7 @@ fn devices() -> Vec<Op> {
                 if let Some(id) = &i.id {
                     cx.caller.may_use(id)?;
                 }
-                cx.core.add_device(NewDevice { id: i.id, webhook: i.webhook }).await
+                cx.core.add_device(NewDevice { id: i.id, webhook: i.webhook, proxy: i.proxy }).await
             },
         )
         .status(201),
@@ -385,6 +436,18 @@ fn messages() -> Vec<Op> {
         )
         .file(),
         op(
+            "channels.file",
+            Get,
+            "/devices/{device}/channels/{channel}/messages/{server_id}/file",
+            Read,
+            "Download the file of a message in a channel.",
+            |cx, i: ChannelFile| async move {
+                let media = cx.core.channel_file(&cx.device, i.channel, i.server_id).await?;
+                described(&cx, media).await
+            },
+        )
+        .file(),
+        op(
             "messages.reactions",
             Get,
             "/devices/{device}/messages/{id}/reactions",
@@ -404,17 +467,28 @@ fn messages() -> Vec<Op> {
             |cx, i: OneMessage| async move { cx.core.votes(&cx.device, &i.id).await },
         ),
         op(
+            "messages.vote",
+            Put,
+            "/devices/{device}/messages/{id}/vote",
+            Send,
+            "Vote in a poll or a quiz. The options replace an earlier vote.",
+            |cx, i: VoteFor| async move { vote(&cx, i).await },
+        ),
+        op(
+            "messages.answer_event",
+            Put,
+            "/devices/{device}/messages/{id}/answer",
+            Send,
+            "Answer an invitation to an event.",
+            |cx, i: AnswerInvitation| async move { answer_event(&cx, i).await },
+        ),
+        op(
             "messages.list",
             Get,
             "/devices/{device}/messages",
             Read,
-            "List messages, newest first, of one chat or of all.",
-            |cx, i: ListMessages| async move {
-                let limit = i.limit.unwrap_or(50);
-                let (messages, next_before) =
-                    cx.core.messages(&cx.device, i.chat.map(|c| c.0), i.before, limit).await?;
-                Ok(Messages { messages, next_before })
-            },
+            "List messages, newest first, of one chat or of all, with filters and search.",
+            |cx, i: Which| async move { cx.core.messages(&cx.device, i).await },
         ),
         op(
             "messages.get",
@@ -469,7 +543,10 @@ fn messages() -> Vec<Op> {
             "Delete a message on the devices of this number only.",
             |cx, i: DeleteHere| async move {
                 let (key, m) = target(&cx, &i.id).await?;
-                cx.core.act(&cx.device, DeleteForMe { key, sent_at: m.created_at, keep_media: i.keep_media }).await
+                let ask = DeleteForMe { key, sent_at: m.created_at, keep_media: i.keep_media };
+                let done = cx.core.act(&cx.device, ask).await?;
+                cx.core.removed(&cx.device, i.id).await?;
+                Ok(done)
             },
         ),
         op(

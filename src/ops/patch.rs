@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::ApiError;
+use crate::webhook::Wish;
 
 /// The one field next to the fields of the type.
 pub trait Beside {
@@ -83,6 +84,21 @@ impl<T: JsonSchema, B: Beside> JsonSchema for Patch<T, B> {
             schema.insert("required".into(), serde_json::json!([B::NAME]));
         }
         schema
+    }
+}
+
+impl<B> Patch<Wish, B> {
+    /// A new address does not get the secret and headers meant for the old one, unless they are sent again.
+    pub fn webhook(self, known: &Wish) -> Result<Wish, ApiError> {
+        let (secret, headers) = (self.fields.contains_key("secret"), self.fields.contains_key("headers"));
+        let mut wish = self.apply(known)?;
+        if wish.url.trim() != known.url.trim() {
+            wish.secret = wish.secret.filter(|_| secret);
+            if !headers {
+                wish.headers.clear();
+            }
+        }
+        Ok(wish)
     }
 }
 

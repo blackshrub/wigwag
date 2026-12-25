@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use serde_json::{Map, Value, json};
 use whatsapp_rust::Jid;
 use whatsapp_rust::download::{DownloadLimits, Downloadable};
 use whatsapp_rust::prelude::*;
@@ -13,7 +14,7 @@ use whatsapp_rust::waproto::whatsapp::message as part;
 
 use crate::content::{Button, Card, ContactCard, Content, ListRow, ListSection, Place};
 use crate::core::ApiError;
-use crate::ops::types::{Address, Facts, Media};
+use crate::ops::types::{Address, AlbumSize, Facts, Media, Origin};
 
 use super::{Change, Sealed};
 
@@ -21,7 +22,11 @@ macro_rules! media {
     ($m:expr, $facts:expr) => {
         Media {
             mime: $m.mimetype.clone(),
-            facts: Some(Facts { size: $m.file_length.unwrap_or_default(), ..$facts }),
+            facts: Some(Facts {
+                size: $m.file_length.unwrap_or_default(),
+                sha256: encoded($m.file_sha256.as_ref()),
+                ..$facts
+            }),
             ..Media::default()
         }
     };
@@ -87,7 +92,8 @@ fn interactive(m: &part::InteractiveMessage) -> Content {
         InteractiveMessage::{CarouselMessage, NativeFlowMessage},
         header::Media as Inside,
     };
-    let text = m.body.as_option().and_then(|b| b.text.clone()).unwrap_or_default();
+    let body = || m.body.as_option().and_then(|b| b.text.clone()).unwrap_or_default();
+    let text = body();
     let footer = m.footer.as_option().and_then(|f| f.text.clone());
     let title = m.header.as_option().and_then(|h| h.title.clone());
     if let Some(CarouselMessage(swipe)) = &m.interactive_message {
@@ -126,9 +132,9 @@ fn interactive(m: &part::InteractiveMessage) -> Content {
                             .collect(),
                     })
                     .collect();
-                let body = m.body.as_option().and_then(|b| b.text.clone()).unwrap_or_default();
-                return Content::List { text: body, button: get("title"), sections, title, footer };
+                return Content::List { text: body(), button: get("title"), sections, title, footer };
             }
+            Some("send_location") => return Content::LocationRequest { text: body(), footer },
             Some("cta_url") => Button::Url { text, url: get("url") },
             Some("cta_call") => Button::Call { text, phone: get("phone_number") },
             Some("cta_copy") => Button::Copy { text, code: get("copy_code") },
@@ -243,6 +249,18 @@ pub(super) fn content(whole: &wa::Message) -> Content {
     if m.request_phone_number_message.as_option().is_some() {
         return Content::PhoneRequest {};
     }
+    if let Some(o) = m.order_message.as_option() {
+        return Content::Order {
+            order: o.order_id.clone().unwrap_or_default(),
+            token: o.token.clone().unwrap_or_default(),
+            title: o.order_title.clone(),
+            text: o.message.clone(),
+            items: o.item_count,
+            total_1000: o.total_amount1000,
+            currency: o.total_currency_code.clone(),
+            seller: o.seller_jid.clone(),
+        };
+    }
     if let Some(p) = m.product_message.as_option() {
         let product = p.product.as_option().cloned().unwrap_or_default();
         return Content::Product {
@@ -279,7 +297,8 @@ pub(super) fn content(whole: &wa::Message) -> Content {
     }
     if let Some(r) = m.list_response_message.as_option() {
         let id = r.single_select_reply.as_option().and_then(|s| s.selected_row_id.clone());
-        return Content::Choice { id: id.unwrap_or_default(), text: r.title.clone().unwrap_or_default() };
+        let text = r.title.clone().unwrap_or_default();
+        return choice("list", id, text, r.description.clone());
     }
     if let Some(r) = m.buttons_response_message.as_option() {
         use part::buttons_response_message::Response::SelectedDisplayText;
@@ -287,11 +306,11 @@ pub(super) fn content(whole: &wa::Message) -> Content {
             Some(SelectedDisplayText(text)) => text.clone(),
             _ => String::new(),
         };
-        return Content::Choice { id: r.selected_button_id.clone().unwrap_or_default(), text };
+        return choice("buttons", r.selected_button_id.clone(), text, None);
     }
     if let Some(r) = m.template_button_reply_message.as_option() {
         let text = r.selected_display_text.clone().unwrap_or_default();
-        return Content::Choice { id: r.selected_id.clone().unwrap_or_default(), text };
+        return choice("template", r.selected_id.clone(), text, None);
     }
     if let Some(r) = m.interactive_response_message.as_option() {
         use part::interactive_response_message::InteractiveResponseMessage::NativeFlowResponseMessage;
@@ -301,7 +320,7 @@ pub(super) fn content(whole: &wa::Message) -> Content {
         };
         let params: serde_json::Value = serde_json::from_str(&params).unwrap_or_default();
         let text = r.body.as_option().and_then(|b| b.text.clone()).unwrap_or_default();
-        return Content::Choice { id: params["id"].as_str().unwrap_or_default().into(), text };
+        return choice("interactive", params["id"].as_str().map(str::to_owned), text, None);
     }
     match m.text_content() {
         Some(text) => Content::Text { text: text.into(), link_preview: false },
@@ -348,6 +367,71 @@ pub(super) fn change(whole: &wa::Message) -> Option<Change> {
     (empty && matches!(content(whole), Content::Other { .. })).then_some(Change::Nothing)
 }
 
+fn choice(from: &str, id: Option<String>, text: String, description: Option<String>) -> Content {
+    let (id, description) = (id.unwrap_or_default(), description.filter(|d| !d.is_empty()));
+    Content::Choice { id, text, description, from: from.into() }
+}
+
+/// The ad, the album and the forwarding around a message. Nothing when there is none of it.
+pub(super) fn origin(whole: &wa::Message) -> Option<Origin> {
+    let mut out = Origin::default();
+    let fill = |to: &mut Map<String, Value>, fields: Value| {
+        // Protobuf leaves unset what is empty, and so do we.
+        let set = |v: &Value| !(v.is_null() || *v == json!("") || *v == json!(0));
+        if let Value::Object(fields) = fields {
+            to.extend(fields.into_iter().filter(|(_, v)| set(v)));
+        }
+    };
+    if let Some(c) = whole.context_info() {
+        if let Some(ad) = c.external_ad_reply.as_option() {
+            fill(
+                &mut out.referral,
+                json!({
+                    "ctwa_clid": ad.ctwa_clid, "source_url": ad.source_url, "source_id": ad.source_id, "ref": ad.r#ref,
+                    "source_app": ad.source_app, "source_type": ad.source_type, "ad_title": ad.title, "ad_body": ad.body,
+                    "media_type": ad.media_type.map(|t| format!("{t:?}")), "media_url": ad.media_url,
+                    "thumbnail_url": ad.thumbnail_url, "original_image_url": ad.original_image_url,
+                    "show_ad_attribution": ad.show_ad_attribution, "contains_auto_reply": ad.contains_auto_reply,
+                    "automated_greeting_message_shown": ad.automated_greeting_message_shown,
+                    "greeting_message_body": ad.greeting_message_body, "click_to_whatsapp_call": ad.click_to_whatsapp_call,
+                    "ad_type": ad.ad_type.map(|t| format!("{t:?}")),
+                }),
+            );
+        }
+        let data = c.conversion_data.as_ref().filter(|d| !d.is_empty()).map(|d| STANDARD.encode(d));
+        fill(
+            &mut out.conversion,
+            json!({
+                "conversion_source": c.conversion_source, "conversion_data": data,
+                "conversion_delay_seconds": c.conversion_delay_seconds,
+                "entry_point_conversion_source": c.entry_point_conversion_source,
+                "entry_point_conversion_app": c.entry_point_conversion_app,
+                "entry_point_conversion_delay_seconds": c.entry_point_conversion_delay_seconds,
+                "entry_point_conversion_external_source": c.entry_point_conversion_external_source,
+                "entry_point_conversion_external_medium": c.entry_point_conversion_external_medium,
+            }),
+        );
+        out.forwarded = c.is_forwarded.unwrap_or(false);
+        out.forwarding_score = c.forwarding_score.filter(|n| *n > 0);
+        out.expiration = c.expiration.filter(|n| *n > 0);
+        out.quoted_body = c.quoted_message.as_option().and_then(|q| content(q).text().map(str::to_owned));
+        out.replied_to_sender = c.participant.clone().filter(|_| c.stanza_id.is_some());
+    }
+    let about = whole.message_context_info.as_option().and_then(|c| c.message_association.as_option());
+    if let Some(link) =
+        about.filter(|a| a.association_type == Some(wa::message_association::AssociationType::MEDIA_ALBUM))
+    {
+        out.album_id = link.parent_message_key.as_option().and_then(|k| k.id.clone());
+    }
+    if let Some(a) = whole.get_base_message().album_message.as_option() {
+        out.album = Some(AlbumSize {
+            expected_image_count: a.expected_image_count.unwrap_or_default(),
+            expected_video_count: a.expected_video_count.unwrap_or_default(),
+        });
+    }
+    (out != Origin::default()).then_some(out)
+}
+
 pub(super) fn reply_to(whole: &wa::Message) -> (Option<String>, Vec<Address>) {
     let Some(context) = whole.context_info() else { return (None, Vec::new()) };
     (context.stanza_id.clone(), context.mentioned_jid.iter().cloned().map(Address).collect())
@@ -385,13 +469,15 @@ pub(super) async fn download(client: &Client, raw: &[u8], to: PathBuf) -> Result
     })
 }
 
+/// What the answers to a poll or an event are encrypted with.
+pub(super) fn secret(raw: &[u8]) -> Option<Vec<u8>> {
+    wa::Message::decode_from_slice(raw).ok()?.message_context_info.as_option()?.message_secret.clone()
+}
+
 pub(super) async fn unseal(client: &Client, vote: Sealed) -> Option<Vec<String>> {
     use whatsapp_rust::wacore::event::decrypt_event_response_with_secret;
     use whatsapp_rust::wacore::poll::{PollVoteCiphertext, compute_option_hash};
-    let kept = || {
-        let whole = wa::Message::decode_from_slice(vote.raw.as_deref()?).ok()?;
-        whole.message_context_info.as_option()?.message_secret.clone()
-    };
+    let kept = || secret(vote.raw.as_deref()?);
     let secret = vote.secret.as_ref().and_then(|s| hex::decode(s).ok()).or_else(kept)?;
     let own = || [client.pn(), client.lid()].into_iter().flatten().map(|j| j.to_non_ad()).collect();
     let authors: Vec<Jid> = match &vote.author {

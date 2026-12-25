@@ -16,7 +16,9 @@ use crate::core::ApiError;
 use crate::ops::whatsapp::Action;
 
 use super::world::World;
-use super::{Engine, Inbound, Link, LinkEvent, Outgoing, Past, PastChat, Sealed, SendFailure, Sink};
+use super::{
+    Engine, Inbound, Link, LinkEvent, Outgoing, Passkey, Past, PastChat, Proxy, Reach, Sealed, SendFailure, Sink,
+};
 
 #[derive(Default)]
 pub struct Fake {
@@ -76,7 +78,19 @@ impl Engine for Fake {
         Ok(self.next.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
-    async fn open(&self, device: &str, session: i32, sink: Arc<dyn Sink>) -> Result<Arc<dyn Link>> {
+    async fn reach(&self, proxy: Option<&Proxy>) -> Reach {
+        let refused = proxy.is_some_and(|p| p.whole().contains("unreachable"));
+        let error = refused.then(|| "connection refused".to_owned());
+        Reach { reachable: !refused, status: (!refused).then_some(200), took_ms: 1, error }
+    }
+
+    async fn open(
+        &self,
+        device: &str,
+        session: i32,
+        _proxy: Option<&Proxy>,
+        sink: Arc<dyn Sink>,
+    ) -> Result<Arc<dyn Link>> {
         let link = Arc::new(FakeLink {
             device: device.into(),
             jid: format!("62800000{session:04}@s.whatsapp.net"),
@@ -160,6 +174,7 @@ impl Link for FakeLink {
                         ids: vec![id.clone()],
                         chat: chat.clone(),
                         from: chat.clone(),
+                        lid: None,
                         read,
                         at: crate::core::now(),
                     };
@@ -184,6 +199,8 @@ impl Link for FakeLink {
                 change: None,
                 reply_to: None,
                 mentions: vec![],
+                sender_lid: None,
+                origin: None,
                 raw: None,
                 at,
             };
@@ -196,6 +213,19 @@ impl Link for FakeLink {
 
     async fn pair_code(&self, _phone: &str) -> Result<String> {
         Ok("DEMO2345".into())
+    }
+
+    async fn answer_passkey(&self, _answer: Vec<u8>, _credential: Vec<u8>) -> Result<()> {
+        let (sink, device) = (self.sink.clone(), self.device.clone());
+        let compare = Passkey::Compare { code: "DEMO-2345".into(), known: false };
+        tokio::spawn(async move { sink.event(&device, LinkEvent::Passkey(compare)).await });
+        Ok(())
+    }
+
+    async fn confirm_passkey(&self) -> Result<()> {
+        let (sink, device, jid) = (self.sink.clone(), self.device.clone(), self.jid.clone());
+        tokio::spawn(async move { sink.event(&device, LinkEvent::Online { jid, name: "Demo".into() }).await });
+        Ok(())
     }
 
     async fn logout(&self) {}

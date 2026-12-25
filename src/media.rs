@@ -18,7 +18,7 @@ use crate::core::ApiError;
 use crate::ops::types::Media;
 
 /// WhatsApp takes documents up to 2 GB. A gateway that fetches them for others needs a lower bound.
-const LARGEST: u64 = 512 * 1024 * 1024;
+pub(crate) const LARGEST: u64 = 512 * 1024 * 1024;
 
 fn bad(message: impl Into<String>) -> ApiError {
     ApiError::new(400, "MEDIA_INVALID", message)

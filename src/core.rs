@@ -1,7 +1,7 @@
 //! Devices and number health.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
@@ -15,7 +15,8 @@ use tokio::sync::{Notify, broadcast};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::access::Access;
-use crate::engine::{Engine, Inbound, Link, LinkEvent, Sink};
+use crate::engine::{Engine, Inbound, Link, LinkEvent, Passkey, Proxy, Reach, Sink};
+use crate::health::{Counts, Health};
 use crate::media::MediaStore;
 use crate::ops::whatsapp::Act;
 use crate::outbox::{ACCEPTED, DELIVERED, READ, run_queue};
@@ -44,6 +45,14 @@ impl ApiError {
     }
 }
 
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
         tracing::error!(error = %format!("{e:#}"), "request failed");
@@ -65,6 +74,8 @@ pub struct Settings {
     pub answer_within: i64,
     /// Hosts inside the own network that files may be fetched from, such as `minio`.
     pub media_hosts: Vec<String>,
+    /// The proxy of every device that has none of its own.
+    pub proxy: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -82,6 +93,7 @@ pub struct Device {
 #[derive(Debug, Default)]
 pub struct NewDevice {
     pub id: Option<String>,
+    pub proxy: Option<String>,
     pub webhook: Option<webhook::Wish>,
 }
 
@@ -103,6 +115,24 @@ pub struct Qr {
     pub expires_at: i64,
 }
 
+/// Where linking with a passkey stands.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PasskeyStep {
+    /// `none`, `awaiting_response` or `awaiting_confirmation`.
+    pub status: &'static str,
+    /// The options for `navigator.credentials.get()` in the browser, on a page of web.whatsapp.com.
+    pub challenge: Option<Value>,
+    /// Compare it with the phone.
+    pub code: Option<String>,
+    /// True when WhatsApp needs no comparison.
+    pub skip_code: bool,
+    /// Why the last try failed.
+    pub error: Option<String>,
+}
+
+const NO_PASSKEY: PasskeyStep =
+    PasskeyStep { status: "none", challenge: None, code: None, skip_code: false, error: None };
+
 pub enum Login {
     Scan(Qr),
     AlreadyLinked,
@@ -113,7 +143,40 @@ pub(crate) struct Line {
     pub(crate) link: tokio::sync::Mutex<Option<Arc<dyn Link>>>,
     pub(crate) online: AtomicBool,
     qr: Mutex<Option<Qr>>,
+    passkey: Mutex<PasskeyStep>,
+    /// Counts the connections, so that news from an earlier one is not taken for news from this one.
+    turn: AtomicU64,
     pub(crate) wake: Notify,
+    pub(crate) counts: Counts,
+}
+
+impl Line {
+    pub(crate) fn passkey(&self) -> PasskeyStep {
+        self.passkey.lock().unwrap().clone()
+    }
+}
+
+/// What one connection reports to. Closing a connection takes a moment, and the next one may be open by then.
+struct Ear {
+    core: Arc<Core>,
+    line: Weak<Line>,
+    turn: u64,
+}
+
+#[async_trait]
+impl Sink for Ear {
+    async fn event(&self, device: &str, event: LinkEvent) {
+        use LinkEvent::{Offline, Online, Passkey, Qr, QrExpired};
+        let own = matches!(event, Online { .. } | Offline { .. } | Qr { .. } | QrExpired | Passkey(_));
+        let current = self.line.upgrade().is_some_and(|l| l.turn.load(Ordering::Relaxed) == self.turn);
+        if current || !own {
+            self.core.event(device, event).await;
+        }
+    }
+
+    async fn inbound(&self, device: &str, batch: Vec<Inbound>) -> Result<()> {
+        self.core.inbound(device, batch).await
+    }
 }
 
 pub struct Core {
@@ -123,8 +186,12 @@ pub struct Core {
     pub(crate) webhooks: Arc<Webhooks>,
     /// Wakes the clock that starts schedules and blasts.
     pub(crate) clock: Arc<Notify>,
+    /// Wakes the renewal of live channels.
+    pub(crate) live_due: Arc<Notify>,
+    pub(crate) health: Health,
     pub media: MediaStore,
     pub access: Access,
+    proxy: Option<Proxy>,
     engine: Arc<dyn Engine>,
     lines: RwLock<HashMap<String, Arc<Line>>>,
     notices: broadcast::Sender<Arc<Notice>>,
@@ -160,6 +227,7 @@ impl Core {
     pub async fn start(store: Store, engine: Arc<dyn Engine>, settings: Settings) -> Result<Arc<Self>> {
         let access = Access::open(&store, &settings.owner_secrets).await?;
         let media = MediaStore::open(store.folder.join("media"), settings.media_hosts.clone())?;
+        let proxy = settings.proxy.as_deref().map(Proxy::parse).transpose()?;
         let wanted = settings.clone();
         let webhooks = Arc::new(store.read(move |c| Webhooks::open(c, &wanted)).await?);
         let core = Arc::new_cyclic(|me| Self {
@@ -170,6 +238,9 @@ impl Core {
             hooks_due: Notify::new(),
             webhooks,
             clock: Arc::default(),
+            live_due: Arc::default(),
+            health: Health::default(),
+            proxy,
             engine,
             lines: RwLock::default(),
             notices: broadcast::channel(4096).0,
@@ -191,6 +262,7 @@ impl Core {
         }
         tokio::spawn(webhook::deliver(core.clone()));
         tokio::spawn(crate::schedule::run_clock(Arc::downgrade(&core)));
+        tokio::spawn(crate::live::run(Arc::downgrade(&core)));
         Ok(core)
     }
 
@@ -212,7 +284,10 @@ impl Core {
             link: tokio::sync::Mutex::new(None),
             online: AtomicBool::new(false),
             qr: Mutex::new(None),
+            passkey: Mutex::new(NO_PASSKEY),
+            turn: AtomicU64::new(0),
             wake: Notify::new(),
+            counts: Counts::default(),
         });
         self.lines.write().unwrap().insert(id.into(), line.clone());
         tokio::spawn(run_queue(self.me.clone(), id.into(), Arc::downgrade(&line)));
@@ -272,12 +347,77 @@ impl Core {
         serde_json::from_value(answer).map_err(|e| anyhow::Error::from(e).context(name).into())
     }
 
-    async fn connect(&self, id: &str, line: &Line) -> Result<()> {
+    async fn connect(&self, id: &str, line: &Arc<Line>) -> Result<(), ApiError> {
         let mut link = line.link.lock().await;
         if link.is_none() {
-            *link = Some(self.engine.open(id, line.session, self.arc()).await?);
+            let turn = line.turn.fetch_add(1, Ordering::Relaxed) + 1;
+            let ear = Ear { core: self.arc(), line: Arc::downgrade(line), turn };
+            let proxy = self.proxy(id)?;
+            *link = Some(self.engine.open(id, line.session, proxy.as_ref(), Arc::new(ear)).await?);
         }
         Ok(())
+    }
+
+    /// The proxy set for this device alone.
+    pub(crate) fn own_proxy(&self, id: &str) -> Result<Option<Proxy>, ApiError> {
+        let sql = "SELECT proxy FROM devices WHERE id = ?1";
+        let own: Option<String> = self.store.read_now(|c| c.query_row(sql, [id], |r| r.get(0)))?;
+        own.as_deref().map(Proxy::parse).transpose()
+    }
+
+    /// The proxy a device goes through.
+    pub(crate) fn proxy(&self, id: &str) -> Result<Option<Proxy>, ApiError> {
+        Ok(self.own_proxy(id)?.or_else(|| self.proxy.clone()))
+    }
+
+    pub(crate) async fn reach(&self, proxy: Option<&Proxy>) -> Reach {
+        self.engine.reach(proxy).await
+    }
+
+    pub(crate) async fn set_proxy(&self, id: &str, proxy: Option<&str>) -> Result<bool, ApiError> {
+        let line = self.line(id)?;
+        let proxy = proxy.filter(|p| !p.trim().is_empty()).map(Proxy::parse).transpose()?;
+        let (row, address) = (id.to_owned(), proxy.map(|p| p.whole().to_owned()));
+        let sql = "UPDATE devices SET proxy = ?2 WHERE id = ?1 AND proxy IS NOT ?2";
+        let changed = self.store.write(move |c| c.execute(sql, params![row, address])).await? > 0;
+        let open = line.link.lock().await.is_some();
+        if changed && open {
+            self.reconnect(id).await?;
+        }
+        Ok(changed && open)
+    }
+
+    /// Closes the connection and opens a new one.
+    pub async fn reconnect(&self, id: &str) -> Result<(), ApiError> {
+        let line = self.line(id)?;
+        if let Some(link) = line.link.lock().await.take() {
+            link.stop().await;
+        }
+        *line.qr.lock().unwrap() = None;
+        *line.passkey.lock().unwrap() = NO_PASSKEY;
+        if line.online.swap(false, Ordering::Relaxed) {
+            self.device_event(id, "device.disconnected", json!({ "reason": "reconnect" })).await?;
+        }
+        self.connect(id, &line).await
+    }
+
+    /// The connection, when linking waits for this step.
+    async fn linking(&self, id: &str, status: &str) -> Result<Arc<dyn Link>, ApiError> {
+        let line = self.line(id)?;
+        let link = line.link.lock().await.clone().filter(|_| line.passkey().status == status);
+        link.ok_or_else(|| ApiError::new(409, "NO_PASSKEY_STEP", "Linking does not wait for this step now."))
+    }
+
+    pub(crate) async fn answer_passkey(&self, id: &str, answer: Vec<u8>, credential: Vec<u8>) -> Result<(), ApiError> {
+        let link = self.linking(id, "awaiting_response").await?;
+        let refused = |e| ApiError::new(409, "PASSKEY_REFUSED", format!("WhatsApp did not take the passkey: {e}"));
+        link.answer_passkey(answer, credential).await.map_err(refused)
+    }
+
+    pub(crate) async fn confirm_passkey(&self, id: &str) -> Result<(), ApiError> {
+        let link = self.linking(id, "awaiting_confirmation").await?;
+        let refused = |e| ApiError::new(409, "PASSKEY_REFUSED", format!("WhatsApp did not take the code: {e}"));
+        link.confirm_passkey().await.map_err(refused)
     }
 
     pub async fn add_device(&self, new: NewDevice) -> Result<Device, ApiError> {
@@ -291,13 +431,15 @@ impl Core {
         if let Some(webhook) = &new.webhook {
             webhook::check(webhook)?;
         }
+        let proxy = new.proxy.as_deref().filter(|p| !p.trim().is_empty()).map(Proxy::parse).transpose()?;
+        let proxy = proxy.map(|p| p.whole().to_owned());
         let session = self.engine.create().await?;
         let row = id.clone();
         self.store
             .write(move |c| {
                 c.execute(
-                    "INSERT INTO devices (id, session, created_at) VALUES (?1, ?2, ?3)",
-                    params![row, session, now()],
+                    "INSERT INTO devices (id, session, proxy, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![row, session, proxy, now()],
                 )
             })
             .await?;
@@ -419,7 +561,8 @@ impl Core {
     async fn restrict(&self, device: &str, until: Option<i64>, reason: Option<String>) -> Result<()> {
         let (row, hooks) = (device.to_owned(), self.webhooks.clone());
         let until = reason.is_some().then(|| until.unwrap_or(now() + PROBE_AFTER));
-        let payload = json!({ "is_active": reason.is_some(), "time_enforcement_ends": until, "reason": reason });
+        let payload =
+            json!({ "is_active": reason.is_some(), "ends_at": until.map(webhook::rfc3339), "reason": reason });
         let body = payload.clone();
         self.store
             .write(move |c| {
@@ -477,23 +620,49 @@ impl Core {
                     })
                     .await?;
                 *line.qr.lock().unwrap() = None;
+                *line.passkey.lock().unwrap() = NO_PASSKEY;
                 line.online.store(true, Ordering::Relaxed);
                 line.wake.notify_one();
+                self.renew_live(device).await?;
                 self.device_event(device, "device.connected", json!({ "jid": jid, "name": name })).await?;
             }
             LinkEvent::Offline { reason } => {
                 if line.online.swap(false, Ordering::Relaxed) {
-                    self.device_event(device, "device.disconnected", json!({ "reason": reason })).await?;
+                    self.device_event(
+                        device,
+                        "device.disconnected",
+                        json!({ "reason": reason, "auto_reconnect": true }),
+                    )
+                    .await?;
                 }
             }
-            LinkEvent::LoggedOut { reason } => {
+            LinkEvent::Banned { code, reason, seconds } => {
+                line.online.store(false, Ordering::Relaxed);
+                let until = now() + seconds as i64;
+                self.restrict(device, Some(until), Some(format!("temporary ban: {reason}"))).await?;
+                let data = json!({
+                    "code": code, "reason": reason, "expires_in_seconds": seconds, "expires_at": webhook::rfc3339(until),
+                });
+                self.device_event(device, "device.temporary_ban", data).await?;
+                let (core, device) = (self.arc(), device.to_owned());
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(seconds)).await;
+                    let away = core.line(&device).is_ok_and(|line| !line.online.load(Ordering::Relaxed));
+                    if away && let Err(e) = core.reconnect(&device).await {
+                        tracing::warn!(device, error = e.message, "could not connect after the ban ended");
+                    }
+                });
+            }
+            LinkEvent::Removed { id } => self.removed(device, id).await?,
+            LinkEvent::LoggedOut { reason, code, on_connect } => {
                 line.online.store(false, Ordering::Relaxed);
                 if let Some(link) = line.link.lock().await.take() {
                     link.stop().await;
                 }
                 let row = device.to_owned();
                 self.store.write(move |c| c.execute("UPDATE devices SET jid = NULL WHERE id = ?1", [row])).await?;
-                self.device_event(device, "device.logged_out", json!({ "reason": reason })).await?;
+                let data = json!({ "reason": reason, "code": code, "on_connect": on_connect });
+                self.device_event(device, "device.logged_out", data).await?;
             }
             LinkEvent::Outdated => {
                 line.online.store(false, Ordering::Relaxed);
@@ -520,11 +689,20 @@ impl Core {
                 self.fail(device, &id, "WA_REFUSED", &format!("WhatsApp refused the message with code {code}."))
                     .await?;
             }
-            LinkEvent::Receipt { ids, chat, from, read, at } => {
+            LinkEvent::Receipt { ids, chat, from, lid, read, at } => {
                 let kind = if read { "read" } else { "delivered" };
-                let payload = json!({
-                    "ids": ids, "chat_id": chat, "from": from, "receipt_type": kind, "at": webhook::rfc3339(at),
+                let means = if read {
+                    "the user opened the chat and saw the message."
+                } else {
+                    "means the message was delivered to the device (but the user might not have noticed)."
+                };
+                let mut payload = json!({
+                    "ids": ids, "chat_id": chat, "from": from, "sender_display_name": self.shown(device, &from),
+                    "receipt_type": kind, "receipt_type_description": means, "at": webhook::rfc3339(at),
                 });
+                if let Some(lid) = lid {
+                    payload["from_lid"] = lid.into();
+                }
                 let to = if read { READ } else { DELIVERED };
                 self.advance(device, ids, to, Some(("message.ack", payload))).await?;
             }
@@ -537,17 +715,43 @@ impl Core {
                 }
                 self.device_event(device, "presence", data).await?;
             }
-            LinkEvent::Typing { chat, who, state } => {
-                let name = self.name_of(device, &who).unwrap_or_default();
+            LinkEvent::Typing { chat, who, lid, state } => {
+                let name = self.shown(device, &who);
                 let media = if state == "recording" { "audio" } else { "" };
                 let state = if state == "recording" { "composing" } else { state };
-                let data = json!({
+                let mut data = json!({
                     "from": who, "sender_display_name": name, "chat_id": chat, "state": state, "media": media,
                     "is_group": chat.ends_with("@g.us"),
                 });
+                if let Some(lid) = lid {
+                    data["from_lid"] = lid.into();
+                }
                 self.device_event(device, "chat_presence", data).await?;
             }
-            LinkEvent::Group { event, data } => self.device_event(device, event, data).await?,
+            LinkEvent::Group { event, data }
+            | LinkEvent::Channel { event, data }
+            | LinkEvent::Label { event, data } => {
+                self.device_event(device, event, data).await?;
+            }
+            LinkEvent::Passkey(news) => {
+                let step = match news {
+                    Passkey::Asked(options) => PasskeyStep {
+                        status: "awaiting_response",
+                        challenge: serde_json::from_str(&options).ok(),
+                        ..NO_PASSKEY
+                    },
+                    Passkey::Compare { code, known } => PasskeyStep {
+                        status: "awaiting_confirmation",
+                        code: Some(code),
+                        skip_code: known,
+                        ..NO_PASSKEY
+                    },
+                    Passkey::Failed(error) => PasskeyStep { error: Some(error), ..NO_PASSKEY },
+                };
+                let data = json!({ "status": step.status, "code": step.code, "error": step.error });
+                *line.passkey.lock().unwrap() = step;
+                self.device_event(device, "device.passkey", data).await?;
+            }
             LinkEvent::Call(news) => self.call_news(device, news).await?,
             LinkEvent::People(people) => self.learn_people(device, people).await?,
             LinkEvent::Chat { chat, change } => self.apply_echo(device, Echo::Chat(chat, change)).await?,

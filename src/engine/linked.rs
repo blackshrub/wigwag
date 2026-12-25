@@ -11,23 +11,25 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use whatsapp_rust::http::{HttpClient, UreqHttpClient};
 use whatsapp_rust::pair_code::PairCodeOptions;
+use whatsapp_rust::passkey::Assertion;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::store::{SqliteDatabase, SqliteDatabaseConfig};
 use whatsapp_rust::types::events::{Event, EventKind, InboundMessage};
-use whatsapp_rust::types::message::EditAttribute;
+use whatsapp_rust::types::message::{EditAttribute, MessageSource};
 use whatsapp_rust::types::presence::ReceiptType;
 use whatsapp_rust::version::fetch_latest_app_version;
 use whatsapp_rust::wacore::version::WA_WEB_VERSION_STR;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{InboundDurabilityHook, Jid};
+use whatsapp_rust_tokio_transport::TokioWebSocketTransportFactory;
 
 use crate::core::ApiError;
 use crate::ops::whatsapp::Action;
 
 use super::compose::{Uploaded, compose};
-use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Sealed, SendFailure, Sink};
+use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Proxy, Sealed, SendFailure, Sink};
 
-const WATCHED: [EventKind; 25] = [
+const WATCHED: [EventKind; 31] = [
     EventKind::PairingQrCode,
     EventKind::PairingQrCodesExhausted,
     EventKind::Connected,
@@ -53,6 +55,12 @@ const WATCHED: [EventKind; 25] = [
     EventKind::MarkChatAsReadUpdate,
     EventKind::ClearChatUpdate,
     EventKind::DeleteChatUpdate,
+    EventKind::PairPasskeyRequest,
+    EventKind::PairPasskeyConfirmation,
+    EventKind::PairPasskeyError,
+    EventKind::NewsletterLiveUpdate,
+    EventKind::LabelEditUpdate,
+    EventKind::LabelAssociationUpdate,
 ];
 
 type Version = (u32, u32, u32);
@@ -114,7 +122,7 @@ pub async fn check(folder: &Path, wait: Duration) -> Result<Check> {
     }
     let started = Instant::now();
     let (tx, mut events) = mpsc::unbounded_channel();
-    let link = engine.open("check", engine.create().await?, Arc::new(Probe(tx))).await?;
+    let link = engine.open("check", engine.create().await?, None, Arc::new(Probe(tx))).await?;
     let answer = tokio::time::timeout(wait, events.recv()).await;
     link.stop().await;
     match answer {
@@ -178,9 +186,17 @@ pub(super) fn read(raw: Raw) -> Option<Inbound> {
         change,
         reply_to,
         mentions,
+        sender_lid: None,
+        origin: super::read::origin(raw.body),
         raw: Some(raw.body.encode_to_vec()),
         at: raw.at,
     })
+}
+
+/// The hidden id of the writer, when WhatsApp names it.
+pub(super) fn hidden(source: &MessageSource) -> Option<String> {
+    let both = [Some(&source.sender), source.sender_alt.as_ref()];
+    both.into_iter().flatten().map(|id| id.to_non_ad().to_string()).find(|id| id.ends_with("@lid"))
 }
 
 fn inbound(m: &InboundMessage) -> Inbound {
@@ -201,6 +217,8 @@ fn inbound(m: &InboundMessage) -> Inbound {
         change,
         reply_to,
         mentions,
+        sender_lid: hidden(source),
+        origin: super::read::origin(&m.message),
         raw: Some(m.message.encode_to_vec()),
         at: m.info.timestamp.as_secs(),
     }
@@ -226,7 +244,9 @@ fn translate(event: &Event, client: &Client) -> Option<LinkEvent> {
             LinkEvent::Online { jid: client.pn()?.to_non_ad().to_string(), name: client.push_name() }
         }
         Event::Disconnected(d) => LinkEvent::Offline { reason: format!("{:?}", d.reason) },
-        Event::LoggedOut(l) => LinkEvent::LoggedOut { reason: format!("{:?}", l.reason) },
+        Event::LoggedOut(l) => {
+            LinkEvent::LoggedOut { reason: format!("{:?}", l.reason), code: l.reason.code(), on_connect: l.on_connect }
+        }
         Event::ClientOutdated(_) => LinkEvent::Outdated,
         Event::ServerAck(a) if a.class.as_deref() == Some("message") => {
             LinkEvent::Ack { id: a.id.clone(), refused: a.error.clone() }
@@ -235,6 +255,7 @@ fn translate(event: &Event, client: &Client) -> Option<LinkEvent> {
             ids: r.message_ids.iter().map(ToString::to_string).collect(),
             chat: person(&r.source.chat, r.source.sender_alt.as_ref().filter(|_| !r.source.is_group)),
             from: person(&r.source.sender, r.source.sender_alt.as_ref()),
+            lid: hidden(&r.source),
             read: matches!(r.r#type, ReceiptType::Read),
             at: r.timestamp.as_secs(),
         },
@@ -246,10 +267,9 @@ fn translate(event: &Event, client: &Client) -> Option<LinkEvent> {
                 reason: active.then_some(kind),
             }
         }
-        Event::TemporaryBan(b) => LinkEvent::Restricted {
-            until: Some(crate::core::now() + b.expire.as_secs() as i64),
-            reason: Some(format!("temporary ban: {:?}", b.code)),
-        },
+        Event::TemporaryBan(b) => {
+            LinkEvent::Banned { code: b.code.code(), reason: b.code.to_string(), seconds: b.expire.as_secs() }
+        }
         other => return super::news::translate(other),
     })
 }
@@ -260,15 +280,27 @@ impl Engine for Linked {
         Ok(self.db.create_device().await?.device_id())
     }
 
-    async fn open(&self, device: &str, session: i32, sink: Arc<dyn Sink>) -> Result<Arc<dyn Link>> {
+    async fn open(
+        &self,
+        device: &str,
+        session: i32,
+        proxy: Option<&Proxy>,
+        sink: Arc<dyn Sink>,
+    ) -> Result<Arc<dyn Link>> {
         let durable = Durable { device: device.into(), sink: sink.clone() };
         let device: Arc<str> = device.into();
         let mut builder = Bot::builder();
         if let Some(version) = *self.version.lock().unwrap() {
             builder = builder.with_version(version);
         }
+        let mut http = self.http.clone();
+        if let Some(proxy) = proxy {
+            http = Arc::new(proxy.http()?);
+            let way = TokioWebSocketTransportFactory::new().with_dialer(proxy.clone());
+            builder = builder.with_transport_factory(way);
+        }
         let bot = builder
-            .with_http_client_arc(self.http.clone())
+            .with_http_client_arc(http)
             .with_backend(self.db.store(session))
             .with_inbound_durability_hook(durable)
             .on_event_for(&WATCHED, move |event, client| {
@@ -350,6 +382,14 @@ impl Link for Session {
     async fn pair_code(&self, phone: &str) -> Result<String> {
         let options = PairCodeOptions { phone_number: phone.into(), ..Default::default() };
         self.client.pair_with_code(options).await.map_err(|e| anyhow!("{e}"))
+    }
+
+    async fn answer_passkey(&self, answer: Vec<u8>, credential: Vec<u8>) -> Result<()> {
+        self.client.send_passkey_response(Assertion::new(answer, credential)).await.map_err(|e| anyhow!("{e}"))
+    }
+
+    async fn confirm_passkey(&self) -> Result<()> {
+        self.client.send_passkey_confirmation().await.map_err(|e| anyhow!("{e}"))
     }
 
     async fn logout(&self) {

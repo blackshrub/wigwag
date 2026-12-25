@@ -49,7 +49,7 @@ static SAMPLES: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
     dir
 });
 
-fn sample(name: &str) -> Vec<u8> {
+pub fn sample(name: &str) -> Vec<u8> {
     std::fs::read(SAMPLES.path().join(name)).unwrap()
 }
 
@@ -324,6 +324,8 @@ pub fn received(id: &str, content: Content, change: Option<Change>) -> Inbound {
         change,
         reply_to: None,
         mentions: Vec::new(),
+        sender_lid: None,
+        origin: None,
         raw: None,
         at: kabar::core::now(),
     }

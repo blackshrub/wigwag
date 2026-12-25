@@ -4,24 +4,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use whatsapp_rust::Jid;
 use whatsapp_rust::PinDuration;
 use whatsapp_rust::features::*;
+use whatsapp_rust::mex_operation;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::request::IqError;
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus};
 use whatsapp_rust::wacore::iq::groups as wire;
 use whatsapp_rust::wacore::iq::privacy::{PrivacyCategory, PrivacyValue};
 use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
+use whatsapp_rust::wacore::types::message::AddressingMode;
 use whatsapp_rust::wacore::types::message_ref::MessageRef;
 use whatsapp_rust::wacore_binary::JidExt;
+use whatsapp_rust::waproto::codec::message_to_vec;
 use whatsapp_rust::waproto::whatsapp as wa;
 
 use crate::core::ApiError;
 use crate::ops::DONE;
 use crate::ops::types::{self as t, Address, Key};
-use crate::ops::whatsapp::{Action, ChannelLiveFor};
+use crate::ops::whatsapp::{Action, ChannelDirectory, ChannelLiveFor, RawMessage};
 
 type Answer = Result<Value, ApiError>;
 type Fault = Box<dyn std::error::Error + Send + Sync>;
@@ -102,10 +105,11 @@ fn code_of(link: &str) -> &str {
 }
 
 /// Our words for WhatsApp's.
-const PRIVACY: [(t::PrivacyValue, &str); 8] = [
+const PRIVACY: [(t::PrivacyValue, &str); 9] = [
     (t::PrivacyValue::Everyone, "all"),
     (t::PrivacyValue::Contacts, "contacts"),
     (t::PrivacyValue::ContactsExcept, "contact_blacklist"),
+    (t::PrivacyValue::ChosenContacts, "contact_allowlist"),
     (t::PrivacyValue::Nobody, "none"),
     (t::PrivacyValue::SameAsLastSeen, "match_last_seen"),
     (t::PrivacyValue::Known, "known"),
@@ -128,6 +132,7 @@ fn privacy_name(setting: t::PrivacySetting) -> &'static str {
         t::PrivacySetting::Calls => "calladd",
         t::PrivacySetting::Messages => "messages",
         t::PrivacySetting::Defense => "defense",
+        t::PrivacySetting::Stickers => "stickers",
     }
 }
 
@@ -187,6 +192,7 @@ fn overview(g: &GroupOverview) -> t::Group {
         settings: None,
         community,
         is_community,
+        ..t::Group::default()
     }
 }
 
@@ -209,6 +215,12 @@ fn group(g: &GroupMetadata) -> t::Group {
         }),
         community,
         is_community,
+        named_at: g.subject_time,
+        described_at: g.description_time,
+        creator_country: g.creator_country_code.clone(),
+        hides_numbers: matches!(g.addressing_mode, AddressingMode::Lid),
+        is_announcement_group: g.is_default_sub_group,
+        suspended: g.is_suspended,
     }
 }
 
@@ -229,6 +241,70 @@ fn joined(result: JoinGroupResult) -> Answer {
         JoinGroupResult::PendingApproval(g) => (g, true),
     };
     answer(t::Joined { group: text(group), waiting })
+}
+
+fn channel_message(m: &NewsletterMessage) -> t::ChannelMessage {
+    t::ChannelMessage {
+        id: m.message_id.as_ref().map(|id| text(id.as_str())),
+        server_id: m.server_id,
+        timestamp: m.timestamp,
+        kind: format!("{:?}", m.message_type).to_lowercase(),
+        text: m.message.as_ref().and_then(super::linked::readable),
+        views: m.views_count,
+        forwards: m.forwards_count,
+        reactions: m.reactions.iter().map(|r| t::Count { name: r.code.clone(), count: r.count }).collect(),
+    }
+}
+
+/// Browsing and searching are two questions with nearly the same answer.
+async fn directory(client: &Client, a: ChannelDirectory) -> Answer {
+    use whatsapp_rust::wacore::iq::mex_operations::{
+        fetch_newsletter_directory_list as list, fetch_newsletter_directory_search_results as search,
+    };
+    let upper = |word: Value| word.as_str().unwrap_or_default().to_uppercase();
+    let categories: Vec<String> = a.categories.iter().map(|c| upper(json!(c))).collect();
+    let limit = a.limit.unwrap_or(50).clamp(1, 100);
+    let words = a.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    let (reply, field) = if let Some(words) = words {
+        let input = json!({
+            "search_text": words, "categories": categories, "limit": limit, "start_cursor": a.after,
+        });
+        let ask = mex_operation!(search).raw_request(json!({ "fetch_status_metadata": false, "input": input }));
+        (client.mex().execute(ask).await, "xwa2_newsletters_directory_search")
+    } else {
+        let countries: Vec<String> = a.countries.iter().map(|c| c.to_uppercase()).collect();
+        let filters = json!({ "categories": categories, "country_codes": countries });
+        let input = json!({
+            "view": upper(json!(a.view)), "filters": filters, "limit": limit, "start_cursor": a.after,
+        });
+        let ask = mex_operation!(list).raw_request(json!({ "fetch_status_metadata": false, "input": input }));
+        (client.mex().execute(ask).await, "xwa2_newsletters_directory_list")
+    };
+    let reply = reply.map_err(failed)?.data.unwrap_or_default();
+    let found = &reply[field];
+    // Numbers come as text or as numbers, depending on the server that answers.
+    let number = |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|t| t.parse().ok()));
+    let channels = found["result"].as_array().into_iter().flatten().filter_map(|c| {
+        let meta = &c["thread_metadata"];
+        let own = |v: &Value| v.as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+        Some(t::Channel {
+            id: own(&c["id"])?,
+            name: own(&meta["name"]["text"]).unwrap_or_default(),
+            description: own(&meta["description"]["text"]),
+            followers: number(&meta["subscribers_count"]).unwrap_or(0),
+            verified: meta["verification"].as_str().is_some_and(|v| v.eq_ignore_ascii_case("verified")),
+            state: "active".into(),
+            picture_url: own(&meta["picture"]["direct_path"]).map(|p| format!("https://pps.whatsapp.net{p}")),
+            link: own(&meta["invite"]).map(|code| format!("https://whatsapp.com/channel/{code}")),
+            role: None,
+            created_at: number(&meta["creation_time"]),
+            muted: None,
+        })
+    });
+    let page = &found["page_info"];
+    let more = page["hasNextPage"].as_bool().or_else(|| page["hasNextPage"].as_str().map(|t| t == "true"));
+    let next = page["endCursor"].as_str().filter(|_| more.unwrap_or(false)).map(str::to_owned);
+    answer(t::Directory { channels: channels.collect(), next })
 }
 
 fn channel(c: &NewsletterMetadata) -> t::Channel {
@@ -289,6 +365,48 @@ fn sent(result: SendResult) -> Answer {
     answer(t::Sent { id: text(result.message_id.as_str()) })
 }
 
+/// The secret of a poll or an event, and who made it.
+fn opened(client: &Client, question: t::Question) -> Result<(Key, Vec<u8>, Jid), ApiError> {
+    let none =
+        || ApiError::new(422, "SECRET_MISSING", "WhatsApp did not pass on what is needed to answer this message.");
+    let own = question.secret.as_deref().and_then(|s| hex::decode(s).ok());
+    let secret = own.or_else(|| super::read::secret(question.raw.as_deref()?)).ok_or_else(none)?;
+    let author = match question.key.sender.as_deref().filter(|_| !question.key.from_me) {
+        Some(sender) => jid(sender)?.to_non_ad(),
+        None => client.pn().ok_or_else(none)?.to_non_ad(),
+    };
+    Ok((question.key, secret, author))
+}
+
+async fn answer_event(client: &Arc<Client>, key: Key, secret: &[u8], author: &Jid, going: t::Going) -> Answer {
+    use wa::message::event_response_message::EventResponseType as Kind;
+    use whatsapp_rust::wacore::event::encrypt_event_response_with_secret;
+    let none = || ApiError::new(409, "NOT_LINKED", "This device is not linked to a number.");
+    // Whoever is known by a hidden id is answered with ours.
+    let own = if author.is_lid() { client.lid().or_else(|| client.pn()) } else { client.pn() };
+    let own = own.ok_or_else(none)?.to_non_ad();
+    let mut response = wa::message::EventResponseMessage::default();
+    response.response = Some(match going {
+        t::Going::Going => Kind::GOING,
+        t::Going::NotGoing => Kind::NOT_GOING,
+        t::Going::Maybe => Kind::MAYBE,
+    });
+    response.timestamp_ms = Some(crate::core::now() * 1000);
+    let (payload, nonce) =
+        encrypt_event_response_with_secret(&response, secret, &key.id, &author.to_string(), &own.to_string())
+            .map_err(failed)?;
+    let chat = jid(&key.chat)?;
+    let mut to = wa::MessageKey::default();
+    (to.remote_jid, to.from_me, to.id) = (Some(key.chat.clone()), Some(key.from_me), Some(key.id));
+    to.participant = chat.is_group().then(|| author.to_string());
+    let mut sealed = wa::message::EncEventResponseMessage::default();
+    sealed.event_creation_message_key = MessageField::some(to);
+    (sealed.enc_payload, sealed.enc_iv) = (Some(payload), Some(nonce.to_vec()));
+    let mut message = wa::Message::default();
+    message.enc_event_response_message = MessageField::some(sealed);
+    sent(client.send_message(chat, message).await.map_err(failed)?)
+}
+
 async fn picture(client: &Arc<Client>, target: ProfilePictureTarget<'_>, small: bool) -> Answer {
     let size = if small { ProfilePictureType::Preview } else { ProfilePictureType::Full };
     let found = client.pictures().lookup(ProfilePictureRequest::new(target, size)).await.map_err(failed)?;
@@ -344,9 +462,21 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
     let chats = client.chat_actions();
     let done = |()| answer(DONE);
     match action {
-        A::GroupList(_) => {
+        A::GroupList(a) => {
             let list = groups.list_participating().await.map_err(failed)?;
-            answer(list.iter().map(overview).collect::<Vec<_>>())
+            let mut all: Vec<_> = list.iter().map(overview).collect();
+            if a.details {
+                // One question for all of them. What WhatsApp holds back stays as short as it was.
+                let ids: Vec<_> = list.iter().map(|g| g.id.clone()).collect();
+                for found in groups.fetch_metadata_batch(&ids).await.map_err(failed)? {
+                    if let GroupMetadataResult::Found(full) = found
+                        && let Some(place) = ids.iter().position(|id| *id == full.id)
+                    {
+                        all[place] = group(&full);
+                    }
+                }
+            }
+            answer(all)
         }
         A::GroupCreate(a) => {
             let people = jids(&a.participants)?.into_iter().map(wire::GroupParticipantOptions::new).collect();
@@ -378,7 +508,12 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 .map_err(failed)
                 .and_then(done)
         }
-        A::GroupPicture(a) => picture(client, ProfilePictureTarget::Group(&jid(&a.group.0)?), a.small).await,
+        A::GroupPicture(a) => {
+            let group = jid(&a.group.0)?;
+            let target =
+                if a.community { ProfilePictureTarget::Community(&group) } else { ProfilePictureTarget::Group(&group) };
+            picture(client, target, a.small).await
+        }
         A::GroupSetPicture(a) => {
             groups.set_profile_picture(jid(&a.group.0)?, bytes(&a.picture).await?).await.map_err(failed)?;
             answer(DONE)
@@ -457,10 +592,8 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 owner: g.owner.as_ref().map(text),
                 created_at: g.creation,
                 participant_count: g.participant_count,
-                participants: Vec::new(),
-                settings: None,
                 community: Some(a.community.0.clone()),
-                is_community: false,
+                ..t::Group::default()
             };
             answer(list.iter().map(one).collect::<Vec<_>>())
         }
@@ -520,6 +653,7 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 is_business: p.is_business,
                 business_name: p.verified_name.and_then(|v| v.name),
                 devices: p.devices.len() as u32,
+                device_numbers: p.devices.clone(),
             })
         }
         A::ContactPicture(a) => picture(client, ProfilePictureTarget::Contact(&jid(&a.contact.0)?), a.small).await,
@@ -619,18 +753,28 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
         A::ChannelMessages(a) => {
             let count = a.limit.unwrap_or(50).clamp(1, 100);
             let list = channels.get_messages(jid(&a.channel.0)?, count, a.before).await.map_err(failed)?;
-            let one = |m: &NewsletterMessage| t::ChannelMessage {
-                id: m.message_id.as_ref().map(|id| text(id.as_str())),
-                server_id: m.server_id,
-                timestamp: m.timestamp,
-                kind: format!("{:?}", m.message_type).to_lowercase(),
-                text: m.message.as_ref().and_then(super::linked::readable),
-                views: m.views_count,
-                forwards: m.forwards_count,
-                reactions: m.reactions.iter().map(|r| t::Count { name: r.code.clone(), count: r.count }).collect(),
-            };
-            answer(list.iter().map(one).collect::<Vec<_>>())
+            answer(list.iter().map(channel_message).collect::<Vec<_>>())
         }
+        A::ChannelRaw(a) => {
+            let none = || ApiError::new(404, "MESSAGE_NOT_FOUND", "This channel has no such message.");
+            let list = channels.get_messages(jid(&a.channel.0)?, 1, Some(a.server_id + 1)).await.map_err(failed)?;
+            let found = list.iter().find(|m| m.server_id == a.server_id).ok_or_else(none)?;
+            let body = found.message.as_ref().ok_or_else(none)?;
+            let content = super::read::content(body);
+            let file = content.file();
+            answer(RawMessage {
+                id: found.message_id.as_ref().map(|id| text(id.as_str())),
+                kind: content.kind().into(),
+                name: file.and_then(|f| f.name.clone()),
+                mime: file.and_then(|f| f.mime.clone()),
+                raw: message_to_vec(body),
+            })
+        }
+        A::ChannelCounts(a) => {
+            let list = super::channel::counts(client, &jid(&a.channel.0)?, &a).await.map_err(failed)?;
+            answer(list)
+        }
+        A::ChannelDirectory(a) => directory(client, a).await,
         A::ChannelReact(a) => {
             channels.send_reaction_raw(&jid(&a.channel.0)?, a.server_id, &a.emoji).await.map_err(failed)?;
             answer(DONE)
@@ -745,6 +889,15 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 .and_then(done)
         }
         A::React(a) => sent(client.send_reaction(&Target::of(a.key)?.get()?, &a.emoji).await.map_err(failed)?),
+        A::Vote(a) => {
+            let (key, secret, author) = opened(client, a.question)?;
+            let result = client.polls().vote_raw(jid(&key.chat)?, &key.id, &author, &secret, &a.options).await;
+            sent(result.map_err(failed)?)
+        }
+        A::AnswerEvent(a) => {
+            let (key, secret, author) = opened(client, a.question)?;
+            answer_event(client, key, &secret, &author, a.answer).await
+        }
         A::Star(a) => {
             let target = Target::of(a.key)?;
             let target = target.get()?;
@@ -802,13 +955,16 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 calls: read(S::Calls),
                 messages: read(S::Messages),
                 defense: read(S::Defense),
+                stickers: read(S::Stickers),
             })
         }
         A::PrivacyChange(a) => {
             let category = PrivacyCategory::from(privacy_name(a.setting));
             let word = PRIVACY.iter().find(|(v, _)| *v == a.value).map_or("all", |(_, word)| word);
             let value = PrivacyValue::from(word);
-            if !category.is_valid_value(&value) {
+            // The library lets every choice through for a setting it does not know.
+            let stickers = matches!(word, "contacts" | "contact_allowlist" | "none");
+            if !category.is_valid_value(&value) || (a.setting == t::PrivacySetting::Stickers && !stickers) {
                 let text = "value: WhatsApp does not offer this choice for this setting.";
                 return Err(ApiError::new(400, "VALIDATION_ERROR", text));
             }

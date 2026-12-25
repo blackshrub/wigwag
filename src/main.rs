@@ -77,6 +77,7 @@ async fn run() -> Result<()> {
         media_hosts: env(&["KABAR_MEDIA_HOSTS"])
             .map(|hosts| hosts.split(',').map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect())
             .unwrap_or_default(),
+        proxy: env(&["KABAR_PROXY", "WHATSAPP_PROXY"]),
     };
     let core = Core::start(store, engine, settings).await?;
 

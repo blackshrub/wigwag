@@ -7,6 +7,7 @@ mod compose;
 pub mod fake;
 pub mod linked;
 mod news;
+pub mod proxy;
 mod read;
 mod world;
 
@@ -20,8 +21,10 @@ use serde_json::Value;
 
 use crate::content::{Content, Extras};
 use crate::core::ApiError;
-use crate::ops::types::Address;
+use crate::ops::types::{Address, Origin};
 use crate::ops::whatsapp::Action;
+
+pub use proxy::{Proxy, Reach};
 
 #[derive(Debug, Clone)]
 pub enum LinkEvent {
@@ -41,6 +44,19 @@ pub enum LinkEvent {
     },
     LoggedOut {
         reason: String,
+        code: i32,
+        /// WhatsApp said so when this device tried to connect, not while it was online.
+        on_connect: bool,
+    },
+    /// WhatsApp does not let this number connect for a while.
+    Banned {
+        code: i32,
+        reason: String,
+        seconds: u64,
+    },
+    /// Somebody deleted a message on the phone, for themselves only.
+    Removed {
+        id: String,
     },
     /// WhatsApp refuses this version of the client. Kabar needs an update.
     Outdated,
@@ -53,6 +69,8 @@ pub enum LinkEvent {
         ids: Vec<String>,
         chat: String,
         from: String,
+        /// WhatsApp's hidden id of the same person.
+        lid: Option<String>,
         read: bool,
         at: i64,
     },
@@ -71,6 +89,7 @@ pub enum LinkEvent {
     Typing {
         chat: String,
         who: String,
+        lid: Option<String>,
         state: &'static str,
     },
     /// `event` is `group.participants`, `group.info` or `group.joined`, `data` what changed.
@@ -85,6 +104,30 @@ pub enum LinkEvent {
         change: ChatChange,
     },
     Past(Past),
+    /// Linking this number needs a passkey that is registered with it.
+    Passkey(Passkey),
+    /// Views, reactions and votes of a channel that is followed live.
+    Channel {
+        event: &'static str,
+        data: Value,
+    },
+    /// A label or the chats that carry it changed on another device.
+    Label {
+        event: &'static str,
+        data: Value,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum Passkey {
+    /// The browser has to answer this challenge, a `PublicKeyCredentialRequestOptions` in JSON.
+    Asked(String),
+    /// The person compares this code with the phone. Not needed when `known`.
+    Compare {
+        code: String,
+        known: bool,
+    },
+    Failed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -199,6 +242,9 @@ pub struct Inbound {
     pub change: Option<Change>,
     pub reply_to: Option<String>,
     pub mentions: Vec<Address>,
+    /// WhatsApp's hidden id of the writer, when the message names both.
+    pub sender_lid: Option<String>,
+    pub origin: Option<Origin>,
     /// WhatsApp's own form of the message, for its files and for quoting it.
     pub raw: Option<Vec<u8>>,
     pub at: i64,
@@ -266,6 +312,10 @@ pub trait Link: Send + Sync {
     /// One question to WhatsApp, such as creating a group. The answer has the shape the action promises.
     async fn act(&self, action: Action) -> Result<Value, ApiError>;
     async fn pair_code(&self, phone: &str) -> Result<String>;
+    /// Hands over what the browser answered to the challenge, with the id of the passkey it used.
+    async fn answer_passkey(&self, answer: Vec<u8>, credential: Vec<u8>) -> Result<()>;
+    /// The person confirmed the code.
+    async fn confirm_passkey(&self) -> Result<()>;
     async fn logout(&self);
     async fn stop(&self);
 }
@@ -273,8 +323,18 @@ pub trait Link: Send + Sync {
 #[async_trait]
 pub trait Engine: Send + Sync {
     async fn create(&self) -> Result<i32>;
-    async fn open(&self, device: &str, session: i32, sink: Arc<dyn Sink>) -> Result<Arc<dyn Link>>;
+    async fn open(
+        &self,
+        device: &str,
+        session: i32,
+        proxy: Option<&Proxy>,
+        sink: Arc<dyn Sink>,
+    ) -> Result<Arc<dyn Link>>;
     async fn remove(&self, session: i32) -> Result<()>;
+    /// Whether WhatsApp answers, through this proxy or directly.
+    async fn reach(&self, proxy: Option<&Proxy>) -> Reach {
+        proxy::reach(proxy).await
+    }
 
     /// Asks WhatsApp which version it serves now. True when links opened from here on use a newer one than before.
     async fn renew(&self) -> Result<bool> {

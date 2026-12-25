@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::ApiError;
-use crate::ops::types::{Address, Media};
+use crate::ops::types::{Address, Media, Origin};
 use crate::outbox::NewMessage;
 
 fn wrong(text: impl Into<String>) -> ApiError {
@@ -158,8 +158,14 @@ pub struct Extras {
     /// Who can see a status update.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audience: Vec<Address>,
+    /// Let the people who see a status update share it further.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reshare: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<Style>,
+    /// Where a received message came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
     /// Decrypts the votes of a poll and the answers to an event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
@@ -176,12 +182,32 @@ macro_rules! kinds {
             /// A message this version cannot describe. Its text, when it has one, is still there.
             Other { kind: String, text: Option<String> },
             /// Someone picked a button or a row of a list. `id` is the one you gave it.
-            Choice { id: String, text: String },
+            Choice {
+                id: String,
+                text: String,
+                #[serde(default)]
+                description: Option<String>,
+                /// Where it was picked: `list`, `buttons`, `template` or `interactive`.
+                #[serde(default)]
+                from: String,
+            },
+            /// Someone ordered from the catalog. `business.order` reads the products with `order` and `token`.
+            Order {
+                order: String,
+                token: String,
+                title: Option<String>,
+                text: Option<String>,
+                items: Option<i32>,
+                /// The total times 1000.
+                total_1000: Option<i64>,
+                currency: Option<String>,
+                seller: Option<String>,
+            },
         }
 
         impl Content {
             pub fn kind(&self) -> &str {
-                match self { $( Self::$Name { .. } => $kind, )* Self::Other { kind, .. } => kind, Self::Choice { .. } => "choice" }
+                match self { $( Self::$Name { .. } => $kind, )* Self::Other { kind, .. } => kind, Self::Choice { .. } => "choice", Self::Order { .. } => "order" }
             }
         }
 
@@ -467,6 +493,12 @@ kinds! {
     }
     /// Ask a person who hides their number to share it.
     "phone_request" "messages.request_phone" "/devices/{device}/messages/phone-request" PhoneRequest SendPhoneRequest {}
+    /// Ask where somebody is, with a button that sends their location.
+    "location_request" "messages.request_location" "/devices/{device}/messages/location-request" LocationRequest SendLocationRequest {
+        text: String,
+        #[serde(default)]
+        footer: Option<String>,
+    }
 }
 
 fn one() -> u32 {
@@ -517,7 +549,7 @@ impl Content {
     pub fn text(&self) -> Option<&str> {
         match self {
             Self::Text { text, .. } | Self::List { text, .. } | Self::Buttons { text, .. } => Some(text),
-            Self::Carousel { text, .. } => Some(text),
+            Self::Carousel { text, .. } | Self::LocationRequest { text, .. } => Some(text),
             Self::Link { text, url, .. } => Some(text.as_ref().unwrap_or(url)),
             Self::Image { caption, .. } | Self::Video { caption, .. } | Self::Gif { caption, .. } => caption.as_deref(),
             Self::Document { caption, .. } | Self::LiveLocation { caption, .. } => caption.as_deref(),
@@ -529,6 +561,7 @@ impl Content {
             Self::Product { text, title, .. } => Some(text.as_ref().unwrap_or(title)),
             Self::Other { text, .. } => text.as_deref(),
             Self::Choice { text, .. } => Some(text),
+            Self::Order { text, title, .. } => text.as_deref().or(title.as_deref()),
             Self::VideoNote { .. }
             | Self::Voice { .. }
             | Self::Audio { .. }

@@ -2,6 +2,7 @@
 //! the command line all come from this list, so they cannot drift apart.
 
 pub mod automation;
+pub mod devices;
 pub mod gateway;
 pub mod openapi;
 pub mod patch;
@@ -229,7 +230,12 @@ fn parse<T: DeserializeOwned>(input: Value) -> Result<T, ApiError> {
 
 /// Every operation there is.
 pub fn all() -> Registry {
-    Registry::new([gateway::ops(), automation::ops(), people::ops(), whatsapp::ops()].into_iter().flatten().collect())
+    Registry::new(
+        [gateway::ops(), devices::ops(), automation::ops(), people::ops(), whatsapp::ops()]
+            .into_iter()
+            .flatten()
+            .collect(),
+    )
 }
 
 pub struct Registry {

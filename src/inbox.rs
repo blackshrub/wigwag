@@ -6,12 +6,15 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, STATUS, now};
 use crate::engine::{Change, Inbound, Sealed};
+use crate::gowa;
+use crate::health::Counts;
 use crate::outbox;
+use crate::people::number;
 use crate::rules::{self, DeviceSettings};
 use crate::webhook::{self, Webhooks};
 
@@ -48,7 +51,7 @@ fn light(content: &Content) -> Value {
 
 fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Option<Told>> {
     let text = m.content.text();
-    let extras = Extras { mentions: m.mentions.clone(), ..Extras::default() };
+    let extras = Extras { mentions: m.mentions.clone(), origin: m.origin.clone(), ..Extras::default() };
     let new = c
         .prepare_cached(
             "INSERT OR IGNORE INTO messages (id, device_id, chat, sender, from_me, kind, body, content, extras, reply_to,
@@ -90,12 +93,41 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
             name = coalesce(?3, name), unread = iif(?5, 0, unread + 1)",
     )?
     .execute(params![device, m.chat, name, m.at, m.from_me])?;
-    let payload = json!({
-        "id": m.id, "chat_id": m.chat, "from": m.sender, "from_name": m.name, "is_from_me": m.from_me,
-        "timestamp": webhook::rfc3339(m.at), "body": text, "type": m.content.kind(), "content": light(&m.content),
-        "replied_to_id": m.reply_to, "mentions": m.mentions,
+    let hidden: Vec<&str> = m.mentions.iter().map(|a| a.0.as_str()).filter(|a| a.ends_with("@lid")).collect();
+    let mut payload = about(c, device, m)?;
+    let more = json!({
+        "body": text, "type": m.content.kind(), "content": light(&m.content), "replied_to_id": m.reply_to,
+        "mentions": m.mentions, "mentions_lid": hidden,
     });
-    Ok(Some(("message", m.id.clone(), payload)))
+    if let Value::Object(more) = more {
+        payload.extend(more);
+    }
+    if !m.mentions.is_empty() {
+        payload.insert("mentioned_jids".into(), json!(m.mentions));
+    }
+    payload.extend(gowa::event::parts(device, m));
+    Ok(Some(("message", m.id.clone(), payload.into())))
+}
+
+/// What every payload about a message says: where, who and when.
+fn about(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Map<String, Value>> {
+    let sql = "SELECT coalesce(saved_name, own_name) FROM people WHERE device_id = ?1 AND id = ?2";
+    let known: Option<Option<String>> =
+        c.prepare_cached(sql)?.query_row([device, &m.sender], |r| r.get(0)).optional()?;
+    let own = Some(&m.name).filter(|n| !n.is_empty()).cloned();
+    let mut out = Map::new();
+    let mut put = |name: &str, value: Value| out.insert(name.into(), value);
+    put("id", json!(m.id));
+    put("chat_id", json!(m.chat));
+    put("from", json!(m.sender));
+    put("from_name", json!(m.name));
+    put("sender_display_name", known.flatten().or(own).unwrap_or_else(|| number(&m.sender)).into());
+    put("is_from_me", m.from_me.into());
+    put("timestamp", webhook::rfc3339(m.at).into());
+    if let Some(lid) = &m.sender_lid {
+        put("from_lid", json!(lid));
+    }
+    Ok(out)
 }
 
 fn changed(
@@ -105,12 +137,9 @@ fn changed(
     change: &Change,
     votes: &[String],
 ) -> rusqlite::Result<Option<Told>> {
-    let base = json!({
-        "id": m.id, "chat_id": m.chat, "from": m.sender, "from_name": m.name, "is_from_me": m.from_me,
-        "timestamp": webhook::rfc3339(m.at),
-    });
+    let base = about(c, device, m)?;
     let tell = |event, target: &str, more: Value| {
-        let (Value::Object(mut all), Value::Object(more)) = (base.clone(), more) else { return None };
+        let (mut all, Value::Object(more)) = (base.clone(), more) else { return None };
         all.extend(more);
         Some((event, target.to_owned(), Value::Object(all)))
     };
@@ -165,7 +194,9 @@ fn changed(
                  WHERE device_id = ?1 AND id = ?2 AND chat = ?3",
             )?
             .execute(params![device, target, m.chat, m.at])?;
-            tell("message.revoked", target, json!({ "revoked_message_id": target }))
+            let from_me = found.is_some_and(|(_, from_me)| from_me);
+            let more = json!({ "revoked_message_id": target, "revoked_from_me": from_me, "revoked_chat": m.chat });
+            tell("message.revoked", target, more)
         }
         Change::Vote { target, .. } | Change::Answer { target, .. } => {
             c.prepare_cached(
@@ -173,7 +204,18 @@ fn changed(
             )?
             .execute(params![device, target, m.sender, text_of(&votes), m.at])?;
             if matches!(change, Change::Vote { .. }) {
-                tell("message.poll_vote", target, json!({ "poll_message_id": target, "options": votes }))
+                let sql = "SELECT content FROM messages WHERE device_id = ?1 AND id = ?2 AND chat = ?3";
+                let poll: Option<Option<String>> =
+                    c.prepare_cached(sql)?.query_row([device, target, &m.chat], |r| r.get(0)).optional()?;
+                let (question, options) = match poll.flatten().and_then(|t| serde_json::from_str(&t).ok()) {
+                    Some(Content::Poll { question, options, .. } | Content::Quiz { question, options, .. }) => {
+                        (Some(question), options)
+                    }
+                    _ => (None, Vec::new()),
+                };
+                let (body, poll) = gowa::event::vote(target, question.as_deref(), &options, votes);
+                let more = json!({ "poll_message_id": target, "options": votes, "body": body, "poll": poll });
+                tell("message.poll_vote", target, more)
             } else {
                 tell("message.event_answer", target, json!({ "event_message_id": target, "answer": votes.first() }))
             }
@@ -190,7 +232,7 @@ pub(crate) fn remember(c: &Connection, device: &str, m: &Inbound) -> rusqlite::R
         }
         return Ok(());
     }
-    let extras = Extras { mentions: m.mentions.clone(), ..Extras::default() };
+    let extras = Extras { mentions: m.mentions.clone(), origin: m.origin.clone(), ..Extras::default() };
     let sender = Some(&m.sender).filter(|s| !s.is_empty());
     let state = if m.from_me { 3 } else { 2 };
     c.prepare_cached(
@@ -290,6 +332,44 @@ impl Core {
         })
     }
 
+    /// A message deleted for this number only. Its text and file are gone here too.
+    pub(crate) async fn removed(&self, device: &str, id: String) -> Result<()> {
+        let (row, hooks, target) = (device.to_owned(), self.webhooks.clone(), id.clone());
+        let writer = self.message(device, &id).await.ok().and_then(|m| m.sender);
+        let name = writer.map(|w| self.shown(device, &w));
+        let told = self
+            .store
+            .write(move |c| {
+                type Found = (String, Option<String>, bool, Option<String>, i64);
+                let found: Option<Found> = c
+                    .prepare_cached(
+                        "SELECT chat, sender, from_me, body, created_at FROM messages
+                         WHERE device_id = ?1 AND id = ?2 AND deleted_at IS NULL",
+                    )?
+                    .query_row([&row, &id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                    .optional()?;
+                let Some((chat, sender, from_me, body, at)) = found else { return Ok(None) };
+                c.prepare_cached(
+                    "UPDATE messages SET body = NULL, content = NULL, raw = NULL, deleted_at = ?3
+                     WHERE device_id = ?1 AND id = ?2",
+                )?
+                .execute(params![row, id, now()])?;
+                let payload = json!({
+                    "deleted_message_id": id, "timestamp": webhook::rfc3339(now()), "chat_id": chat, "from": sender,
+                    "original_content": body, "original_sender": sender, "original_timestamp": webhook::rfc3339(at),
+                    "was_from_me": from_me, "sender_display_name": name,
+                });
+                webhook::enqueue(c, &hooks, &row, "message.deleted", &payload)?;
+                Ok(Some(payload))
+            })
+            .await?;
+        if let Some(payload) = told {
+            self.tell("message.deleted", device, vec![target], payload);
+            self.hooks_due.notify_one();
+        }
+        Ok(())
+    }
+
     /// Returns only after everything is on disk.
     pub(crate) async fn receive(&self, device: &str, batch: Vec<Inbound>) -> Result<()> {
         let mut opened: BTreeMap<usize, Vec<String>> = BTreeMap::new();
@@ -327,6 +407,9 @@ impl Core {
                 Ok((stored, fresh))
             })
             .await?;
+        if let Ok(line) = self.line(device) {
+            Counts::add(&line.counts.received, fresh.iter().filter(|m| !m.from_me).count());
+        }
         for (event, id, payload) in stored {
             self.tell(event, device, vec![id], payload);
         }
@@ -354,10 +437,33 @@ impl Core {
             change: Some(change),
             reply_to: None,
             mentions: Vec::new(),
+            sender_lid: None,
+            origin: None,
             raw: None,
             at: now(),
         };
         self.receive(device, vec![m]).await.map_err(ApiError::from)
+    }
+
+    /// The secret of a poll or an event this number sent itself.
+    pub fn secret_of(&self, device: &str, id: &str) -> Result<Option<String>, ApiError> {
+        let sql = "SELECT extras ->> 'secret' FROM messages WHERE device_id = ?1 AND id = ?2";
+        let found = self.store.read_now(|c| c.prepare_cached(sql)?.query_row([device, id], |r| r.get(0)).optional())?;
+        Ok(found.flatten())
+    }
+
+    /// Notes the answer this number gave, which WhatsApp does not send back.
+    pub async fn note_answer(&self, device: &str, id: &str, options: &[String]) -> Result<(), ApiError> {
+        let own = self.device(device).await?.jid.unwrap_or_default();
+        let (device, id, options) = (device.to_owned(), id.to_owned(), text_of(&options));
+        let note = move |c: &Connection| {
+            c.prepare_cached(
+                "INSERT OR REPLACE INTO votes (device_id, message, voter, options, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?
+            .execute(params![device, id, own, options, now()])
+        };
+        self.store.write(note).await?;
+        Ok(())
     }
 
     pub fn reactions(&self, device: &str, id: &str) -> Result<Vec<Reaction>, ApiError> {

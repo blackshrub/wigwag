@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::core::{ApiError, now};
 use crate::ops::types::*;
-use crate::ops::whatsapp::{Action, ChannelLiveFor};
+use crate::ops::whatsapp::{Action, ChannelLiveFor, RawMessage};
 use crate::ops::{DONE, Done};
 
 #[derive(Default)]
@@ -117,8 +117,10 @@ impl World {
             participant_count: Some(participants.len() as u32),
             participants,
             settings: Some(GroupState::default()),
-            community: None,
             is_community: community,
+            named_at: Some(now() as u64),
+            creator_country: Some("ID".into()),
+            ..Group::default()
         };
         self.invites.insert(id.clone(), format!("DEMO{:08}", self.next));
         self.groups.insert(id, group.clone());
@@ -139,8 +141,9 @@ impl World {
         use Action as A;
         let brief = |g: &Group| Group { participants: Vec::new(), ..g.clone() };
         let done: Result<Done, ApiError> = match action {
-            A::GroupList(_) => {
-                return answer(self.groups.values().filter(|g| !g.is_community).map(brief).collect::<Vec<_>>());
+            A::GroupList(a) => {
+                let view = |g: &Group| if a.details { g.clone() } else { brief(g) };
+                return answer(self.groups.values().filter(|g| !g.is_community).map(view).collect::<Vec<_>>());
             }
             A::GroupCreate(a) => {
                 let mut group = self.create(me, a.name, a.description, &a.participants, false);
@@ -298,13 +301,14 @@ impl World {
                 return answer(Person {
                     phone: Some(a.contact.0.clone()),
                     id: a.contact.0,
-                    lid: None,
+                    lid: Some("1000012345678@lid".into()),
                     username: None,
                     about: Some("Available".into()),
-                    picture_id: None,
-                    is_business: false,
-                    business_name: None,
+                    picture_id: Some("1".into()),
+                    is_business: true,
+                    business_name: Some("Demo Bakery".into()),
                     devices: 1,
+                    device_numbers: vec![0],
                 });
             }
             A::ContactPicture(a) => return self.picture(&a.contact.0),
@@ -380,7 +384,57 @@ impl World {
             A::ChannelUnmute(a) => self.channel(&a.channel).map(|c| c.muted = Some(false)).map(|()| DONE),
             A::ChannelMessages(a) => {
                 self.channel(&a.channel)?;
-                return answer(Vec::<ChannelMessage>::new());
+                let at = a.before.unwrap_or(8).saturating_sub(1);
+                return answer([ChannelMessage {
+                    id: Some(format!("CHANNEL{at}")),
+                    server_id: at,
+                    timestamp: now() as u64,
+                    kind: "text".into(),
+                    text: Some("Open until nine today".into()),
+                    views: Some(40),
+                    forwards: Some(2),
+                    reactions: vec![Count { name: "👍".into(), count: 3 }],
+                }]);
+            }
+            A::ChannelDirectory(a) => {
+                let mut found = Channel {
+                    id: "120363000000000001@newsletter".into(),
+                    name: "Demo news".into(),
+                    followers: 1200,
+                    verified: true,
+                    state: "active".into(),
+                    ..Channel::default()
+                };
+                if let Some(words) = a.query {
+                    found.name = format!("Demo {words}");
+                }
+                // The simulated directory has two pages.
+                let next = a.after.is_none().then(|| "page-2".to_owned());
+                return answer(Directory { channels: vec![found], next });
+            }
+            A::ChannelCounts(a) => {
+                self.channel(&a.channel)?;
+                let reactions = vec![Count { name: "👍".into(), count: 3 }];
+                return answer([ChannelMessage {
+                    id: None,
+                    server_id: a.after + 1,
+                    timestamp: now() as u64,
+                    kind: "text".into(),
+                    text: None,
+                    views: Some(40),
+                    forwards: Some(2),
+                    reactions,
+                }]);
+            }
+            A::ChannelRaw(a) => {
+                self.channel(&a.channel)?;
+                return answer(RawMessage {
+                    id: Some(format!("CHANNEL{}", a.server_id)),
+                    kind: "document".into(),
+                    name: Some("news.txt".into()),
+                    mime: Some("text/plain".into()),
+                    raw: b"news of the day".to_vec(),
+                });
             }
             A::ChannelLive(a) => {
                 self.channel(&a.channel)?;
@@ -426,12 +480,27 @@ impl World {
                     PrivacySetting::Calls => p.calls = value,
                     PrivacySetting::Messages => p.messages = value,
                     PrivacySetting::Defense => p.defense = value,
+                    PrivacySetting::Stickers => p.stickers = value,
                 }
                 Ok(DONE)
             }
             A::BusinessGet(a) => {
                 let id = a.business.0;
-                let known = if id == me { self.business.clone() } else { Business::default() };
+                let other = || Business {
+                    description: Some("Bread and cake".into()),
+                    email: Some("hello@bakery.example".into()),
+                    address: Some("Jalan Merdeka 1".into()),
+                    categories: vec![Category { id: "1".into(), name: "Bakery".into() }],
+                    timezone: Some("Asia/Jakarta".into()),
+                    hours: vec![Opening {
+                        day: "mon".into(),
+                        mode: "specific_hours".into(),
+                        opens: Some(480),
+                        closes: Some(1260),
+                    }],
+                    ..Business::default()
+                };
+                let known = if id == me { self.business.clone() } else { other() };
                 return answer(Business { id, ..known });
             }
             A::BusinessChange(a) => {
@@ -464,6 +533,8 @@ impl World {
             A::StatusRevoke(a) => return answer(Sent { id: format!("D{}", a.id) }),
             A::Edit(a) => return answer(Sent { id: a.key.id }),
             A::Revoke(a) => return answer(Sent { id: a.key.id }),
+            A::Vote(a) => return answer(Sent { id: format!("V{}", a.question.key.id) }),
+            A::AnswerEvent(a) => return answer(Sent { id: format!("A{}", a.question.key.id) }),
             A::React(a) => return answer(Sent { id: format!("R{}", a.key.id) }),
             A::PinMessage(a) => return answer(Sent { id: format!("P{}", a.key.id) }),
             _ => Ok(DONE),

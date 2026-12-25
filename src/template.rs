@@ -61,6 +61,22 @@ pub fn names(content: &Content) -> Vec<String> {
     found
 }
 
+/// Fills in one text for showing it. A place without a value stays as it is.
+pub fn fill_text(text: &str, variables: &Value, phone: &str) -> String {
+    let given = |name: &str| {
+        let known = variables.as_object().into_iter().flatten();
+        let own = known.filter(|(k, _)| k.eq_ignore_ascii_case(name)).find_map(|(_, v)| v.as_str());
+        own.or_else(|| name.eq_ignore_ascii_case("phone").then(|| phone.split('@').next().unwrap_or(phone)))
+    };
+    let (mut done, mut from) = (String::with_capacity(text.len()), 0);
+    for (start, end, name) in places(text) {
+        done.push_str(&text[from..start]);
+        done.push_str(given(name).unwrap_or(&text[start..end]));
+        from = end;
+    }
+    done + &text[from..]
+}
+
 /// Fills in every place once. What a value contains is never filled in again.
 pub fn fill(content: &Content, with: &Variables) -> Result<Content, ApiError> {
     let mut value = value_of(content);

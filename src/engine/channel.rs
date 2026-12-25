@@ -10,11 +10,16 @@ use sha2::{Digest, Sha256};
 use whatsapp_rust::features::StatusSendOptions;
 use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::request::{InfoQuery, IqError};
 use whatsapp_rust::wacore::send::{media_type_from_message, stanza_type_from_message};
 use whatsapp_rust::wacore_binary::builder::NodeBuilder;
+use whatsapp_rust::wacore_binary::{NodeContent, NodeRef};
 use whatsapp_rust::waproto::codec::message_to_vec;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{Jid, SendError};
+
+use crate::ops::types::{ChannelMessage, Count};
+use crate::ops::whatsapp::ChannelCounts;
 
 use super::compose::{Place, Uploaded, again, compose, permanent};
 use super::{Outgoing, SendFailure};
@@ -112,4 +117,40 @@ pub(super) async fn status(client: &Client, message: &Outgoing, body: wa::Messag
         ) => Err(permanent("WA_REFUSED", e.to_string())),
         Err(e) => Err(again(e)),
     }
+}
+
+/// Views, forwards and reactions of the messages after one of them.
+pub(super) async fn counts(
+    client: &Client,
+    channel: &Jid,
+    ask: &ChannelCounts,
+) -> Result<Vec<ChannelMessage>, IqError> {
+    let count = ask.limit.unwrap_or(50).clamp(1, 100);
+    let mut node = NodeBuilder::new("message_updates").attr("count", count).attr("after", ask.after);
+    if let Some(since) = ask.since {
+        node = node.attr("since", since);
+    }
+    let question = InfoQuery::get("newsletter", channel.clone(), Some(NodeContent::Nodes(vec![node.build()])));
+    let answer = client.send_iq(question).await?;
+    let updates = answer.get().get_optional_child("message_updates");
+    let messages = updates.and_then(|u| u.get_optional_child("messages")).and_then(|m| m.children());
+    let number = |node: &NodeRef<'_>, name: &str| node.get_attr(name).and_then(|v| v.as_str().parse::<u64>().ok());
+    let one = |m: &NodeRef<'_>| {
+        let total = |name: &str| m.get_optional_child(name).and_then(|n| number(n, "count"));
+        let reactions = m.get_optional_child("reactions").and_then(|r| r.children()).unwrap_or_default();
+        let reaction = |r: &NodeRef<'_>| {
+            Some(Count { name: r.get_attr("code")?.as_str().into_owned(), count: number(r, "count").unwrap_or(0) })
+        };
+        Some(ChannelMessage {
+            id: m.get_attr("id").map(|v| v.as_str().into_owned()).filter(|id| !id.is_empty()),
+            server_id: number(m, "server_id")?,
+            timestamp: number(m, "t").unwrap_or(0),
+            kind: m.get_attr("type").map_or_else(|| "text".into(), |v| v.as_str().into_owned()),
+            text: None,
+            views: total("views_count"),
+            forwards: total("forwards_count"),
+            reactions: reactions.iter().filter_map(reaction).collect(),
+        })
+    };
+    Ok(messages.unwrap_or_default().iter().filter_map(one).collect())
 }

@@ -65,6 +65,7 @@ async fn every_operation_answers() {
         ("send_product", json!({ "owner": friend, "product_id": "9", "title": "Bag", "file": file })),
         ("send_album", json!({ "items": [{ "file": file }, { "file": file }] })),
         ("request_phone", json!({})),
+        ("request_location", json!({ "text": "Where are you?" })),
     ] {
         body["to"] = friend.into();
         assert_eq!(api.call(&format!("messages.{kind}"), body).await["from_me"], true);
@@ -72,6 +73,18 @@ async fn every_operation_answers() {
     let poll =
         api.call("messages.send_poll", json!({ "to": friend, "question": "Tea?", "options": ["Yes", "No"] })).await;
     assert_eq!(api.call("messages.votes", json!({ "id": poll["id"] })).await[0]["count"], 0);
+    api.call("messages.vote", json!({ "id": poll["id"], "options": ["Yes"] })).await;
+    assert_eq!(api.call("messages.votes", json!({ "id": poll["id"] })).await[0]["count"], 1);
+    let path = format!("/v1/devices/shop/messages/{}/vote", poll["id"].as_str().unwrap());
+    for options in [json!(["Yes", "No"]), json!(["Perhaps"])] {
+        assert_eq!(api.ask("owner", "PUT", &path, json!({ "options": options })).await.0, 400);
+    }
+    api.call("messages.vote", json!({ "id": poll["id"], "options": [] })).await;
+    assert_eq!(api.call("messages.votes", json!({ "id": poll["id"] })).await[0]["count"], 0);
+    let event = json!({ "to": friend, "name": "Opening", "starts_at": 4102444800i64 });
+    let event = api.call("messages.send_event", event).await["id"].clone();
+    api.call("messages.answer_event", json!({ "id": event, "answer": "not_going" })).await;
+    assert_eq!(api.call("messages.votes", json!({ "id": event })).await[1]["count"], 1);
     assert_eq!(api.call("messages.reactions", json!({ "id": id })).await, json!([]));
     let later = json!({ "to": friend, "text": "Later", "send_at": 4102444800i64 });
     assert_eq!(api.ask("owner", "POST", "/v1/devices/shop/messages/text", later).await.0, 400, "more than a year away");
@@ -94,6 +107,12 @@ async fn every_operation_answers() {
 
     let group = api.call("groups.create", json!({ "name": "Team", "participants": [friend] })).await["id"].clone();
     assert_eq!(api.call("groups.list", json!({})).await[0]["name"], "Team");
+    assert_eq!(api.call("groups.list", json!({})).await[0]["participants"], Value::Null);
+    let full = api.call("groups.list", json!({ "details": true })).await;
+    assert_eq!(
+        full[0]["participants"].as_array().unwrap().len() as u64,
+        full[0]["participant_count"].as_u64().unwrap()
+    );
     let invite = json!({ "to": friend, "group": group, "code": "AbCdEf", "name": "Team" });
     api.call("messages.send_group_invite", invite).await;
     api.call("groups.rename", json!({ "group": group, "name": "Crew" })).await;
@@ -163,10 +182,21 @@ async fn every_operation_answers() {
     let renamed = api.call("channels.update", json!({ "channel": channel, "name": "Daily" })).await;
     assert_eq!(renamed["name"], "Daily");
     api.call("channels.set_picture", json!({ "channel": channel, "picture": { "base64": PNG } })).await;
-    for name in ["get", "remove_picture", "follow", "mute", "unmute", "messages", "live", "followers", "unfollow"] {
+    for name in
+        ["get", "remove_picture", "follow", "mute", "unmute", "messages", "live", "live_stop", "followers", "unfollow"]
+    {
         api.call(&format!("channels.{name}"), json!({ "channel": channel })).await;
     }
     api.call("channels.react", json!({ "channel": channel, "server_id": 7, "emoji": "👍" })).await;
+    assert_eq!(api.call("channels.live_list", json!({})).await, json!([]));
+    let found = api.call("channels.directory", json!({ "query": "bread", "countries": ["ID"] })).await;
+    assert_eq!((&found["channels"][0]["name"], &found["next"]), (&json!("Demo bread"), &json!("page-2")));
+    let counts = api.call("channels.counts", json!({ "channel": channel, "after": 7 })).await;
+    assert_eq!((&counts[0]["server_id"], &counts[0]["reactions"][0]["count"]), (&json!(8), &json!(3)));
+    let file = format!("{}/v1/devices/shop/channels/{}/messages/7/file", api.base, channel.as_str().unwrap());
+    let file = api.http.get(file).bearer_auth("owner").send().await.unwrap();
+    assert_eq!((file.status().as_u16(), file.text().await.unwrap().as_str()), (200, "news of the day"));
+    api.call("channels.file", json!({ "channel": channel, "server_id": 7 })).await;
     for name in ["demote", "transfer"] {
         api.call(&format!("channels.{name}"), json!({ "channel": channel, "user": friend })).await;
     }
@@ -196,6 +226,7 @@ async fn every_operation_answers() {
     assert_eq!(api.call("keys.list", json!({})).await[0]["name"], "Bot");
     api.call("keys.revoke", json!({ "id": key["id"] })).await;
     crate::automation::every_operation(&mut api).await;
+    crate::people::connection(&mut api).await;
     api.call("devices.logout", json!({})).await;
     api.call("devices.delete", json!({})).await;
 
@@ -264,7 +295,8 @@ async fn a_multipart_file_is_stored() {
 #[tokio::test]
 async fn the_description_and_the_tools_list_every_operation() {
     let api = Api::start().await;
-    let count = kabar::ops::all().ops().len();
+    let registry = kabar::ops::all();
+    let count = registry.ops().len();
     let (_, document) = api.ask("", "GET", "/v1/openapi.json", Value::Null).await;
     let described: usize = document["paths"].as_object().unwrap().values().map(|p| p.as_object().unwrap().len()).sum();
     assert_eq!(described, count);
@@ -281,7 +313,8 @@ async fn the_description_and_the_tools_list_every_operation() {
     assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
     let (_, tools) = api.ask("owner", "POST", "/mcp", rpc("tools/list", json!({}))).await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), count - 1);
+    assert_eq!(tools.len(), registry.ops().iter().filter(|op| op.is_tool).count());
+    assert!(tools.len() > count - 5, "nearly everything is a tool");
     for tool in tools {
         // Language models refuse a tool whose input has several forms.
         assert!(tool["inputSchema"].get("oneOf").is_none(), "{}", tool["name"]);

@@ -6,9 +6,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
@@ -18,8 +18,10 @@ use tokio::time::{Instant, timeout_at};
 use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, Line, STATUS, Settings, address, now};
 use crate::engine::{Link, Outgoing, Quote, SendFailure};
-use crate::ops::types::{Address, Media};
-use crate::{convert, preview, rules, webhook};
+use crate::health::Counts;
+use crate::ops::types::{Address, Media, Origin};
+use crate::ops::whatsapp::ChannelRaw;
+use crate::{convert, people, preview, rules, webhook};
 
 pub const FAILED: i64 = -1;
 pub const QUEUED: i64 = 0;
@@ -61,6 +63,9 @@ pub struct Message {
     pub reply_to: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Address>,
+    /// For a received message: the ad, the album or the message it came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
     /// `queued`, `sending`, `accepted`, `delivered`, `read` or `failed`.
     pub state: &'static str,
     pub error_code: Option<String>,
@@ -92,6 +97,7 @@ fn from_json<T: serde::de::DeserializeOwned>(text: Option<String>) -> Option<T> 
 }
 
 pub fn message(r: &Row) -> rusqlite::Result<Message> {
+    let extras = from_json::<Extras>(r.get(19)?).unwrap_or_default();
     Ok(Message {
         id: r.get(0)?,
         device_id: r.get(1)?,
@@ -112,7 +118,8 @@ pub fn message(r: &Row) -> rusqlite::Result<Message> {
         send_at: r.get(16)?,
         edited_at: r.get(17)?,
         deleted_at: r.get(18)?,
-        mentions: from_json::<Extras>(r.get(19)?).unwrap_or_default().mentions,
+        mentions: extras.mentions,
+        origin: extras.origin,
         parts: Vec::new(),
     })
 }
@@ -157,6 +164,49 @@ impl Fresh {
 fn reused() -> ApiError {
     let text = "This idempotency key was already used for a different message.";
     ApiError::new(409, "IDEMPOTENCY_KEY_REUSED", text)
+}
+
+/// The kinds of messages that carry a file.
+pub(crate) const WITH_FILES: [&str; 8] =
+    ["image", "video", "gif", "video_note", "voice", "audio", "document", "sticker"];
+
+/// Which messages to list.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Which {
+    #[schemars(with = "Option<Address>")]
+    #[serde(deserialize_with = "address_text")]
+    pub chat: Option<String>,
+    /// Continue from `next_before` of the page you have.
+    pub before: Option<i64>,
+    /// 1 to 200, 50 when left out.
+    pub limit: Option<i64>,
+    /// Skip this many. `before` is faster on long lists.
+    pub offset: i64,
+    /// Only messages this number sent, or only messages it received.
+    pub from_me: Option<bool>,
+    /// Only pictures, videos, sounds, documents and stickers.
+    pub with_files: bool,
+    /// Unix seconds.
+    pub since: Option<i64>,
+    /// Unix seconds.
+    pub until: Option<i64>,
+    /// Words in the text.
+    pub query: Option<String>,
+    /// Also count all messages that fit.
+    pub count: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Found {
+    pub messages: Vec<Message>,
+    pub next_before: Option<i64>,
+    /// Only when you asked to count.
+    pub total: Option<i64>,
+}
+
+fn address_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<Address>::deserialize(d)?.map(|a| a.0))
 }
 
 impl Core {
@@ -292,35 +342,65 @@ impl Core {
     }
 
     /// Newest first. `before` is the cursor returned with the previous page.
-    pub async fn messages(
-        &self,
-        device: &str,
-        chat: Option<String>,
-        before: Option<i64>,
-        limit: i64,
-    ) -> Result<(Vec<Message>, Option<i64>), ApiError> {
-        let device = device.to_owned();
-        let limit = limit.clamp(1, 200);
-        let sql = format!(
-            "SELECT {MESSAGE} FROM messages WHERE device_id = ?1 AND (?2 IS NULL OR chat = ?2) AND seq < ?3
-             ORDER BY seq DESC LIMIT ?4"
-        );
-        let mut rows: Vec<Message> = self
-            .store
-            .read(move |c| {
-                c.prepare_cached(&sql)?
-                    .query_map(params![device, chat, before.unwrap_or(i64::MAX), limit], message)?
-                    .collect()
-            })
-            .await?;
+    pub async fn messages(&self, device: &str, which: Which) -> Result<Found, ApiError> {
+        let limit = which.limit.unwrap_or(50).clamp(1, 200);
+        // Only the conditions that were asked for, so that each question can use the index that fits it.
+        let mut values: Vec<rusqlite::types::Value> = vec![device.to_owned().into()];
+        let mut fits = String::from("device_id = ?1");
+        let mut and = |condition: &str, value: rusqlite::types::Value| {
+            values.push(value);
+            fits.push_str(" AND ");
+            fits.push_str(&condition.replace('?', &format!("?{}", values.len())));
+        };
+        if let Some(chat) = which.chat {
+            and("chat = ?", chat.into());
+        }
+        if let Some(mine) = which.from_me {
+            and("from_me = ?", i64::from(mine).into());
+        }
+        if let Some(since) = which.since {
+            and("created_at >= ?", since.into());
+        }
+        if let Some(until) = which.until {
+            and("created_at <= ?", until.into());
+        }
+        if which.with_files {
+            and("kind IN (SELECT value FROM json_each(?))", json!(WITH_FILES).to_string().into());
+        }
+        if let Some(query) = which.query.filter(|q| !q.trim().is_empty()) {
+            let find = people::words(&query);
+            and("seq IN (SELECT rowid FROM words WHERE words MATCH ?)", find.into());
+            and("deleted_at IS NULL AND ?", 1.into());
+        }
+        let count = which.count.then(|| (format!("SELECT count(*) FROM messages WHERE {fits}"), values.clone()));
+        let mut and = |condition: &str, value: i64| {
+            values.push(value.into());
+            fits.push_str(&condition.replace('?', &format!("?{}", values.len())));
+        };
+        if let Some(before) = which.before {
+            and(" AND seq < ?", before);
+        }
+        and(" ORDER BY seq DESC LIMIT ?", limit);
+        and(" OFFSET ?", which.offset.max(0));
+        let sql = format!("SELECT {MESSAGE} FROM messages WHERE {fits}");
+        let read = move |c: &Connection| {
+            let mut found = c.prepare_cached(&sql)?;
+            let rows: rusqlite::Result<Vec<Message>> = found.query_map(params_from_iter(values), message)?.collect();
+            let total = match count {
+                Some((sql, values)) => Some(c.prepare_cached(&sql)?.query_row(params_from_iter(values), |r| r.get(0))?),
+                None => None,
+            };
+            Ok((rows?, total))
+        };
+        let (mut rows, total) = self.store.read(read).await?;
         for file in rows.iter_mut().filter_map(|m| m.content.as_mut()).flat_map(Content::files) {
             // Previews are a few kilobytes each. One message at a time still has them.
             if let Some(facts) = &mut file.facts {
                 (facts.thumbnail, facts.waveform) = (None, None);
             }
         }
-        let next = (rows.len() as i64 == limit).then(|| rows.last().map(|m| m.seq)).flatten();
-        Ok((rows, next))
+        let next_before = (rows.len() as i64 == limit).then(|| rows.last().map(|m| m.seq)).flatten();
+        Ok(Found { messages: rows, next_before, total })
     }
 
     /// Takes back a message that is still waiting.
@@ -356,16 +436,7 @@ impl Core {
             return Ok(media);
         }
         let raw = self.raw_message(device, id)?.ok_or_else(none)?;
-        let link = self.online_link(device).await?;
-        let part = self.media.part();
-        let fetched = link.download(&raw, part.clone()).await;
-        let stored = match fetched {
-            Ok(()) => self.media.adopt(part).await?,
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&part).await;
-                return Err(e);
-            }
-        };
+        let stored = self.fetch(device, &raw).await?;
         media.file = self.media.path(&stored);
         media.id = Some(stored.clone());
         if let Some(content) = &mut found.content {
@@ -377,6 +448,26 @@ impl Core {
             self.store.write(move |c| c.execute(sql, [row, id, content])).await?;
         }
         Ok(media)
+    }
+
+    /// Brings the file of a message from WhatsApp into the media store.
+    async fn fetch(&self, device: &str, raw: &[u8]) -> Result<String, ApiError> {
+        let link = self.online_link(device).await?;
+        let part = self.media.part();
+        match link.download(raw, part.clone()).await {
+            Ok(()) => self.media.adopt(part).await,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// The file of a message in a channel, which need not be stored here.
+    pub async fn channel_file(&self, device: &str, channel: Address, server_id: u64) -> Result<Media, ApiError> {
+        let found = self.act(device, ChannelRaw { channel, server_id }).await?;
+        let id = self.fetch(device, &found.raw).await?;
+        Ok(Media { file: self.media.path(&id), id: Some(id), name: found.name, mime: found.mime, ..Media::default() })
     }
 
     /// Waits until WhatsApp accepted or refused the message, or until `wait` is over.
@@ -434,6 +525,11 @@ impl Core {
             })
             .await?;
         if changed > 0 {
+            if to == ACCEPTED
+                && let Ok(line) = self.line(device)
+            {
+                Counts::add(&line.counts.sent, changed);
+            }
             self.tell("message.state", device, ids, json!({ "state": state_name(to) }));
             self.hooks_due.notify_one();
         }
@@ -459,6 +555,9 @@ impl Core {
             })
             .await?;
         if changed > 0 {
+            if let Ok(line) = self.line(device) {
+                Counts::add(&line.counts.failed, changed);
+            }
             let data = json!({ "state": "failed", "error_code": code, "error": reason });
             self.tell("message.state", device, vec![id.into()], data);
             self.hooks_due.notify_one();

@@ -42,25 +42,28 @@ which took the slowest 1% to 81 ms and the memory after the load to 123 MB. The 
 ## API
 
 GOWA's OpenAPI file has 146 operations, listed in [parity.md](parity.md). Kabar has its own routes under `/v1`, and each one is also
-an MCP tool and a line in `/v1/openapi.json`. GOWA's own paths answer in Kabar for devices and text messages only, so a GOWA client that
-uses more than that cannot switch yet. "fake WhatsApp only" means a test calls every operation, but not with a real number.
+an MCP tool and a line in `/v1/openapi.json`. "fake WhatsApp only" means a test calls every operation, but not with a real number.
+
+A GOWA client can switch by changing the address: 130 of the 146 paths answer in Kabar with GOWA's own fields. The test in
+`tests/it/gowa.rs` calls each of them and compares the answer with GOWA's OpenAPI file. The other 16 are the 8 paths for talking in a
+call and the 8 for Chatwoot. Fields that describe a Go program, such as the number of goroutines, are left out.
 
 | Area | GOWA operations | Kabar | State |
 | --- | --- | --- | --- |
-| Health, app, metrics | 4 | 1 | behind |
-| Devices | 20 | 7 | behind |
-| Send | 26 | 23 kinds of message and one general route | ahead (fake WhatsApp only) |
+| Health, app, metrics | 4 | 5, with memory, folders, queue and send counts per device for Prometheus | level |
+| Devices | 20 | 16, with a proxy per device, passkey linking and a webhook per device | level (fake WhatsApp only) |
+| Send | 26 | 24 kinds of message and one general route | ahead (fake WhatsApp only) |
 | Schedules and blasts | part of Send | 17, with a preview, a result for each person and a list of people who opted out | ahead (fake WhatsApp only) |
 | Webhooks and events | part of Devices | 10, with a log of every delivery, resend, and a stream that continues where it stopped | ahead |
 | Automatic replies, templates, device settings | part of Devices | 12 | ahead (fake WhatsApp only) |
-| Message actions | 13 | 19, with forward, cancel, vote counts, file download and search by words | fake WhatsApp only |
+| Message actions | 13 | 21, with votes, answers to events, forward, cancel, vote counts, file download and search by words | fake WhatsApp only |
 | User, contacts, privacy, business | 19 | 30, with notes, catalogs and orders | fake WhatsApp only |
 | Chats, labels, quick replies | 14 | 23, with older messages from the phone | fake WhatsApp only |
 | Status updates | part of Send | 6, with an audience for each update | ahead (fake WhatsApp only) |
 | Groups and communities | 22 | 34 | fake WhatsApp only |
-| Channels | 13 | 18 | fake WhatsApp only |
+| Channels | 13 | 24, with the directory, counts and live updates that are renewed by themselves | fake WhatsApp only |
 | Calls | 10 | 4: list, one call, decline, call link. Talking is not possible yet | behind |
-| Chatwoot | 5 | 0 | behind |
+| Chatwoot | 8 | 0 | behind |
 | Files and API keys | none | 5 | ahead |
 | Status of one message by id | none | `/v1/devices/{device}/messages/{id}` | ahead |
 | Live events | WebSocket only | WebSocket and plain HTTP on `/v1/events`, both with replay | ahead |
