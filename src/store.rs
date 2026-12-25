@@ -1,0 +1,200 @@
+//! SQLite with one writer thread. Writes that arrive together share one commit, so each caller gets a durable
+//! answer without paying for its own fsync.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+
+use anyhow::{Context, Result, anyhow};
+use rusqlite::Connection;
+use tokio::sync::oneshot;
+
+const MAX_GROUP: usize = 512;
+
+type Done = Box<dyn FnOnce(Result<(), String>) + Send>;
+type Job = Box<dyn FnOnce(&Connection) -> Done + Send>;
+
+#[derive(Clone)]
+pub struct Store {
+    writer: mpsc::Sender<Job>,
+    readers: Arc<Readers>,
+}
+
+struct Readers {
+    path: PathBuf,
+    idle: Mutex<Vec<Connection>>,
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY,
+    session INTEGER NOT NULL UNIQUE,
+    jid TEXT,
+    name TEXT,
+    webhook_url TEXT,
+    webhook_secret TEXT,
+    webhook_events TEXT,
+    restricted_until INTEGER,
+    restricted_reason TEXT,
+    created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS messages (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    chat TEXT NOT NULL,
+    sender TEXT,
+    from_me INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    body TEXT,
+    reply_to TEXT,
+    state INTEGER NOT NULL,
+    error_code TEXT,
+    error TEXT,
+    idempotency_key TEXT,
+    not_before INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (device_id, id, chat)
+) STRICT;
+CREATE INDEX IF NOT EXISTS messages_queue ON messages (device_id, not_before, seq) WHERE from_me = 1 AND state IN (0, 1);
+CREATE INDEX IF NOT EXISTS messages_chat ON messages (device_id, chat, seq DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS messages_key ON messages (device_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS chats (
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    chat TEXT NOT NULL,
+    name TEXT,
+    first_out_at INTEGER,
+    last_in_at INTEGER,
+    last_out_at INTEGER,
+    PRIMARY KEY (device_id, chat)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS hooks (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    event TEXT NOT NULL,
+    body TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_at INTEGER NOT NULL,
+    done_at INTEGER,
+    last_error TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS hooks_due ON hooks (next_at, seq) WHERE done_at IS NULL;
+CREATE TABLE IF NOT EXISTS keys (
+    id TEXT PRIMARY KEY,
+    hash TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    device_id TEXT REFERENCES devices(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+) STRICT;
+";
+
+fn connect(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
+    conn.set_prepared_statement_cache_capacity(64);
+    Ok(conn)
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = connect(path).with_context(|| format!("open {}", path.display()))?;
+        conn.execute_batch(SCHEMA)?;
+        let (writer, jobs) = mpsc::channel();
+        std::thread::Builder::new().name("store-writer".into()).spawn(move || write_loop(&conn, &jobs))?;
+        Ok(Self { writer, readers: Arc::new(Readers { path: path.into(), idle: Mutex::default() }) })
+    }
+
+    /// Runs `f` in a transaction shared with other waiting writes. Returns after the commit is on disk.
+    /// An error undoes only this caller's changes.
+    pub async fn write<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let (reply, answer) = oneshot::channel();
+        let job: Job = Box::new(move |conn| {
+            let result = in_savepoint(conn, f);
+            Box::new(move |committed| {
+                let _ = reply.send(match committed {
+                    Ok(()) => result.map_err(anyhow::Error::from),
+                    Err(e) => Err(anyhow!("commit failed: {e}")),
+                });
+            })
+        });
+        self.writer.send(job).map_err(|_| anyhow!("the store is closed"))?;
+        answer.await.map_err(|_| anyhow!("the store could not start a transaction"))?
+    }
+
+    pub async fn read<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let readers = self.readers.clone();
+        tokio::task::spawn_blocking(move || {
+            let idle = readers.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
+            let conn = match idle {
+                Some(conn) => conn,
+                None => connect(&readers.path)?,
+            };
+            let result = f(&conn);
+            readers.idle.lock().unwrap_or_else(|e| e.into_inner()).push(conn);
+            Ok(result?)
+        })
+        .await?
+    }
+}
+
+fn in_savepoint<T>(conn: &Connection, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    conn.execute_batch("SAVEPOINT job")?;
+    let result = f(conn);
+    conn.execute_batch(if result.is_ok() { "RELEASE job" } else { "ROLLBACK TO job; RELEASE job" })?;
+    result
+}
+
+fn write_loop(conn: &Connection, jobs: &mpsc::Receiver<Job>) {
+    while let Ok(first) = jobs.recv() {
+        if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
+            // Dropping the job closes its reply channel, which the caller sees as an error.
+            tracing::error!(error = %e, "could not start a transaction");
+            continue;
+        }
+        let mut done = vec![first(conn)];
+        while done.len() < MAX_GROUP
+            && let Ok(job) = jobs.try_recv()
+        {
+            done.push(job(conn));
+        }
+        let committed = conn.execute_batch("COMMIT").map_err(|e| e.to_string());
+        if committed.is_err() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        for reply in done {
+            reply(committed.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_write_does_not_undo_its_neighbours() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let add = |id: &'static str| {
+            store.write(move |c| {
+                c.execute("INSERT INTO keys (id, hash, name, created_at) VALUES (?1, ?1, 'n', 0)", [id])
+            })
+        };
+        let (a, b, c) = tokio::join!(add("a"), add("a"), add("c"));
+        assert!(a.is_ok() && b.is_err() && c.is_ok());
+        let n: i64 = store.read(|c| c.query_row("SELECT count(*) FROM keys", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(n, 2);
+    }
+}

@@ -1,0 +1,188 @@
+//! The promises in PRODUCT.md, checked against the fake engine.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post;
+use kabar::core::{Core, NewDevice, NewMessage, Settings};
+use kabar::engine::fake::Fake;
+use kabar::http::{Access, router};
+use kabar::store::Store;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+fn settings() -> Settings {
+    Settings {
+        webhook_secret: "test-secret".into(),
+        new_chats_per_minute: 100,
+        answer_within: 30,
+        ..Default::default()
+    }
+}
+
+async fn open(dir: &TempDir, engine: Arc<Fake>, settings: Settings) -> Arc<Core> {
+    Core::start(Store::open(&dir.path().join("t.db")).unwrap(), engine, settings).await.unwrap()
+}
+
+async fn linked(core: &Arc<Core>) {
+    core.add_device(NewDevice { id: Some("shop".into()), ..Default::default() }).await.unwrap();
+    core.login("shop").await.unwrap();
+    until(|| async { core.is_online("shop") }).await;
+}
+
+async fn until<F: Future<Output = bool>>(check: impl Fn() -> F) {
+    for _ in 0..1000 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it did not happen within 10 seconds");
+}
+
+fn to(chat: &str, text: &str) -> NewMessage {
+    NewMessage { device: "shop".into(), chat: chat.into(), text: text.into(), reply_to: None, idempotency_key: None }
+}
+
+async fn state(core: &Core, id: &str) -> &'static str {
+    core.message("shop", id).await.unwrap().state
+}
+
+#[tokio::test]
+async fn a_message_is_followed_until_it_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(&dir, Arc::default(), settings()).await;
+    linked(&core).await;
+    let m = core.send(to("6281200000001", "halo")).await.unwrap();
+    assert_eq!(m.state, "queued");
+    until(|| async { state(&core, &m.id).await == "read" }).await;
+}
+
+#[tokio::test]
+async fn a_crash_before_the_answer_loses_nothing_and_repeats_the_same_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = Arc::new(Fake::default());
+    before.lose_answers.store(true, Ordering::Relaxed);
+    let core = open(&dir, before.clone(), settings()).await;
+    linked(&core).await;
+    let ids: Vec<String> = {
+        let mut ids = Vec::new();
+        for n in 0..50 {
+            ids.push(core.send(to(&format!("62812000{n:05}"), "halo")).await.unwrap().id);
+        }
+        ids
+    };
+    until(|| async { before.seen.lock().unwrap().len() == 50 }).await;
+    assert_eq!(state(&core, &ids[0]).await, "sending", "no answer means it is not called accepted");
+
+    let after = Arc::new(Fake::remembering(&before));
+    let core = open(&dir, after, settings()).await;
+    for id in &ids {
+        until(|| async { matches!(state(&core, id).await, "accepted" | "delivered" | "read") }).await;
+    }
+    let seen = before.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 50, "a retry must reuse the message id");
+    assert!(seen.values().all(|n| *n == 2));
+}
+
+#[tokio::test]
+async fn a_restricted_number_stops_new_chats_but_keeps_old_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Arc::new(Fake::default());
+    let core = open(&dir, engine.clone(), settings()).await;
+    linked(&core).await;
+    let wait = Duration::from_secs(5);
+    let known = core.send(to("6281200000001", "satu")).await.unwrap();
+    core.settle("shop", &known.id, wait).await.unwrap();
+
+    let refused = core.send(to("6281200000463", "halo")).await.unwrap();
+    let refused = core.settle("shop", &refused.id, wait).await.unwrap();
+    assert_eq!(refused.error_code.as_deref(), Some("WA_REACHOUT_TIMELOCK"));
+    until(|| async { core.device("shop").await.unwrap().restricted_until.is_some() }).await;
+
+    let fresh = core.send(to("6281200000002", "halo")).await.unwrap();
+    assert_eq!(core.settle("shop", &fresh.id, wait).await.unwrap().state, "failed");
+    assert!(!engine.seen.lock().unwrap().contains_key(&fresh.id), "it must not reach WhatsApp");
+    let old = core.send(to("6281200000001", "dua")).await.unwrap();
+    assert_ne!(core.settle("shop", &old.id, wait).await.unwrap().state, "failed");
+}
+
+#[tokio::test]
+async fn webhooks_are_signed_ordered_and_repeated_with_the_same_id() {
+    type Seen = Arc<Mutex<Vec<(HeaderMap, Bytes)>>>;
+    let seen = Seen::default();
+    let record = seen.clone();
+    let app = axum::Router::new().route(
+        "/hook",
+        post(move |headers: HeaderMap, body: Bytes| async move {
+            let mut seen = record.lock().unwrap();
+            seen.push((headers, body));
+            if seen.len() == 1 { StatusCode::BAD_GATEWAY } else { StatusCode::OK }
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", socket.local_addr().unwrap());
+    tokio::spawn(async { axum::serve(socket, app).await });
+
+    let dir = tempfile::tempdir().unwrap();
+    let events = Some("message.ack".into());
+    let core =
+        open(&dir, Arc::default(), Settings { webhook_url: Some(url), webhook_events: events, ..settings() }).await;
+    linked(&core).await;
+    core.send(to("6281200000001", "halo")).await.unwrap();
+    until(|| async { seen.lock().unwrap().len() >= 3 }).await;
+
+    let seen = seen.lock().unwrap();
+    let header = |i: usize, name: &str| seen[i].0[name].to_str().unwrap().to_owned();
+    let failed = header(0, "x-webhook-request-id");
+    let again =
+        (1..seen.len()).find(|&i| header(i, "x-webhook-request-id") == failed).expect("the failed one is repeated");
+    assert_eq!(header(again, "x-webhook-attempt"), "2");
+    assert_eq!(seen[0].1, seen[again].1);
+    use hmac::{KeyInit, Mac};
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(b"test-secret").unwrap();
+    mac.update(&seen[0].1);
+    assert_eq!(header(0, "x-hub-signature-256"), format!("sha256={}", hex::encode(mac.finalize().into_bytes())));
+    let body: Value = serde_json::from_slice(&seen[0].1).unwrap();
+    assert_eq!((&body["event"], &body["payload"]["receipt_type"]), (&json!("message.ack"), &json!("delivered")));
+}
+
+#[tokio::test]
+async fn the_http_api_is_closed_without_a_key_and_answers_like_gowa() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(&dir, Arc::default(), settings()).await;
+    let app = router(core.clone(), Access::new(["kabar_test".into(), "admin:rahasia".into()]));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async { axum::serve(socket, app).await });
+    let http = reqwest::Client::new();
+
+    assert_eq!(http.get(format!("{base}/devices")).send().await.unwrap().status(), 401);
+    assert_eq!(http.get(format!("{base}/devices")).bearer_auth("wrong").send().await.unwrap().status(), 401);
+    assert_eq!(
+        http.get(format!("{base}/devices")).basic_auth("admin", Some("rahasia")).send().await.unwrap().status(),
+        200
+    );
+
+    let call = |path: &str, key: &str, body: Value| {
+        http.post(format!("{base}{path}")).bearer_auth("kabar_test").header("Idempotency-Key", key).json(&body).send()
+    };
+    assert_eq!(call("/devices", "", json!({ "device_id": "shop" })).await.unwrap().status(), 200);
+    let offline = call("/send/message", "", json!({ "phone": "6281200000001", "message": "halo" })).await.unwrap();
+    assert_eq!(offline.status(), 409);
+    core.login("shop").await.unwrap();
+    until(|| async { core.is_online("shop") }).await;
+
+    let body = json!({ "phone": "6281200000001", "message": "halo" });
+    let first: Value = call("/send/message", "order-1", body.clone()).await.unwrap().json().await.unwrap();
+    assert_eq!((&first["code"], &first["message"]), (&json!("SUCCESS"), &json!("Success")));
+    let again: Value = call("/send/message", "order-1", body).await.unwrap().json().await.unwrap();
+    assert_eq!(first["results"]["message_id"], again["results"]["message_id"], "one key, one message");
+    let other = call("/send/message", "order-1", json!({ "phone": "6281200000001", "message": "lain" })).await.unwrap();
+    assert_eq!(other.status(), 409);
+    let local = call("/v1/messages", "", json!({ "to": "0812000", "text": "halo" })).await.unwrap();
+    assert_eq!(local.status(), 400);
+}

@@ -1,0 +1,206 @@
+//! The linked-device engine. This is the only file that knows the WhatsApp protocol library.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, anyhow};
+use async_trait::async_trait;
+use whatsapp_rust::pair_code::PairCodeOptions;
+use whatsapp_rust::prelude::*;
+use whatsapp_rust::store::{SqliteDatabase, SqliteDatabaseConfig};
+use whatsapp_rust::types::events::{Event, EventKind, InboundMessage};
+use whatsapp_rust::types::presence::ReceiptType;
+use whatsapp_rust::wacore::proto_helpers::{MessageExt, build_quote_context};
+use whatsapp_rust::waproto::whatsapp as wa;
+use whatsapp_rust::{InboundDurabilityHook, Jid};
+
+use super::{Engine, Inbound, Link, LinkEvent, Outgoing, SendFailure, Sink};
+
+const WATCHED: [EventKind; 10] = [
+    EventKind::PairingQrCode,
+    EventKind::PairingQrCodesExhausted,
+    EventKind::Connected,
+    EventKind::Disconnected,
+    EventKind::LoggedOut,
+    EventKind::ClientOutdated,
+    EventKind::ServerAck,
+    EventKind::Receipt,
+    EventKind::ReachoutTimelockUpdate,
+    EventKind::TemporaryBan,
+];
+
+pub struct Linked {
+    db: SqliteDatabase,
+}
+
+impl Linked {
+    pub async fn open(path: &Path) -> Result<Self> {
+        let path = path.to_str().context("the data folder needs a UTF-8 path")?;
+        Ok(Self { db: SqliteDatabase::open(path, SqliteDatabaseConfig::default()).await? })
+    }
+}
+
+struct Session {
+    client: Arc<Client>,
+    handle: tokio::sync::Mutex<Option<BotHandle>>,
+}
+
+struct Durable {
+    device: String,
+    sink: Arc<dyn Sink>,
+}
+
+/// WhatsApp names one person by phone number or by a hidden id (LID). Kabar uses the number whenever it is known, so
+/// one person stays one chat.
+fn person(jid: &Jid, other: Option<&Jid>) -> String {
+    let plain = jid.to_non_ad().to_string();
+    match other {
+        Some(other) if plain.ends_with("@lid") => other.to_non_ad().to_string(),
+        _ => plain,
+    }
+}
+
+fn inbound(m: &InboundMessage) -> Inbound {
+    let source = &m.info.source;
+    let other = if source.is_from_me { source.recipient_alt.as_ref() } else { source.sender_alt.as_ref() };
+    let text = m.message.text_content().map(str::to_owned);
+    Inbound {
+        id: m.info.id.to_string(),
+        chat: person(&source.chat, other.filter(|_| !source.is_group)),
+        sender: person(&source.sender, source.sender_alt.as_ref()),
+        from_me: source.is_from_me,
+        name: m.info.push_name.to_string(),
+        kind: if text.is_some() { "text" } else { "other" }.into(),
+        text,
+        at: m.info.timestamp.as_secs(),
+    }
+}
+
+#[async_trait]
+impl InboundDurabilityHook for Durable {
+    async fn on_messages(
+        &self,
+        _client: Arc<Client>,
+        batch: &[InboundMessage],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let batch = batch.iter().map(inbound).collect();
+        self.sink.inbound(&self.device, batch).await.map_err(|e| e.into())
+    }
+}
+
+fn translate(event: &Event, client: &Client) -> Option<LinkEvent> {
+    Some(match event {
+        Event::PairingQrCode(qr) => LinkEvent::Qr { code: qr.code.clone(), ttl: qr.timeout },
+        Event::PairingQrCodesExhausted(_) => LinkEvent::QrExpired,
+        Event::Connected(_) => {
+            LinkEvent::Online { jid: client.pn()?.to_non_ad().to_string(), name: client.push_name() }
+        }
+        Event::Disconnected(d) => LinkEvent::Offline { reason: format!("{:?}", d.reason) },
+        Event::LoggedOut(l) => LinkEvent::LoggedOut { reason: format!("{:?}", l.reason) },
+        Event::ClientOutdated(_) => LinkEvent::Outdated,
+        Event::ServerAck(a) if a.class.as_deref() == Some("message") => {
+            LinkEvent::Ack { id: a.id.clone(), refused: a.error.clone() }
+        }
+        Event::Receipt(r) if matches!(r.r#type, ReceiptType::Delivered | ReceiptType::Read) => LinkEvent::Receipt {
+            ids: r.message_ids.iter().map(ToString::to_string).collect(),
+            chat: person(&r.source.chat, r.source.sender_alt.as_ref().filter(|_| !r.source.is_group)),
+            from: person(&r.source.sender, r.source.sender_alt.as_ref()),
+            read: matches!(r.r#type, ReceiptType::Read),
+            at: r.timestamp.as_secs(),
+        },
+        Event::ReachoutTimelockUpdate(u) => {
+            let active = u.state.is_active.unwrap_or(false);
+            let kind = u.state.enforcement_type.as_ref().map_or_else(|| "463".into(), |k| k.to_string());
+            LinkEvent::Restricted {
+                until: u.state.time_enforcement_ends.as_ref().and_then(|t| t.parse().ok()),
+                reason: active.then_some(kind),
+            }
+        }
+        Event::TemporaryBan(b) => LinkEvent::Restricted {
+            until: Some(crate::core::now() + b.expire.as_secs() as i64),
+            reason: Some(format!("temporary ban: {:?}", b.code)),
+        },
+        _ => return None,
+    })
+}
+
+#[async_trait]
+impl Engine for Linked {
+    async fn create(&self) -> Result<i32> {
+        Ok(self.db.create_device().await?.device_id())
+    }
+
+    async fn open(&self, device: &str, session: i32, sink: Arc<dyn Sink>) -> Result<Arc<dyn Link>> {
+        let durable = Durable { device: device.into(), sink: sink.clone() };
+        let device: Arc<str> = device.into();
+        let bot = Bot::builder()
+            .with_backend(self.db.store(session))
+            .with_inbound_durability_hook(durable)
+            .on_event_for(&WATCHED, move |event, client| {
+                let (device, sink) = (device.clone(), sink.clone());
+                async move {
+                    if let Some(event) = translate(&event, &client) {
+                        sink.event(&device, event).await;
+                    }
+                }
+            })
+            .build()
+            .await?;
+        let client = bot.client();
+        Ok(Arc::new(Session { client, handle: tokio::sync::Mutex::new(Some(bot.spawn())) }))
+    }
+
+    async fn remove(&self, session: i32) -> Result<()> {
+        Ok(self.db.remove_device(session).await?)
+    }
+}
+
+fn content(message: &Outgoing) -> wa::Message {
+    let mut out = wa::Message::default();
+    match &message.reply_to {
+        None => out.conversation = Some(message.text.clone()),
+        Some((id, author)) => {
+            let mut text = wa::message::ExtendedTextMessage::default();
+            text.text = Some(message.text.clone());
+            text.context_info = build_quote_context(id.as_str(), author.as_str(), &wa::Message::default()).into();
+            out.extended_text_message = text.into();
+        }
+    }
+    out
+}
+
+#[async_trait]
+impl Link for Session {
+    async fn send(&self, message: &Outgoing) -> Result<(), SendFailure> {
+        let permanent = |code, reason: String| SendFailure::Permanent { code, reason };
+        let to: Jid = message.chat.parse().map_err(|_| permanent("INVALID_JID", "The address is not valid.".into()))?;
+        let id =
+            message.id.clone().try_into().map_err(|_| permanent("INVALID_ID", "The message id is empty.".into()))?;
+        let request = SendRequest::new(&to, content(message)).with_options(SendOptions::default().with_message_id(id));
+        match self.client.send(request).await {
+            Ok(_) => Ok(()),
+            Err(e @ SendError::NoRecipientDevice(_)) => Err(permanent("NOT_ON_WHATSAPP", e.to_string())),
+            Err(e @ (SendError::InvalidRequest(_) | SendError::PrimaryDeviceRejected(_))) => {
+                Err(permanent("WA_REFUSED", e.to_string()))
+            }
+            Err(e) => Err(SendFailure::Retry(e.to_string())),
+        }
+    }
+
+    async fn pair_code(&self, phone: &str) -> Result<String> {
+        let options = PairCodeOptions { phone_number: phone.into(), ..Default::default() };
+        self.client.pair_with_code(options).await.map_err(|e| anyhow!("{e}"))
+    }
+
+    async fn logout(&self) {
+        let report = self.client.logout().await;
+        tracing::debug!(?report, "logged out");
+    }
+
+    async fn stop(&self) {
+        if let Some(handle) = self.handle.lock().await.take() {
+            // Called from inside this session's own event handler too, so it must not wait for that handler.
+            tokio::spawn(async move { handle.shutdown().await });
+        }
+    }
+}
