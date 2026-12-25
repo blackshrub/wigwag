@@ -8,3 +8,13 @@ publish = false
 
 [profile.release]
 debug = false
+
+[dependencies]
+crc32c = "0.6.9"
+fjall = "3.1.13"
+hashbrown = "0.17.2"
+heed = "0.22"
+libc = "0.2.192"
+memmap2 = "0.9.12"
+redb = "5.0.1"
+rusqlite = { version = "0.43", features = ["bundled"] }

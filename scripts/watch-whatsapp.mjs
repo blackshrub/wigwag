@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+// Keeps this project current with WhatsApp. Run it from a timer.
+//
+//   every run   a real connection with the version WhatsApp Web serves now
+//   once a day  WhatsApp Web's own protocol, read from its bundle and compared with the last one we saw
+//   once a day  a new whatsapp-rust release is built and tested here on a copy, and never merged by itself
+//   once a day  routes that GOWA added and docs/parity.md does not list
+//
+// WATCH_STATE   folder for the state, the reports and bin/gateway + bin/whatspec
+// WATCH_SCRATCH folder for builds, may be emptied at any time
+// WATCH_NOTIFY  command that gets a level (OK, WARN, CRIT) and a message
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const repo = path.resolve(import.meta.dirname, '..');
+const state = path.resolve(process.env.WATCH_STATE ?? path.join(repo, 'data/watch'));
+const scratch = path.resolve(process.env.WATCH_SCRATCH ?? path.join(state, 'scratch'));
+const bin = (name) => path.join(state, 'bin', name);
+const memoryFile = path.join(state, 'state.json');
+fs.mkdirSync(path.join(state, 'reports'), { recursive: true });
+fs.mkdirSync(scratch, { recursive: true });
+const memory = fs.existsSync(memoryFile) ? JSON.parse(fs.readFileSync(memoryFile, 'utf8')) : {};
+const today = new Date().toISOString().slice(0, 10);
+
+const say = (level, text) => {
+  console.log(`${level} ${text}`);
+  if (process.env.WATCH_NOTIFY) spawnSync(process.env.WATCH_NOTIFY, [level, text], { stdio: 'inherit' });
+};
+const run = (cmd, args, options = {}) =>
+  spawnSync(cmd, args, { encoding: 'utf8', timeout: 20 * 60_000, maxBuffer: 1 << 28, ...options });
+const fetchText = async (url) => {
+  const answer = await fetch(url, { headers: { 'user-agent': 'compat-check' }, signal: AbortSignal.timeout(30_000) });
+  if (!answer.ok) throw new Error(`${url} answered ${answer.status}`);
+  return answer.text();
+};
+
+function connect(program) {
+  const out = run(program, ['check'], { timeout: 90_000 });
+  try {
+    return JSON.parse(out.stdout.trim().split('\n').at(-1));
+  } catch {
+    return { ok: false, problem: (out.error?.message ?? out.stderr ?? '').trim().split('\n').at(-1) || 'no answer' };
+  }
+}
+
+async function connection() {
+  let result = connect(bin('gateway'));
+  if (!result.ok) {
+    await new Promise((r) => setTimeout(r, Number(process.env.WATCH_RETRY_MS ?? 60_000)));
+    result = connect(bin('gateway'));
+  }
+  const version = result.live_version ?? 'unknown';
+  if (!result.ok) say('CRIT', `WhatsApp gateway: cannot connect with WhatsApp Web ${version}. ${result.problem}`);
+  else if (memory.connection && !memory.connection.ok) say('OK', `WhatsApp gateway: connects again, WhatsApp Web ${version}`);
+  else console.log(`connected with ${version} in ${result.qr_after_ms} ms`);
+  memory.connection = { ...result, at: new Date().toISOString() };
+}
+
+// A change here can stop messages. Everything else (feature flags, telemetry, new operations) goes in the report only.
+const CORE = new Set(['tokens', 'stanza', 'incoming', 'srvreq', 'notif', 'iq']);
+
+function protocol() {
+  const [now, last] = [path.join(state, 'protocol-new'), path.join(state, 'protocol')];
+  fs.rmSync(now, { recursive: true, force: true });
+  const read = run(bin('whatspec'), ['update', '--cache', path.join(scratch, 'bundles'), '--out', now]);
+  if (read.status !== 0) throw new Error(`could not read the protocol: ${(read.stderr ?? '').trim().split('\n').at(-1)}`);
+  const version = JSON.parse(fs.readFileSync(path.join(now, 'manifest.json'), 'utf8')).waVersion;
+  if (fs.existsSync(last)) {
+    const diff = JSON.parse(run(bin('whatspec'), ['diff', last, now, '--json']).stdout);
+    const risky = diff.changes.filter((c) => c.domain === 'tokens' || (CORE.has(c.domain) && ['removed', 'changed'].includes(c.kind)));
+    const report = path.join(state, 'reports', `${today}-protocol.txt`);
+    const lines = risky.map((c) => `${c.domain} ${c.kind}: ${[c.identity].flat().join(' / ')}\n  before: ${JSON.stringify(c.before)}\n  after:  ${JSON.stringify(c.after)}`);
+    fs.writeFileSync(report, `${lines.join('\n')}\n\n${run(bin('whatspec'), ['diff', last, now]).stdout}`);
+    const text = `WhatsApp gateway: the protocol changed in ${version}, ${risky.length} change(s) can affect messages. Report: ${report}`;
+    if (risky.length) say(risky.some((c) => c.domain === 'tokens') ? 'CRIT' : 'WARN', text);
+    else console.log(`protocol ${version}: ${diff.changes.length} changes, none in the parts we depend on`);
+  }
+  fs.rmSync(last, { recursive: true, force: true });
+  fs.renameSync(now, last);
+  memory.protocol = { version, on: today };
+}
+
+async function library() {
+  const newest = JSON.parse(await fetchText('https://crates.io/api/v1/crates/whatsapp-rust')).crate.max_stable_version;
+  const ours = fs.readFileSync(path.join(repo, 'Cargo.lock'), 'utf8').match(/name = "whatsapp-rust"\nversion = "([^"]+)"/)[1];
+  if (newest === ours || memory.library?.tested === newest) {
+    memory.library = { ...memory.library, on: today };
+    return console.log(`whatsapp-rust ${ours}, newest ${newest}`);
+  }
+  const copy = path.join(scratch, 'candidate');
+  fs.rmSync(copy, { recursive: true, force: true });
+  execFileSync('git', ['clone', '-q', '--local', '--no-hardlinks', repo, copy]);
+  const manifest = path.join(copy, 'Cargo.toml');
+  fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace(/^(whatsapp-rust = )"[^"]+"/m, `$1"${newest}"`));
+  const log = path.join(state, 'reports', `${today}-whatsapp-rust-${newest}.txt`);
+  const test = run('cargo', ['test', '-j', '16'], { cwd: copy, env: { ...process.env, CARGO_TARGET_DIR: path.join(scratch, 'target') } });
+  fs.writeFileSync(log, `${test.stdout}\n${test.stderr}`);
+  const live = test.status === 0 ? connect(path.join(scratch, 'target/debug/kabar')) : { ok: false, problem: 'the tests fail' };
+  fs.appendFileSync(log, `\n${JSON.stringify(live)}\n`);
+  if (live.ok) say('OK', `WhatsApp gateway: whatsapp-rust ${newest} passes every test and connects. We use ${ours}, ready to merge.`);
+  else say('WARN', `WhatsApp gateway: whatsapp-rust ${newest} is out but does not work here yet: ${live.problem}. Log: ${log}`);
+  fs.rmSync(copy, { recursive: true, force: true });
+  memory.library = { tested: newest, ok: live.ok, on: today };
+}
+
+async function parity() {
+  const spec = await fetchText('https://raw.githubusercontent.com/aldinokemal/go-whatsapp-web-multidevice/main/docs/openapi.yaml');
+  const listed = fs.readFileSync(path.join(repo, 'docs/parity.md'), 'utf8');
+  const missing = [];
+  let route;
+  for (const line of spec.split('\n')) {
+    route = line.match(/^ {2}(\/[^:]*):\s*$/)?.[1] ?? (/^\S/.test(line) ? undefined : route);
+    const method = line.match(/^ {4}(get|post|put|patch|delete):/)?.[1].toUpperCase();
+    if (route && method && !listed.includes(`\`${method} ${route}\``)) missing.push(`${method} ${route}`);
+  }
+  const fresh = missing.filter((m) => !memory.parity?.missing.includes(m));
+  if (fresh.length) say('WARN', `WhatsApp gateway: GOWA has ${fresh.length} route(s) we do not list: ${fresh.slice(0, 5).join(', ')}`);
+  else console.log(`GOWA: ${missing.length} unlisted routes, none new`);
+  memory.parity = { missing, on: today };
+}
+
+let failed = false;
+const step = async (name, job) => {
+  try {
+    await job();
+  } catch (e) {
+    failed = true;
+    memory.errors = { ...memory.errors, [name]: (memory.errors?.[name] ?? 0) + 1 };
+    // One bad night at a site we read is not worth a message. Three in a row is.
+    if (memory.errors[name] === 3) say('WARN', `WhatsApp gateway: the ${name} check failed three times. ${e.message}`);
+    else console.error(`${name}: ${e.message}`);
+    return;
+  }
+  if (memory.errors) delete memory.errors[name];
+};
+await step('connection', connection);
+for (const [name, job] of Object.entries({ protocol, library, parity }))
+  if (memory[name]?.on !== today || process.argv.includes('--all')) await step(name, job);
+fs.writeFileSync(memoryFile, `${JSON.stringify(memory, null, 2)}\n`);
+process.exitCode = failed ? 1 : 0;

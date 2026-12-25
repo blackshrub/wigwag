@@ -1,16 +1,22 @@
 //! The linked-device engine. This is the only file that knows the WhatsApp protocol library.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
+use serde::Serialize;
+use tokio::sync::mpsc;
+use whatsapp_rust::http::{HttpClient, UreqHttpClient};
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::store::{SqliteDatabase, SqliteDatabaseConfig};
 use whatsapp_rust::types::events::{Event, EventKind, InboundMessage};
 use whatsapp_rust::types::presence::ReceiptType;
+use whatsapp_rust::version::fetch_latest_app_version;
 use whatsapp_rust::wacore::proto_helpers::{MessageExt, build_quote_context};
+use whatsapp_rust::wacore::version::WA_WEB_VERSION_STR;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{InboundDurabilityHook, Jid};
 
@@ -29,15 +35,74 @@ const WATCHED: [EventKind; 10] = [
     EventKind::TemporaryBan,
 ];
 
+type Version = (u32, u32, u32);
+
 pub struct Linked {
     db: SqliteDatabase,
+    http: Arc<dyn HttpClient>,
+    /// Set once WhatsApp refused a version. Until then the library reads the current one each day by itself.
+    version: Mutex<Option<Version>>,
 }
 
 impl Linked {
     pub async fn open(path: &Path) -> Result<Self> {
         let path = path.to_str().context("the data folder needs a UTF-8 path")?;
-        Ok(Self { db: SqliteDatabase::open(path, SqliteDatabaseConfig::default()).await? })
+        let db = SqliteDatabase::open(path, SqliteDatabaseConfig::default()).await?;
+        Ok(Self { db, http: Arc::new(UreqHttpClient::new()), version: Mutex::default() })
     }
+}
+
+/// What a real connection to WhatsApp showed. No number is linked for it.
+#[derive(Debug, Serialize)]
+pub struct Check {
+    pub ok: bool,
+    /// The version WhatsApp Web serves right now, and the one this build's protocol tables were made from.
+    pub live_version: Option<String>,
+    pub built_for: &'static str,
+    pub qr_after_ms: Option<u128>,
+    pub problem: Option<String>,
+}
+
+struct Probe(mpsc::UnboundedSender<LinkEvent>);
+
+#[async_trait]
+impl Sink for Probe {
+    async fn event(&self, _device: &str, event: LinkEvent) {
+        let _ = self.0.send(event);
+    }
+
+    async fn inbound(&self, _device: &str, _batch: Vec<Inbound>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Connects with the version WhatsApp Web serves now and waits for a QR code. Getting one means the version was
+/// accepted, the encrypted handshake works and the pairing request is still understood.
+pub async fn check(folder: &Path, wait: Duration) -> Result<Check> {
+    let engine = Linked::open(&folder.join("check.db")).await?;
+    let mut report =
+        Check { ok: false, live_version: None, built_for: WA_WEB_VERSION_STR, qr_after_ms: None, problem: None };
+    match fetch_latest_app_version(&engine.http).await {
+        Ok((a, b, c)) => {
+            report.live_version = Some(format!("{a}.{b}.{c}"));
+            *engine.version.lock().unwrap() = Some((a, b, c));
+        }
+        Err(e) => {
+            report.problem = Some(format!("could not read the WhatsApp Web version: {e:#}"));
+            return Ok(report);
+        }
+    }
+    let started = Instant::now();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let link = engine.open("check", engine.create().await?, Arc::new(Probe(tx))).await?;
+    let answer = tokio::time::timeout(wait, events.recv()).await;
+    link.stop().await;
+    match answer {
+        Ok(Some(LinkEvent::Qr { .. })) => (report.ok, report.qr_after_ms) = (true, Some(started.elapsed().as_millis())),
+        Ok(other) => report.problem = Some(format!("WhatsApp answered {other:?} instead of a QR code")),
+        Err(_) => report.problem = Some(format!("no QR code within {} seconds", wait.as_secs())),
+    }
+    Ok(report)
 }
 
 struct Session {
@@ -133,7 +198,12 @@ impl Engine for Linked {
     async fn open(&self, device: &str, session: i32, sink: Arc<dyn Sink>) -> Result<Arc<dyn Link>> {
         let durable = Durable { device: device.into(), sink: sink.clone() };
         let device: Arc<str> = device.into();
-        let bot = Bot::builder()
+        let mut builder = Bot::builder();
+        if let Some(version) = *self.version.lock().unwrap() {
+            builder = builder.with_version(version);
+        }
+        let bot = builder
+            .with_http_client_arc(self.http.clone())
             .with_backend(self.db.store(session))
             .with_inbound_durability_hook(durable)
             .on_event_for(&WATCHED, move |event, client| {
@@ -152,6 +222,11 @@ impl Engine for Linked {
 
     async fn remove(&self, session: i32) -> Result<()> {
         Ok(self.db.remove_device(session).await?)
+    }
+
+    async fn renew(&self) -> Result<bool> {
+        let live = fetch_latest_app_version(&self.http).await?;
+        Ok(self.version.lock().unwrap().replace(live) != Some(live))
     }
 }
 

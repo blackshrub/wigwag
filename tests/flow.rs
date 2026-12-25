@@ -89,6 +89,15 @@ async fn a_crash_before_the_answer_loses_nothing_and_repeats_the_same_id() {
 }
 
 #[tokio::test]
+async fn a_refused_version_is_renewed_and_the_device_comes_back_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Arc::new(Fake::default());
+    engine.outdated.store(true, Ordering::Relaxed);
+    let core = open(&dir, engine, settings()).await;
+    linked(&core).await;
+}
+
+#[tokio::test]
 async fn a_restricted_number_stops_new_chats_but_keeps_old_ones() {
     let dir = tempfile::tempdir().unwrap();
     let engine = Arc::new(Fake::default());

@@ -33,6 +33,15 @@ fn kept_secret(path: &Path, prefix: &str) -> Result<(String, bool)> {
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_env_filter(env(&["KABAR_LOG"]).unwrap_or_else(|| "kabar=info,warn".into())).init();
+    if std::env::args().nth(1).as_deref() == Some("check") {
+        let folder = std::env::temp_dir().join(format!("check-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&folder)?;
+        let report = kabar::engine::linked::check(&folder, std::time::Duration::from_secs(40)).await;
+        std::fs::remove_dir_all(&folder)?;
+        let report = report?;
+        println!("{}", serde_json::to_string(&report)?);
+        std::process::exit(i32::from(!report.ok));
+    }
     let demo = std::env::args().any(|a| a == "--demo");
     let data = PathBuf::from(env(&["KABAR_DATA"]).unwrap_or_else(|| "data".into()));
     std::fs::create_dir_all(&data).with_context(|| format!("create {}", data.display()))?;

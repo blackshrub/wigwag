@@ -671,7 +671,21 @@ impl Core {
                 self.store.write(move |c| c.execute("UPDATE devices SET jid = NULL WHERE id = ?1", [row])).await?;
                 self.device_event(device, "device.logged_out", json!({ "reason": reason })).await?;
             }
-            LinkEvent::Outdated => self.device_event(device, "device.outdated", Value::Null).await?,
+            LinkEvent::Outdated => {
+                line.online.store(false, Ordering::Relaxed);
+                if let Some(link) = line.link.lock().await.take() {
+                    link.stop().await;
+                }
+                // `renew` says true once per new version, so a refusal that a new version does not cure ends here.
+                let renewed = self.engine.renew().await.unwrap_or_else(|e| {
+                    tracing::error!(error = %format!("{e:#}"), "could not read the current WhatsApp version");
+                    false
+                });
+                if renewed {
+                    self.connect(device, &line).await?;
+                }
+                self.device_event(device, "device.outdated", json!({ "retrying": renewed })).await?;
+            }
             LinkEvent::Ack { id, refused: None } => self.advance(device, vec![id], ACCEPTED, None).await?,
             LinkEvent::Ack { id, refused: Some(code) } if code == "463" => {
                 let reason = "WhatsApp is not letting this number start new chats for now. Existing chats still work.";

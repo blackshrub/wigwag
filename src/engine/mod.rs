@@ -98,4 +98,9 @@ pub trait Engine: Send + Sync {
     async fn create(&self) -> Result<i32>;
     async fn open(&self, device: &str, session: i32, sink: Arc<dyn Sink>) -> Result<Arc<dyn Link>>;
     async fn remove(&self, session: i32) -> Result<()>;
+
+    /// Asks WhatsApp which version it serves now. True when links opened from here on use a newer one than before.
+    async fn renew(&self) -> Result<bool> {
+        Ok(false)
+    }
 }

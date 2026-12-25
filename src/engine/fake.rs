@@ -18,6 +18,8 @@ pub struct Fake {
     pub seen: Arc<Mutex<HashMap<String, u32>>>,
     /// When set, messages reach WhatsApp but its answer is lost, like a crash or a dead socket.
     pub lose_answers: Arc<AtomicBool>,
+    /// When set, "WhatsApp" refuses this version until it is renewed.
+    pub outdated: AtomicBool,
 }
 
 impl Fake {
@@ -48,7 +50,11 @@ impl Engine for Fake {
             lose_answers: self.lose_answers.clone(),
         });
         let device = device.to_owned();
+        let outdated = self.outdated.load(Ordering::Relaxed);
         tokio::spawn(async move {
+            if outdated {
+                return sink.event(&device, LinkEvent::Outdated).await;
+            }
             let code = format!("kabar-demo-{session}");
             sink.event(&device, LinkEvent::Qr { code, ttl: Duration::from_secs(20) }).await;
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -60,6 +66,10 @@ impl Engine for Fake {
 
     async fn remove(&self, _session: i32) -> Result<()> {
         Ok(())
+    }
+
+    async fn renew(&self) -> Result<bool> {
+        Ok(self.outdated.swap(false, Ordering::Relaxed))
     }
 }
 
