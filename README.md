@@ -61,6 +61,14 @@ docker logs wigwag            # shows a link that opens the dashboard
 <details>
 <summary>Without Docker</summary>
 
+The [release page](https://github.com/blackshrub/wigwag/releases/latest) has the program for Linux on Intel, AMD and ARM. Unpack it and
+start `./wigwag --demo`. Voice notes and video need `ffmpeg`.
+
+</details>
+
+<details>
+<summary>Build the program yourself</summary>
+
 You need Rust 1.95 or later, CMake, a C++ compiler, and Node.js 22 or later for the dashboard. `ffmpeg` is only used to convert sound
 and video.
 
@@ -198,7 +206,7 @@ It is not in the gateway yet. The trial, and the numbers where ours loses, are i
 
 ## What you can build with it
 
-248 operations, each with a route under `/v1`, a line in the OpenAPI file and a tool for agents.
+254 operations, each with a route under `/v1`, a line in the OpenAPI file and a tool for agents.
 
 | Area | What is in it |
 | --- | --- |
@@ -367,7 +375,7 @@ you delete here is deleted there. `wigwag doctor` tries the bucket and says what
 
 We would rather tell you here than let you find out later.
 
-- **No ready image or program files.** You build it yourself with the commands above.
+- **No ready Docker image, and no program for Windows or macOS.** You build the image with the commands above.
 - **No PostgreSQL, n8n node or OAuth for agents.**
 - **No official Cloud API.** It is planned behind the same routes.
 

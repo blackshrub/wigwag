@@ -36,7 +36,7 @@ for kind in amd64 arm64; do
   tar -C "$out" --owner=0 --group=0 --sort=name -czf "$out/$name.tar.gz" "$name"
   files="$files $name.tar.gz"
   # The folder takes the place of the stage that compiles, so the image holds the very same program.
-  docker buildx build --quiet --platform "linux/$kind" --build-context "build=$out/$kind" --load -t "wigwag-try:$kind" . >/dev/null
+  docker buildx build --quiet --provenance=false --platform "linux/$kind" --build-context "build=$out/$kind" --load -t "wigwag-try:$kind" . >/dev/null
 done
 # shellcheck disable=SC2086
 (cd "$out" && sha256sum $files >SHA256SUMS && cat SHA256SUMS)
