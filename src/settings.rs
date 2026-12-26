@@ -16,6 +16,37 @@ fn read(data: &Path) -> BTreeMap<String, String> {
     text.lines().filter(|l| !l.trim_start().starts_with('#')).filter_map(pair).collect()
 }
 
+/// Every setting there is. A name that is not here does nothing, and `unknown` finds it.
+const KNOWN: &[&str] = &[
+    "WIGWAG_BASIC_AUTH",
+    "WIGWAG_DATA",
+    "WIGWAG_GUESTS",
+    "WIGWAG_KEEP_CONTENT",
+    "WIGWAG_KEEP_EVENTS_DAYS",
+    "WIGWAG_KEEP_FILES_DAYS",
+    "WIGWAG_KEEP_MESSAGES_DAYS",
+    "WIGWAG_LISTEN",
+    "WIGWAG_LOG",
+    "WIGWAG_MEDIA_HOSTS",
+    "WIGWAG_NEW_CHATS_PER_DAY",
+    "WIGWAG_NEW_CHATS_PER_MINUTE",
+    "WIGWAG_PROXY",
+    "WIGWAG_THREADS",
+    "WIGWAG_WEBHOOK",
+    "WIGWAG_WEBHOOK_EVENTS",
+    "WIGWAG_WEBHOOK_SECRET",
+];
+
+/// Names that look like a setting and are none, usually a typing error.
+pub fn unknown() -> Vec<String> {
+    let mut names: Vec<String> = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect();
+    names.extend(KEPT.get().into_iter().flat_map(|kept| kept.keys().cloned()));
+    names.retain(|n| n.starts_with("WIGWAG_") && !KNOWN.contains(&n.as_str()));
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Reads the file once, before anything asks for a setting.
 pub fn load(data: &Path) {
     let _ = KEPT.set(read(data));
@@ -50,4 +81,23 @@ pub fn keep(data: &Path, new: &[(&str, String)]) -> Result<()> {
     std::io::Write::write_all(&mut to, lines.as_bytes())?;
     to.sync_all()?;
     Ok(std::fs::rename(next, file)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_setting_in_the_program_and_the_readme_is_known() {
+        let texts = [include_str!("main.rs"), include_str!("cli.rs"), include_str!("../README.md")];
+        let letter = |c: char| c.is_ascii_uppercase() || c == '_';
+        for text in texts {
+            for name in text.split(|c| !letter(c)).filter(|w| w.starts_with("WIGWAG_")) {
+                assert!(KNOWN.contains(&name), "{name} is missing");
+            }
+        }
+        for name in KNOWN {
+            assert!(texts[2].contains(name), "{name} is not in the README");
+        }
+    }
 }

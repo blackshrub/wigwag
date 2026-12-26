@@ -309,7 +309,7 @@ def journey_narrow():
 
 def overview_narrow():
     w, h = 390, 742
-    rows = [("Your app", "240 operations over HTTP"), ("Your old client", "same paths, same fields"), ("Your AI agent", "237 tools over MCP"), ("Your screen", "live events"), ("Your server", "signed webhooks")]
+    rows = [("Your app", "243 operations over HTTP"), ("Your old client", "same paths, same fields"), ("Your AI agent", "240 tools over MCP"), ("Your screen", "live events"), ("Your server", "signed webhooks")]
     inside = [("Keys and limits", "new chats are paced"), ("Queue on disk", "stored first, sent once"), ("Rules, blasts, schedules", "with opt-outs"), ("Media and calls", "converted, recorded")]
     body = flag("flag") + f'<rect width="{w}" height="{h}" rx="20" fill="{INK}"/>'
     for i, (name, about) in enumerate(rows):
@@ -359,9 +359,9 @@ def overview():
     """What connects to the one program, and what sits inside it."""
     w, h = 1280, 560
     left = [
-        ("Your app", "HTTP: 240 operations under /v1"),
+        ("Your app", "HTTP: 243 operations under /v1"),
         ("Your old client", "the paths of GOWA, others follow"),
-        ("Your AI agent", "MCP: 237 of them as tools"),
+        ("Your AI agent", "MCP: 240 of them as tools"),
         ("Your screen", "live events, continued where you left"),
         ("Your server", "signed webhooks, repeated for hours"),
     ]

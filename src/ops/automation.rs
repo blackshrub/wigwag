@@ -46,6 +46,19 @@ struct OneDelivery {
     id: i64,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Again {
+    id: String,
+    /// Unix seconds. Everything since then goes out once more, also what was accepted. Without it, only what failed.
+    since: Option<i64>,
+    /// Unix seconds. Now, when it is left out.
+    until: Option<i64>,
+    /// Only these events, such as `message`.
+    #[serde(default)]
+    events: Vec<String>,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 struct Resent {
     count: usize,
@@ -206,9 +219,16 @@ fn webhooks() -> Vec<Op> {
             Post,
             "/webhooks/{id}/resend",
             Manage,
-            "Send everything again that a webhook did not accept yet.",
-            |cx, i: One| async move {
+            "Send everything again that a webhook did not accept yet, or everything that happened since a moment.",
+            |cx, i: Again| async move {
                 one_webhook(&cx, &i.id)?;
+                if let Some(since) = i.since {
+                    return Ok(Resent { count: cx.core.replay(&i.id, since, i.until, i.events).await? });
+                }
+                if i.until.is_some() || !i.events.is_empty() {
+                    let text = "\"until\" and \"events\" belong to \"since\".";
+                    return Err(ApiError::new(400, "VALIDATION_ERROR", text));
+                }
                 Ok(Resent { count: cx.core.redeliver(Some(i.id), None).await? })
             },
         ),

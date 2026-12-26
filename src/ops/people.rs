@@ -39,6 +39,16 @@ struct OneContact {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Export {
+    contact: Address,
+    /// `next` of the answer before this one.
+    before: Option<i64>,
+    /// Messages in one answer, at most 1000.
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Note {
     contact: Address,
     /// An empty note removes it.
@@ -278,6 +288,24 @@ pub fn ops() -> Vec<Op> {
                 let text = "Nothing is stored about this person yet.";
                 found.ok_or_else(|| ApiError::new(404, "CONTACT_NOT_FOUND", text))
             },
+        ),
+        op(
+            "contacts.export",
+            Get,
+            "/devices/{device}/contacts/{contact}/data",
+            Read,
+            "Everything stored about a person: messages, reactions, votes and calls. For somebody who asks for their data.",
+            |cx, i: Export| async move {
+                cx.core.dossier(&cx.device, &i.contact.0, i.before, i.limit.unwrap_or(1000)).await
+            },
+        ),
+        op(
+            "contacts.erase",
+            Delete,
+            "/devices/{device}/contacts/{contact}/data",
+            Remove,
+            "Erase everything stored here about a person, also in the search index and in the log of your webhooks. Their wish to get no bulk messages stays, and so does what is on phones.",
+            |cx, i: OneContact| async move { cx.core.erase(&cx.device, &i.contact.0).await },
         ),
         op(
             "contacts.set_note",

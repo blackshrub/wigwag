@@ -79,6 +79,7 @@ pub struct Settings {
     pub proxy: Option<String>,
     /// How many visitors a `--demo` server takes at once. None means that it is no playground.
     pub guests: usize,
+    pub keep: crate::keep::Keep,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -274,6 +275,7 @@ impl Core {
         tokio::spawn(webhook::deliver(core.clone()));
         tokio::spawn(crate::schedule::run_clock(Arc::downgrade(&core)));
         tokio::spawn(crate::live::run(Arc::downgrade(&core)));
+        tokio::spawn(crate::keep::run(Arc::downgrade(&core)));
         if core.settings.guests > 0 {
             tokio::spawn(crate::guests::clean(Arc::downgrade(&core)));
         }

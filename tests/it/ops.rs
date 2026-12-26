@@ -29,6 +29,7 @@ async fn every_operation_answers() {
     let id = sent["id"].clone();
     assert_eq!(api.call("messages.list", json!({ "chat": friend, "limit": 10 })).await["messages"][0]["id"], id);
     assert_eq!(api.call("messages.get", json!({ "id": id })).await["text"], "Hello");
+    assert_eq!(api.call("messages.story", json!({ "id": id })).await["steps"][0]["state"], "queued");
     api.call("messages.edit", json!({ "id": id, "text": "Hello there" })).await;
     assert_eq!(api.call("messages.get", json!({ "id": id })).await["text"], "Hello there");
     api.call("messages.react", json!({ "id": id, "emoji": "👍" })).await;

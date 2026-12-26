@@ -750,8 +750,9 @@ impl Core {
                 Err(SendFailure::Retry(reason)) => {
                     tracing::warn!(device, reason, "a message will be tried again");
                     let at = now() + (2 << due.attempts.min(5));
-                    let sql = "UPDATE messages SET state = 0, not_before = ?2 WHERE seq = ?1 AND state = 1";
-                    self.store.write(move |c| c.execute(sql, [due.seq, at])).await?;
+                    let sql = "UPDATE messages SET state = 0, not_before = ?2, error_code = 'TRIED_AGAIN', error = ?3
+                        WHERE seq = ?1 AND state = 1";
+                    self.store.write(move |c| c.execute(sql, params![due.seq, at, reason])).await?;
                 }
             }
         }

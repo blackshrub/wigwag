@@ -100,6 +100,9 @@ pub async fn every_operation(api: &mut Api) {
     api.call("contacts.set_note", json!({ "contact": FRIEND, "note": "Pays on Fridays" })).await;
     let read = api.call("contacts.get", json!({ "contact": FRIEND })).await;
     assert_eq!((&read["name"], &read["note"]), (&json!("Rina"), &json!("Pays on Fridays")));
+    let all = api.call("contacts.export", json!({ "contact": FRIEND })).await;
+    assert_eq!((&all["contact"]["name"], &all["opted_out"]), (&json!("Rina"), &json!(false)));
+    api.call("contacts.erase", json!({ "contact": "6281200000099" })).await;
     let list = api.call("contacts.list", json!({ "query": "rin" })).await;
     assert_eq!((&list["total"], &list["contacts"][0]["id"]), (&json!(1), &json!(FRIEND_JID)));
     api.whatsapp.deliver("shop", received("P1", words("the blue bicycle"), None)).await.unwrap();

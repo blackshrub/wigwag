@@ -504,6 +504,14 @@ fn messages() -> Vec<Op> {
             |cx, i: OneMessage| async move { cx.core.message(&cx.device, &i.id).await },
         ),
         op(
+            "messages.story",
+            Get,
+            "/devices/{device}/messages/{id}/story",
+            Read,
+            "Read every step of a message with its time, what your webhooks were told, and what you can do now.",
+            |cx, i: OneMessage| async move { cx.core.story(&cx.device, &i.id).await },
+        ),
+        op(
             "messages.edit",
             Put,
             "/devices/{device}/messages/{id}",

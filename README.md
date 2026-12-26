@@ -163,18 +163,24 @@ It is not in the gateway yet. The trial, and the numbers where ours loses, are i
 
 ## What you can build with it
 
-240 operations, each with a route under `/v1`, a line in the OpenAPI file and a tool for agents.
+243 operations, each with a route under `/v1`, a line in the OpenAPI file and a tool for agents.
 
 | Area | What is in it |
 | --- | --- |
-| **Messages** (46) | Text, files, albums, voice notes, stickers, polls, quizzes, events, buttons, lists, carousels, live location, products. Edit, react, forward, star, pin, take back, count votes, search |
+| **Messages** (47) | Text, files, albums, voice notes, stickers, polls, quizzes, events, buttons, lists, carousels, live location, products. Edit, react, forward, star, pin, take back, count votes, search |
 | **Blasts and schedules** (14) | A CSV with `{{name}}` in the text, a preview before sending, a result for each person, a list of people who opted out. Repeats by day, week or month in your time zone |
 | **Rules and templates** (10) | Automatic replies by words, hours and person, with a pause so two robots do not chat for ever |
 | **Groups, communities, channels** (57) | Create, invite, approve, roles, settings. Channels with statistics and live updates |
 | **Calls** (15) | Play a file, record both sides, or connect a voice program over a WebSocket |
-| **Contacts, chats, labels** (38) | Notes on people, older messages from the phone, disappearing messages, unread, archive |
-| **Webhooks and events** (10) | Signed deliveries with a log and resend. A live stream over WebSocket or HTTP that continues where you left |
+| **Contacts, chats, labels** (40) | Notes on people, everything about one person in one answer or erased, older messages from the phone, disappearing messages, unread, archive |
+| **Webhooks and events** (10) | Signed deliveries with a log. Send them again one by one, or everything since a moment. A live stream over WebSocket or HTTP that continues where you left |
 | **Devices and keys** (21) | QR, code or passkey. A proxy per device. API keys limited to devices, to kinds of work and in time |
+
+**Why did this message not arrive?** `GET /v1/devices/{device}/messages/{id}/story` answers with every step and its time, what your webhooks
+were told, and what you can do now.
+
+**A customer asks for their data, or to be forgotten.** `contacts.export` hands over everything stored about one person. `contacts.erase`
+removes it from the messages, the search index, the event log and the files.
 
 The rest covers status updates, profile, privacy, catalogs, files and server metrics.
 
@@ -252,6 +258,10 @@ Everything has a default that is safe. Set these in the environment or in `setti
 | `WIGWAG_MEDIA_HOSTS` | none | Hosts in your own network that files may come from |
 | `WIGWAG_GUESTS` | `0` | With `--demo`: how many visitors may each get a device and key of their own for an hour, from `POST /v1/guests` |
 | `WIGWAG_PROXY` | none | A proxy for the connection to WhatsApp |
+| `WIGWAG_KEEP_EVENTS_DAYS` | `30` | How long events and finished webhook deliveries stay. `0` means forever, here and below |
+| `WIGWAG_KEEP_MESSAGES_DAYS` | `0` | How long messages stay. One that still has to go out is never removed |
+| `WIGWAG_KEEP_FILES_DAYS` | as messages | How long a file stays after its last use. Templates, schedules, rules and blasts keep theirs |
+| `WIGWAG_KEEP_CONTENT` | `yes` | With `no`, texts and files are erased ten minutes after a message was sent or received. Its id, chat and state stay |
 | `WIGWAG_THREADS` | up to 8 | Worker threads |
 | `WIGWAG_LOG` | `wigwag=info,warn` | How much is logged |
 

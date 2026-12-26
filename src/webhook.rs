@@ -167,26 +167,50 @@ pub fn enqueue(c: &Connection, hooks: &Webhooks, device: &str, event: &str, payl
         payload.to_string(),
         at
     ])?;
-    let receivers = hooks.receivers(device, event, payload);
+    address(c, hooks, device, event, payload, at, None).map(drop)
+}
+
+/// Puts an event of the moment `at` into the queue of everyone who asked for it, or of `only` one of them.
+pub fn address(
+    c: &Connection,
+    hooks: &Webhooks,
+    device: &str,
+    event: &str,
+    payload: &Value,
+    at: i64,
+    only: Option<&str>,
+) -> rusqlite::Result<usize> {
+    let mut receivers = hooks.receivers(device, event, payload);
+    receivers.retain(|(webhook, _)| only.is_none_or(|id| id == webhook));
     if receivers.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let jid: Option<Option<String>> =
         c.prepare_cached("SELECT jid FROM devices WHERE id = ?1")?.query_row([device], |r| r.get(0)).optional()?;
-    let Some(jid) = jid else { return Ok(()) };
+    let Some(jid) = jid else { return Ok(0) };
     let mut body = json!({ "event": event, "device_id": device, "timestamp": rfc3339(at), "payload": payload });
     if let Some(jid) = jid {
         body["device_jid"] = jid.into();
     }
-    let body = body.to_string();
+    let (body, count) = (body.to_string(), receivers.len());
     for (webhook, url) in receivers {
         c.prepare_cached(
             "INSERT INTO deliveries (request_id, webhook_id, url, device_id, event, body, next_at, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
         )?
-        .execute(params![uuid::Uuid::new_v4().to_string(), webhook, url, device, event, body, at])?;
+        .execute(params![uuid::Uuid::new_v4().to_string(), webhook, url, device, event, body, now()])?;
     }
-    Ok(())
+    Ok(count)
+}
+
+/// The deliveries that name a message, newest first, among the last `most` since it was made.
+pub fn about(c: &Connection, device: &str, id: &str, since: i64, most: i64) -> rusqlite::Result<Vec<Delivery>> {
+    c.prepare_cached(&format!(
+        "{DELIVERY} WHERE seq > (SELECT coalesce(max(seq), 0) FROM deliveries) - ?4 AND created_at >= ?3
+            AND device_id = ?1 AND instr(body, ?2) ORDER BY seq DESC LIMIT 50"
+    ))?
+    .query_map(params![device, id, since, most], delivery)?
+    .collect()
 }
 
 struct Parcel {

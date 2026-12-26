@@ -22,8 +22,8 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 ## Building faster
 
 - [x] Test mode with numbers that deliver, read, stay silent, are restricted or do not exist
-- [ ] The story of a message: each step, its time, the next thing to do
-- [ ] Send all events again since a moment
+- [x] The story of a message: each step, its time, the next thing to do
+- [x] Send all events again since a moment
 - [x] A public playground: every visitor of a `--demo` server gets an own device and key for an hour
 - [ ] A page your customer opens to link their own number, without an account on your server
 - [ ] Events to NATS, Kafka, RabbitMQ and SQS
@@ -40,7 +40,7 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 - [ ] One encrypted backup file, restored elsewhere without a QR code
 - [ ] An update that goes back by itself when the new version is not healthy
 - [ ] A second server that takes over
-- [ ] Rules for how long messages, events and files stay
+- [x] Rules for how long messages, events and files stay
 - [ ] Log of who did what, request limits, a path in front of every address, metrics
 
 ## AI agents that can be trusted
@@ -53,15 +53,16 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 
 ## Privacy
 
-- [ ] Export or delete everything about one person
-- [ ] A mode that keeps states and no message text
+- [x] Export or delete everything about one person
+- [x] A mode that keeps states and no message text
 - [ ] Signed releases with a list of parts
 
 ## Very easy to start
 
 - [ ] Login with the company account (OIDC) for API, dashboard and MCP
 - [ ] Dashboard: link, inbox, send, blast, schedules, webhooks, keys, calls, settings
-- [ ] `setup` and `doctor`
+- [ ] `setup`
+- [x] `wigwag doctor` looks at an installation and says what to repair
 - [ ] Docker image for Intel, AMD and ARM, files for Linux, Windows and macOS
 
 ## Speed

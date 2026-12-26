@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use wigwag::core::{Core, Settings};
 use wigwag::engine::{Engine, fake::Fake, linked::Linked};
 use wigwag::http::router;
+use wigwag::keep::Keep;
 use wigwag::settings::env;
 use wigwag::store::Store;
 
@@ -33,6 +34,7 @@ const HELP: &str = "Wigwag, a self-hosted WhatsApp gateway
 
   wigwag                 Start. The API key is written to a file in the data folder
   wigwag --demo          Start without a phone, to try and to build. Nothing is sent
+  wigwag doctor          Look at this installation and say what to repair
   wigwag check           Connect to WhatsApp once without a number and report what happened
   wigwag move [folder]   Bring numbers here from another gateway. `wigwag move --help` says more
 
@@ -45,7 +47,7 @@ All settings and the documentation: https://github.com/blackshrub/wigwag";
 
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
-        None | Some("--demo" | "check" | "move") => {}
+        None | Some("--demo" | "check" | "doctor" | "move") => {}
         Some("--help" | "-h" | "help") => {
             println!("{HELP}");
             return Ok(());
@@ -69,8 +71,15 @@ async fn run() -> Result<()> {
     let command = std::env::args().nth(1);
     let moving = command.as_deref() == Some("move");
     // Somebody reads what `move` prints, and it says itself what went wrong.
-    let usual = if moving { "off" } else { "wigwag=info,warn" };
+    let looking = command.as_deref() == Some("doctor");
+    let usual = if moving || looking { "off" } else { "wigwag=info,warn" };
     tracing_subscriber::fmt().with_env_filter(env(&["WIGWAG_LOG"]).unwrap_or_else(|| usual.into())).init();
+    let listen = env(&["WIGWAG_LISTEN"]).unwrap_or_else(|| "127.0.0.1:3000".into());
+    if looking {
+        let offline = std::env::args().any(|a| a == "--offline");
+        let well = wigwag::doctor::run(&wigwag::cli::data(), &listen, offline).await;
+        std::process::exit(i32::from(!well));
+    }
     if command.as_deref() == Some("check") {
         let folder = std::env::temp_dir().join(format!("check-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&folder)?;
@@ -103,8 +112,19 @@ async fn run() -> Result<()> {
     if guests > 0 && !demo {
         anyhow::bail!("WIGWAG_GUESTS gives keys to anyone who asks, so it works only together with --demo.");
     }
+    let days = |name: &'static str| {
+        env(&[name]).map(|v| v.parse::<i64>()).transpose().with_context(|| format!("{name} is a number of days"))
+    };
+    let keep = Keep::days(
+        days("WIGWAG_KEEP_EVENTS_DAYS")?.unwrap_or(30),
+        days("WIGWAG_KEEP_MESSAGES_DAYS")?.unwrap_or(0),
+        days("WIGWAG_KEEP_FILES_DAYS")?,
+        env(&["WIGWAG_KEEP_CONTENT"])
+            .is_some_and(|v| matches!(v.to_lowercase().as_str(), "no" | "false" | "0" | "off")),
+    );
     let settings = Settings {
         guests,
+        keep,
         owner_secrets: logins.chain([key]).collect(),
         webhook_url: env(&["WIGWAG_WEBHOOK", "WHATSAPP_WEBHOOK"]),
         webhook_secret,
@@ -123,7 +143,9 @@ async fn run() -> Result<()> {
     };
     let core = Core::start(opened.await??, engine, settings).await?;
 
-    let listen = env(&["WIGWAG_LISTEN"]).unwrap_or_else(|| "127.0.0.1:3000".into());
+    for name in wigwag::settings::unknown() {
+        tracing::warn!("There is no setting {name}. Compare its spelling with the README.");
+    }
     let socket = tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("listen on {listen}"))?;
     tracing::info!("Wigwag is ready on http://{listen}");
     if first {

@@ -290,7 +290,7 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = connect(path).with_context(|| format!("open {}", path.display()))?;
         // One transaction, because each statement alone would wait for the disk: 35 waits instead of one.
-        conn.execute_batch(&format!("BEGIN IMMEDIATE; {SCHEMA} COMMIT;"))?;
+        conn.execute_batch(&format!("BEGIN IMMEDIATE; {SCHEMA} {} COMMIT;", crate::story::SCHEMA))?;
         let (writer, jobs) = mpsc::channel();
         std::thread::Builder::new().name("store-writer".into()).spawn(move || write_loop(&conn, &jobs))?;
         let folder = path.parent().unwrap_or(Path::new(".")).to_owned();
@@ -325,6 +325,17 @@ impl Store {
     {
         let readers = self.readers.clone();
         tokio::task::spawn_blocking(move || readers.run(f)).await?
+    }
+
+    /// Moves everything from the log into the database file and empties the log, so that nothing removed stays in it.
+    pub async fn settle(&self) -> Result<()> {
+        let path = self.readers.path.clone();
+        let empty = move || {
+            let conn = Connection::open(path)?;
+            conn.busy_timeout(std::time::Duration::from_secs(2))?;
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        };
+        Ok(tokio::task::spawn_blocking(empty).await??)
     }
 
     /// For a handful of rows found through an index: moving that to another thread costs more than the read itself.

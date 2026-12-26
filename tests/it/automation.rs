@@ -238,7 +238,29 @@ async fn webhooks_filter_and_can_be_sent_again() {
         api.call("webhooks.deliveries", json!({ "id": id })).await[0]["state"] == "delivered"
     })
     .await;
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 2);
-    assert!(seen.iter().all(|(h, b)| h["x-team"] == "sales" && b["payload"]["id"] == "P1"));
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|(h, b)| h["x-team"] == "sales" && b["payload"]["id"] == "P1"));
+    }
+
+    // The receiver lost its data. Everything since a moment comes again, also what it had accepted.
+    let ago = |seconds: i64| wigwag::core::now() - seconds;
+    let again = api.call("webhooks.resend_failed", json!({ "id": id, "since": ago(60) })).await;
+    assert_eq!(again["count"], 1, "the group is left out as always");
+    until("it comes once more", async || seen.lock().unwrap().len() == 3).await;
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[1].1, seen[2].1, "with the time it happened");
+        assert_ne!(seen[1].0["x-webhook-request-id"], seen[2].0["x-webhook-request-id"]);
+    }
+    for (none, why) in [
+        (json!({ "id": id, "since": ago(60), "events": ["message.ack"] }), "another event"),
+        (json!({ "id": id, "since": ago(60), "until": ago(30) }), "another time"),
+    ] {
+        assert_eq!(api.call("webhooks.resend_failed", none).await["count"], 0, "{why}");
+    }
+    let path = format!("/v1/webhooks/{}/resend", id.as_str().unwrap());
+    let (status, _) = api.ask("owner", "POST", &path, json!({ "events": ["message"] })).await;
+    assert_eq!(status, 400);
 }

@@ -8,6 +8,7 @@ use tempfile::TempDir;
 use wigwag::core::{Core, Settings};
 use wigwag::engine::fake::Fake;
 use wigwag::http::router;
+use wigwag::keep::Keep;
 use wigwag::store::Store;
 
 pub struct Api {
@@ -25,9 +26,14 @@ impl Api {
     }
 
     pub async fn with(whatsapp: Arc<Fake>, guests: usize) -> Self {
+        Self::keeping(whatsapp, guests, Keep::default()).await
+    }
+
+    pub async fn keeping(whatsapp: Arc<Fake>, guests: usize, keep: Keep) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let settings = Settings {
             guests,
+            keep,
             owner_secrets: vec!["owner".into()],
             new_chats_per_minute: 100,
             answer_within: 30,
@@ -53,7 +59,11 @@ impl Api {
 
     /// With the device `shop` linked.
     pub async fn linked() -> Self {
-        let mut api = Self::start().await;
+        Self::start().await.link().await
+    }
+
+    pub async fn link(self) -> Self {
+        let mut api = self;
         api.call("devices.create", json!({ "id": "shop" })).await;
         api.call("devices.pair_code", json!({ "phone": "6281234567890" })).await;
         for _ in 0..500 {

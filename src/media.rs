@@ -297,6 +297,8 @@ impl MediaStore {
         };
         let gone = || ApiError::new(404, "MEDIA_NOT_FOUND", "There is no file with this id. Upload it again.");
         let path = self.path(&id).filter(|p| p.is_file()).ok_or_else(gone)?;
+        // A file in use counts as new, so the cleaning lets it stay.
+        let _ = std::fs::File::open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
         if media.mime.is_none() {
             media.mime = Some(self.kind(&path).await?.unwrap_or("application/octet-stream").into());
         }
