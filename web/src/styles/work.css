@@ -48,7 +48,17 @@ button.cells:hover {
   grid-column: 1 / -1;
 }
 .cells.out {
-  grid-template-columns: 16px 170px minmax(0, 1fr) auto;
+  grid-template-columns: 16px minmax(150px, 270px) minmax(0, 1fr) auto;
+}
+.cells .to {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.cells .strong {
+  font-weight: 600;
 }
 .cells.out .why {
   grid-column: 2 / -1;
@@ -82,11 +92,15 @@ button.cells:hover {
 .cells.hook {
   grid-template-columns: minmax(0, 1fr) auto;
 }
-.cells.hook .small {
-  grid-column: 1 / -1;
+.cells.hook .path {
+  font-weight: 400;
+  color: var(--quiet);
+}
+.cells.hook time {
+  text-align: right;
 }
 .cells.sent {
-  grid-template-columns: minmax(0, 1fr) auto 64px auto;
+  grid-template-columns: 150px minmax(0, 1fr) auto 64px auto;
 }
 .cells.calls {
   grid-template-columns: 20px 190px minmax(0, 1fr) auto;
@@ -360,6 +374,10 @@ pre {
   }
   .cells.sent {
     grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .cells.sent .about {
+    grid-column: 1 / -1;
+    grid-row: 2;
   }
   .cells.calls {
     grid-template-columns: 20px minmax(0, 1fr) auto;

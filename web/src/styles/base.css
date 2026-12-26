@@ -442,6 +442,10 @@ select.in {
   background: var(--ask-soft);
   color: var(--ask);
 }
+.badge.bad {
+  background: var(--bad);
+  color: var(--panel);
+}
 .badge {
   min-width: 20px;
   height: 20px;

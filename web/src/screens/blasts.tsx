@@ -1,6 +1,6 @@
 // One message to many people who asked for it, with their own words in it.
 import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
-import { ask, Refusal, upload } from '../api';
+import { ask, miss, upload } from '../api';
 import { go, href, parts } from '../route';
 import { id, may } from '../state';
 import type { Blast, Content, NewBlast, Preview, Recipient } from '../types';
@@ -100,8 +100,8 @@ const NewSheet = (p: { onClose: () => void; done: (blast: Blast) => void }) => {
       .filter((c) => /^\w[\w ]*$/.test(c) && !/^(phone|number|to|nomor)$/i.test(c)),
   );
   const wish = async (): Promise<Omit<NewBlast, 'device'>> => {
-    if (!csv()) throw new Refusal(400, 'EMPTY', 'Add the people first.');
-    if (!text().trim() && !picture()) throw new Refusal(400, 'EMPTY', 'Write the message first.');
+    if (!csv()) throw miss('people', 'Add the people first.');
+    if (!text().trim() && !picture()) throw miss('text', 'Write the message first.');
     if (picture() && !kept) kept = await upload(picture()!);
     const content: Content = kept ? { type: 'image', file: kept, caption: text() } : { type: 'text', text: text() };
     return {
@@ -174,6 +174,7 @@ const NewSheet = (p: { onClose: () => void; done: (blast: Blast) => void }) => {
         >
           <textarea
             class="in mono"
+            name="people"
             rows="6"
             value={people()}
             placeholder={'phone,name\n6281200000001,Ana\n6281200000002,Budi'}
@@ -193,7 +194,7 @@ const NewSheet = (p: { onClose: () => void; done: (blast: Blast) => void }) => {
           </label>
         </div>
         <Field label="Message">
-          <textarea class="in" ref={words} rows="5" dir="auto" value={text()} onInput={(e) => setText(e.currentTarget.value)} />
+          <textarea class="in" name="text" ref={words} rows="5" dir="auto" value={text()} onInput={(e) => setText(e.currentTarget.value)} />
         </Field>
         <div class="row">
           <For each={columns()}>

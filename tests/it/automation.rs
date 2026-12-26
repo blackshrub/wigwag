@@ -23,7 +23,13 @@ pub async fn every_operation(api: &mut Api) {
     assert_eq!((&changed["url"], &changed["secret"]), (&json!("http://127.0.0.1:9/x"), &Value::Null));
     assert_eq!(api.call("webhooks.list", json!({})).await.as_array().unwrap().len(), 1);
     api.call("webhooks.get", json!({ "id": id })).await;
-    assert_eq!(api.call("webhooks.test", json!({ "id": id })).await["ok"], false);
+    let tried = api.call("webhooks.test", json!({ "id": id })).await;
+    let tests = api.call("webhooks.deliveries", json!({ "id": id, "state": "failed" })).await;
+    assert_eq!(
+        (&tried["ok"], &tests[0]["event"], &tests[0]["id"]),
+        (&json!(false), &json!("test"), &tried["delivery"])
+    );
+    assert_eq!(api.call("webhooks.list", json!({})).await[0]["last"]["state"], "failed");
     api.whatsapp.deliver("shop", received("W1", words("hello"), None)).await.unwrap();
     let sent = api.call("webhooks.deliveries", json!({ "id": id })).await;
     assert_eq!((&sent[0]["event"], &sent[0]["body"]["payload"]["id"]), (&json!("message"), &json!("W1")));
@@ -263,6 +269,32 @@ async fn webhooks_filter_and_can_be_sent_again() {
     let path = format!("/v1/webhooks/{}/resend", id.as_str().unwrap());
     let (status, _) = api.ask("owner", "POST", &path, json!({ "events": ["message"] })).await;
     assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn a_delivery_says_where_it_went_and_whom_it_is_about() {
+    let mut api = Api::linked().await;
+    let url = "http://me:hidden@127.0.0.1:9/orders?token=hidden";
+    let id = api.call("webhooks.create", json!({ "url": url, "events": ["message"] })).await["id"].clone();
+    api.call("contacts.save", json!({ "contact": "6281234567890", "name": "Ana" })).await;
+    api.whatsapp.deliver("shop", received("N1", words("hello"), None)).await.unwrap();
+    until("one try", async || {
+        let hooks = api.core.list_webhooks(None).await.unwrap();
+        hooks[0].last.as_ref().is_some_and(|last| last.state == "waiting" && last.error.is_some())
+    })
+    .await;
+    let sent = api.call("webhooks.deliveries", json!({ "id": id })).await;
+    assert_eq!((&sent[0]["url"], &sent[0]["name"]), (&json!("http://127.0.0.1:9/orders"), &json!("Ana")));
+    let story = api.call("messages.story", json!({ "id": "N1" })).await;
+    assert_eq!(story["webhooks"][0]["url"], "http://127.0.0.1:9/orders");
+
+    // The names come with the messages, so that nobody has to ask for each person.
+    let found = api.call("messages.list", json!({})).await;
+    assert_eq!(found["names"], json!({ "6281234567890@s.whatsapp.net": "Ana" }));
+
+    // A webhook that is gone is no longer part of what happened to a message.
+    api.call("webhooks.delete", json!({ "id": id })).await;
+    assert_eq!(api.call("messages.story", json!({ "id": "N1" })).await["webhooks"], json!([]));
 }
 
 #[tokio::test]

@@ -227,7 +227,12 @@ async fn every_operation_answers() {
     let file = api.call("media.upload", json!({ "file": { "base64": PNG } })).await;
     assert_eq!(file["mime"], "image/png");
     let key = api.call("keys.create", json!({ "name": "Bot", "permissions": ["read"] })).await;
-    assert_eq!(api.call("keys.list", json!({})).await[0]["name"], "Bot");
+    let unused = api.call("keys.list", json!({})).await;
+    assert_eq!((&unused[0]["name"], &unused[0]["last_used_at"]), (&json!("Bot"), &Value::Null));
+    api.ask(key["secret"].as_str().unwrap(), "GET", "/v1/devices", Value::Null).await;
+    api.core.access.remember(&api.core.store).await.unwrap();
+    let again = wigwag::access::Access::open(&api.core.store, &[]).await.unwrap();
+    assert!(again.list(&api.core.store).await.unwrap()[0].last_used_at.is_some(), "a restart keeps the last use");
     api.call("keys.revoke", json!({ "id": key["id"] })).await;
     crate::limits::every_operation(&mut api).await;
     crate::automation::every_operation(&mut api).await;

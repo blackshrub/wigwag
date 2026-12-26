@@ -12,10 +12,15 @@ export class Refusal extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** The name of the field that has to be corrected. */
+    readonly field?: string,
   ) {
     super(message);
   }
 }
+
+/** Something is missing in a form. It is said under the field. */
+export const miss = (field: string, text: string) => new Refusal(400, 'EMPTY', text, field);
 
 export const root = new URL('../v1/', document.baseURI).href;
 /** The address of something below /v1, for a picture or a download. The cookie goes along by itself. */

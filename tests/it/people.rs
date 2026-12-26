@@ -108,6 +108,7 @@ pub async fn every_operation(api: &mut Api) {
     api.whatsapp.deliver("shop", received("P1", words("the blue bicycle"), None)).await.unwrap();
     let chats = api.call("chats.list", json!({ "unread": true })).await;
     assert_eq!(chats["chats"][0]["last_text"], "the blue bicycle", "{chats}");
+    assert_eq!(chats["chats"][0]["last_state"], Value::Null, "only an own message is on its way");
     let chat = chats["chats"][0]["id"].clone();
     assert_eq!(api.call("chats.get", json!({ "chat": chat })).await["unread"], 1);
     assert_eq!(api.call("messages.search", json!({ "query": "bicy" })).await["messages"][0]["id"], "P1");

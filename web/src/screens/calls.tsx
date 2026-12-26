@@ -1,6 +1,6 @@
 // Calls of this number, and taking one with the microphone of this computer.
 import { createSignal, For, onCleanup, Show } from 'solid-js';
-import { address, ask, Refusal } from '../api';
+import { address, ask, miss } from '../api';
 import { listen } from '../live';
 import { id, may } from '../state';
 import type { Call, LiveCall } from '../types';
@@ -130,7 +130,7 @@ export const Calls = () => {
   );
   const call = async () => {
     const to = number.value.replace(/\D/g, '');
-    if (to.length < 7) throw new Refusal(400, 'EMPTY', 'Write the number with its country code.');
+    if (to.length < 7) throw miss('number', 'Write the number with its country code.');
     setMaking(false);
     await begin(id(), await ask('POST /devices/{device}/calls', { device: id(), to, sound: 'client' }));
     await list.read();
@@ -207,7 +207,7 @@ export const Calls = () => {
         >
           <div class="form">
             <Field label="Number" hint="With its country code.">
-              <input class="in num" ref={number} type="tel" inputmode="tel" />
+              <input class="in num" name="number" ref={number} type="tel" inputmode="tel" />
             </Field>
             <Note>WhatsApp allows a call mostly to people who have a chat with you.</Note>
           </div>

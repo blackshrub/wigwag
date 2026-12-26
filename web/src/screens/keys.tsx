@@ -1,6 +1,6 @@
 // Who may use this gateway, and what each of them may do.
 import { createSignal, For, Show } from 'solid-js';
-import { ask, Refusal } from '../api';
+import { ask, miss, Refusal } from '../api';
 import { devices } from '../state';
 import type { Key, NewKey, Scope } from '../types';
 import { Icon } from '../ui/icons';
@@ -29,7 +29,7 @@ const NewSheet = (p: { onClose: () => void; done: (key: NewKey) => void }) => {
   let form!: HTMLDivElement;
   const value = (name: string) => form.querySelector<HTMLInputElement>(`[name=${name}]`)?.value.trim() ?? '';
   const save = async () => {
-    if (!value('name')) throw new Refusal(400, 'EMPTY', 'Give it the name of the person or program that uses it.');
+    if (!value('name')) throw miss('name', 'Give it the name of the person or program that uses it.');
     if (!may().length) throw new Refusal(400, 'EMPTY', 'Choose what it may do.');
     if (!all() && !only().length) throw new Refusal(400, 'EMPTY', 'Choose a number, or all of them.');
     const to = value('to')
@@ -134,9 +134,12 @@ const NewSheet = (p: { onClose: () => void; done: (key: NewKey) => void }) => {
   );
 };
 
+/** The key that was just made. It waits here, also on another screen, until somebody says that they have it. */
+const [fresh, setFresh] = createSignal<NewKey>();
+addEventListener('beforeunload', (e) => fresh() && e.preventDefault());
+
 export const Keys = () => {
   const [making, setMaking] = createSignal(false);
-  const [fresh, setFresh] = createSignal<NewKey>();
   const list = reading<Key>(
     () => ask('GET /keys', {}, { quiet: true }),
     () => 1,
@@ -145,7 +148,7 @@ export const Keys = () => {
     if (
       !(await sure(
         `End the key “${k.name}”?`,
-        'Whoever uses it is refused from this inText, also in this dashboard. This cannot be undone.',
+        'Whoever uses it is refused from now on, also in this dashboard. This cannot be undone.',
         'End it',
       ))
     )
@@ -215,7 +218,8 @@ export const Keys = () => {
                     </p>
                     <p class="quiet small">
                       {k.devices.length ? `Only ${k.devices.join(', ')}` : 'All numbers'}
-                      {limits(k) ? `, ${limits(k)}` : ''}. Made {inText(k.created_at)}.
+                      {limits(k) ? `, ${limits(k)}` : ''}. Made {inText(k.created_at)}.{' '}
+                      {k.last_used_at ? `Last used ${inText(k.last_used_at)}.` : 'Not used yet.'}
                     </p>
                   </div>
                   <Act class="no plain" run={end(k)}>

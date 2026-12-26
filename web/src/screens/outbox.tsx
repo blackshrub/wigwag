@@ -1,13 +1,14 @@
 // What this number still has to send, what waits for a yes, and what did not arrive.
-import { createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { ask } from '../api';
-import { back, href, parts } from '../route';
+import { failures, look } from '../failures';
+import { back, go, href, parts } from '../route';
 import { id, may } from '../state';
 import type { Message, Waiting } from '../types';
-import { Inside } from '../ui/content';
+import { Inside, Line } from '../ui/content';
 import { Act, Empty, Head, Mast, tell } from '../ui/parts';
 import { Listing, reading } from '../ui/reading';
-import { inText, kind, many, moment, phone } from '../words';
+import { count, inText, kind, many, moment, phone } from '../words';
 import { StoryPanel } from './story';
 
 const VIEWS = [
@@ -26,9 +27,17 @@ const NOTHING: Record<string, [string, string]> = {
 };
 
 export const Outbox = () => {
-  const [view, setView] = createSignal<(typeof VIEWS)[number][0]>('failed');
+  // The address says which messages, so that it can be kept and sent to somebody.
+  const named = createMemo(() => VIEWS.find(([name]) => name === parts()[3])?.[0]);
+  const view = createMemo(() => named() ?? 'failed');
+  const chosen = () => parts()[named() ? 4 : 3];
+  const [names, setNames] = createSignal<Record<string, string>>({});
   const list = reading<Message>(
-    async () => (await ask('GET /devices/{device}/messages', { device: id(), state: view(), limit: 100 })).messages,
+    async () => {
+      const found = await ask('GET /devices/{device}/messages', { device: id(), state: view(), limit: 100 });
+      setNames(found.names);
+      return found.messages;
+    },
     () => [id(), view()],
     (e) => e.device === id() && e.event.startsWith('message'),
   );
@@ -48,7 +57,7 @@ export const Outbox = () => {
     await asks.read();
     tell(word === 'approve' ? 'On its way.' : 'Refused. It will not be sent.');
   };
-  const chosen = () => parts()[3];
+  createEffect(() => view() === 'failed' && list.state() === 'here' && failures().fresh && look());
   return (
     <div class="beside">
       <div class="page">
@@ -85,8 +94,9 @@ export const Outbox = () => {
         <div class="views" role="group" aria-label="Which messages">
           <For each={VIEWS}>
             {([name, word]) => (
-              <button type="button" aria-pressed={view() === name} onClick={() => setView(name)}>
+              <button type="button" aria-pressed={view() === name} onClick={() => go(href('n', id(), 'outbox', name), true)}>
                 {word}
+                <Show when={name === 'failed' && failures().all}>{(n) => <span class="num quiet"> {count(n())}</span>}</Show>
               </button>
             )}
           </For>
@@ -103,11 +113,20 @@ export const Outbox = () => {
             <For each={list.all}>
               {(m) => (
                 <li>
-                  <a class="cells out" href={href('n', id(), 'outbox', m.id)} aria-current={chosen() === m.id ? 'true' : undefined}>
+                  <a class="cells out" href={href('n', id(), 'outbox', view(), m.id)} aria-current={chosen() === m.id ? 'true' : undefined}>
                     <Mast state={m.state} />
-                    <b class="num">{phone(m.chat)}</b>
+                    <span class="to">
+                      <Show when={names()[m.chat]}>
+                        {(name) => (
+                          <b class="cut" dir="auto">
+                            {name()}
+                          </b>
+                        )}
+                      </Show>
+                      <span class={names()[m.chat] ? 'num quiet small' : 'num strong'}>{phone(m.chat)}</span>
+                    </span>
                     <span class="cut" dir="auto">
-                      {m.text || kind(m.kind)}
+                      <Line text={m.text || kind(m.kind)} />
                     </span>
                     <time class="quiet small num">
                       {m.send_at && m.state === 'queued' ? `Goes out ${inText(m.send_at)}` : moment(m.created_at)}
@@ -127,7 +146,8 @@ export const Outbox = () => {
           <StoryPanel
             id={it}
             state={list.all.find((m) => m.id === it)?.state}
-            onClose={() => back(href('n', id(), 'outbox'))}
+            name={names()[list.all.find((m) => m.id === it)?.chat ?? '']}
+            onClose={() => back(href('n', id(), 'outbox', view()))}
             changed={() => void list.read()}
           />
         )}

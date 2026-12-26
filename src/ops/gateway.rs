@@ -750,7 +750,7 @@ fn files_and_keys() -> Vec<Op> {
                         return Err(ApiError::new(400, "VALIDATION_ERROR", text));
                     }
                 }
-                let key = Key { id, name, permissions, devices, created_at: now(), expires_at, limits };
+                let key = Key { id, name, permissions, devices, created_at: now(), expires_at, limits, last_used_at: None };
                 cx.core.access.create(&cx.core.store, key).await as Result<NewKey, _>
             },
         )

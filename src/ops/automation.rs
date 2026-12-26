@@ -145,7 +145,7 @@ fn webhooks() -> Vec<Op> {
     vec![
         op("webhooks.list", Get, "/webhooks", Manage, "List the webhooks.", |cx, i: OfDevice| async move {
             may_touch(&cx, i.device.as_deref())?;
-            Ok(cx.core.list_webhooks(i.device.as_deref()))
+            cx.core.list_webhooks(i.device.as_deref()).await
         }),
         op(
             "webhooks.create",

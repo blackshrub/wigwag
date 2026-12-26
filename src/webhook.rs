@@ -22,6 +22,8 @@ const WAITS: [i64; 10] = [5, 15, 60, 300, 900, 3600, 7200, 14400, 28800, 28800];
 const LANES: usize = 64;
 /// The receiver from the server's configuration. It serves devices without a webhook of their own.
 const CONFIGURED: &str = "server";
+/// The event of a test.
+const SAMPLE: &str = "test";
 const REMOVED: &str = "The webhook or its address was removed.";
 
 pub fn rfc3339(at: i64) -> String {
@@ -60,6 +62,18 @@ pub struct Webhook {
     pub wish: Wish,
     pub has_secret: bool,
     pub created_at: i64,
+    /// How the newest call that was tried went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<Last>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Last {
+    /// `delivered`, `waiting` or `failed`.
+    pub state: &'static str,
+    pub status: Option<i64>,
+    pub error: Option<String>,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -68,7 +82,12 @@ pub struct Delivery {
     /// Sent along as `X-Webhook-Request-Id`, the same for every attempt.
     pub request_id: String,
     pub webhook: String,
+    /// Where it was sent, without a password and without what follows a question mark.
+    pub url: String,
     pub device: String,
+    /// The person or group it is about, when their name is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub event: String,
     /// `delivered`, `waiting` or `failed`.
     pub state: &'static str,
@@ -126,6 +145,7 @@ impl Webhooks {
                     has_secret: wish.secret.is_some(),
                     wish,
                     created_at: r.get(3)?,
+                    last: None,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -204,11 +224,12 @@ pub fn address(
     Ok(count)
 }
 
-/// The deliveries that name a message, newest first, among the last `most` since it was made.
+/// The deliveries of the webhooks there are that name a message, newest first, among the last `most` since it was made.
 pub fn about(c: &Connection, device: &str, id: &str, since: i64, most: i64) -> rusqlite::Result<Vec<Delivery>> {
     c.prepare_cached(&format!(
         "{DELIVERY} WHERE seq > (SELECT coalesce(max(seq), 0) FROM deliveries) - ?4 AND created_at >= ?3
-            AND device_id = ?1 AND instr(body, ?2) ORDER BY seq DESC LIMIT 50"
+            AND device_id = ?1 AND instr(body, ?2)
+            AND (webhook_id = '{CONFIGURED}' OR webhook_id IN (SELECT id FROM webhooks)) ORDER BY seq DESC LIMIT 50"
     ))?
     .query_map(params![device, id, since, most], delivery)?
     .collect()
@@ -350,6 +371,23 @@ pub async fn deliver(core: Arc<Core>) {
     }
 }
 
+fn state(done: Option<i64>, next: Option<i64>) -> &'static str {
+    match (done, next) {
+        (Some(_), _) => "delivered",
+        (None, Some(_)) => "waiting",
+        (None, None) => "failed",
+    }
+}
+
+/// An address as anybody may see it who may read messages.
+fn place(url: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(url) else { return String::new() };
+    let _ = (url.set_username(""), url.set_password(None));
+    url.set_query(None);
+    url.set_fragment(None);
+    url.into()
+}
+
 fn delivery(r: &Row) -> rusqlite::Result<Delivery> {
     let (done, next): (Option<i64>, Option<i64>) = (r.get(7)?, r.get(8)?);
     Ok(Delivery {
@@ -360,22 +398,22 @@ fn delivery(r: &Row) -> rusqlite::Result<Delivery> {
         event: r.get(4)?,
         body: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
         attempts: r.get(6)?,
-        state: if done.is_some() {
-            "delivered"
-        } else if next.is_some() {
-            "waiting"
-        } else {
-            "failed"
-        },
+        state: state(done, next),
         next_at: next,
         status: r.get(9)?,
         error: r.get(10)?,
         took_ms: r.get(11)?,
         created_at: r.get(12)?,
+        url: place(&r.get::<_, String>(13)?),
+        name: r.get(14)?,
     })
 }
 
-const DELIVERY: &str = "SELECT seq, request_id, webhook_id, device_id, event, body, attempts, done_at, next_at, status, error, took_ms, created_at FROM deliveries";
+const DELIVERY: &str = "SELECT seq, request_id, webhook_id, device_id, event, body, attempts, done_at, next_at, status,
+    error, took_ms, created_at, url,
+    (SELECT coalesce(p.saved_name, c.name, p.own_name) FROM chats c LEFT JOIN people p ON p.device_id = c.device_id
+        AND p.id = c.chat WHERE c.device_id = deliveries.device_id AND c.chat = body ->> '$.payload.chat_id')
+    FROM deliveries";
 
 fn missing(id: &str) -> ApiError {
     ApiError::new(404, "WEBHOOK_NOT_FOUND", format!("There is no webhook \"{id}\"."))
@@ -441,9 +479,27 @@ impl Core {
         }
     }
 
-    pub fn list_webhooks(&self, device: Option<&str>) -> Vec<Webhook> {
-        let all = self.webhooks.all.read().unwrap();
-        all.iter().filter(|w| device.is_none() || w.device.as_deref() == device).cloned().map(shown).collect()
+    pub async fn list_webhooks(&self, device: Option<&str>) -> Result<Vec<Webhook>, ApiError> {
+        let mut found: Vec<Webhook> = {
+            let all = self.webhooks.all.read().unwrap();
+            all.iter().filter(|w| device.is_none() || w.device.as_deref() == device).cloned().map(shown).collect()
+        };
+        // The newest one that was tried, or the newest at all when a thousand wait behind a receiver that is off.
+        let sql =
+            "SELECT done_at, next_at, status, error, created_at FROM (SELECT * FROM deliveries WHERE webhook_id = ?1
+            ORDER BY seq DESC LIMIT 1000) ORDER BY attempts > 0 DESC, seq DESC LIMIT 1";
+        let read = |r: &Row| {
+            let done: Option<i64> = r.get(0)?;
+            let at = done.map_or_else(|| r.get(4), Ok)?;
+            Ok(Last { state: state(done, r.get(1)?), status: r.get(2)?, error: r.get(3)?, at })
+        };
+        let with_last = self.store.read(move |c| {
+            for one in &mut found {
+                one.last = c.prepare_cached(sql)?.query_row([&one.id], read).optional()?;
+            }
+            Ok(found)
+        });
+        Ok(with_last.await?)
     }
 
     pub fn webhook(&self, id: &str) -> Result<Webhook, ApiError> {
@@ -480,7 +536,7 @@ impl Core {
                 Some(known) => (known.has_secret, known.wish) = (wish.secret.is_some(), wish),
                 None => {
                     let has_secret = wish.secret.is_some();
-                    all.push(Webhook { id: id.clone(), device, wish, has_secret, created_at: at });
+                    all.push(Webhook { id: id.clone(), device, wish, has_secret, created_at: at, last: None });
                 }
             }
         }
@@ -506,18 +562,35 @@ impl Core {
         self.webhooks.all.write().unwrap().retain(|w| w.device.as_deref() != Some(device));
     }
 
-    /// Sends one sample event now and tells what the receiver answered.
+    /// Sends one sample event now and tells what the receiver answered. It stays in the list of deliveries.
     pub async fn test_webhook(&self, id: &str) -> Result<Tested, ApiError> {
         let wish = self.webhook_wish(id)?;
         let payload = json!({ "text": "This is a test from Wigwag." });
-        let body = json!({ "event": "test", "device_id": null, "timestamp": rfc3339(now()), "payload": payload });
+        let body = json!({ "event": SAMPLE, "device_id": null, "timestamp": rfc3339(now()), "payload": payload });
         let parcel =
             Parcel { seq: 0, request_id: uuid::Uuid::new_v4().to_string(), body: body.to_string(), attempts: 0 };
-        let start = Instant::now();
+        let device = self.webhook(id)?.device;
+        let (start, at) = (Instant::now(), now());
         let http = self.webhooks.http(wish.accept_invalid_certificate);
-        let first = urls(&wish.url).next().unwrap_or_default();
-        let (status, error) = post(http, first, &wish, &self.webhooks.secret, &parcel).await;
-        Ok(Tested { ok: error.is_none(), status, error, took_ms: start.elapsed().as_millis() as u64 })
+        let first = urls(&wish.url).next().unwrap_or_default().to_owned();
+        let (status, error) = post(http, &first, &wish, &self.webhooks.secret, &parcel).await;
+        let took_ms = start.elapsed().as_millis() as u64;
+        let (row, why, done) = (id.to_owned(), error.clone(), error.is_none().then(now));
+        // Each delivery belongs to a device. A gateway without one has nowhere to write the test down.
+        let kept = self.store.write(move |c| {
+            c.query_row(
+                "INSERT INTO deliveries (request_id, webhook_id, url, device_id, event, body, attempts, done_at, status, error,
+                    took_ms, created_at)
+                 SELECT ?1, ?2, ?3, id, ?4, ?5, 1, ?6, ?7, ?8, ?9, ?10 FROM devices WHERE id = coalesce(?11, id)
+                 ORDER BY created_at LIMIT 1 RETURNING seq",
+                params![
+                    parcel.request_id, row, first, SAMPLE, parcel.body, done, status, why, took_ms as i64, at, device
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+        });
+        Ok(Tested { ok: error.is_none(), status, error, took_ms, delivery: kept.await? })
     }
 
     pub async fn deliveries(
@@ -545,13 +618,14 @@ impl Core {
         found.ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "There is no such delivery."))
     }
 
-    /// Sends one delivery again, or every failed one of a webhook.
+    /// Sends one delivery again, or every failed one of a webhook except the tests.
     pub async fn redeliver(&self, webhook: Option<String>, id: Option<i64>) -> Result<usize, ApiError> {
         let changed = self.store.write(move |c| {
             c.execute(
                 "UPDATE deliveries SET next_at = ?1, attempts = 0, done_at = NULL
-                 WHERE (?2 IS NOT NULL AND seq = ?2) OR (?2 IS NULL AND webhook_id = ?3 AND done_at IS NULL)",
-                params![now(), id, webhook],
+                 WHERE (?2 IS NOT NULL AND seq = ?2)
+                    OR (?2 IS NULL AND webhook_id = ?3 AND done_at IS NULL AND event <> ?4)",
+                params![now(), id, webhook, SAMPLE],
             )
         });
         let changed = changed.await?;
@@ -566,6 +640,8 @@ pub struct Tested {
     pub status: Option<u16>,
     pub error: Option<String>,
     pub took_ms: u64,
+    /// Its place in the list of deliveries.
+    pub delivery: Option<i64>,
 }
 
 fn shown(mut w: Webhook) -> Webhook {

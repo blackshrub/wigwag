@@ -268,6 +268,10 @@ CREATE TABLE IF NOT EXISTS keys (
     created_at INTEGER NOT NULL,
     expires_at INTEGER
 ) STRICT;
+CREATE TABLE IF NOT EXISTS key_uses (
+    key_id TEXT PRIMARY KEY REFERENCES keys(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL
+) STRICT;
 ";
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {

@@ -16,9 +16,9 @@ const MARKS: [RegExp, (inside: JSX.Element) => JSX.Element][] = [
 const LINK = /https?:\/\/[^\s<>"]+[^\s<>"'.,;:!?)\]]/;
 
 /** The first thing found decides, and what stands before and after it is read again. */
-const read = (text: string): JSX.Element => {
+const read = (text: string, links = true): JSX.Element => {
   let found: { at: number; long: number; node: JSX.Element } | undefined;
-  const link = LINK.exec(text);
+  const link = links && LINK.exec(text);
   if (link)
     found = {
       at: link.index,
@@ -32,16 +32,19 @@ const read = (text: string): JSX.Element => {
   for (const [mark, make] of MARKS) {
     const m = mark.exec(text);
     if (m && (!found || m.index < found.at))
-      found = { at: m.index, long: m[0].length, node: make(mark === MARKS[0][0] || mark === MARKS[1][0] ? m[1] : read(m[1])) };
+      found = { at: m.index, long: m[0].length, node: make(mark === MARKS[0][0] || mark === MARKS[1][0] ? m[1] : read(m[1], links)) };
   }
   if (!found) return text;
-  return [text.slice(0, found.at), found.node, read(text.slice(found.at + found.long))];
+  return [text.slice(0, found.at), found.node, read(text.slice(found.at + found.long), links)];
 };
 export const Text = (p: { text: string }) => (
   <p class="text" dir="auto">
     {read(p.text)}
   </p>
 );
+
+/** The same on one line, inside something that is a link or a button itself. */
+export const Line = (p: { text: string }) => <>{read(p.text, false)}</>;
 
 const fileOf = (m: Message) => address(`devices/${encodeURIComponent(m.device_id)}/messages/${encodeURIComponent(m.id)}/file`);
 const Missing = () => <p class="quiet small">This file is not here any more. The phone may still have it.</p>;

@@ -1,6 +1,6 @@
 // Answers that go out by themselves, and texts that are kept to use again.
 import { createSignal, For, Show } from 'solid-js';
-import { ask, Refusal } from '../api';
+import { ask, miss } from '../api';
 import { id, may } from '../state';
 import type { Match, Rule, Template } from '../types';
 import { Icon } from '../ui/icons';
@@ -33,8 +33,8 @@ const RuleSheet = (p: { rule?: Rule; onClose: () => void; done: () => void }) =>
           .split(/\n|,\s*/)
           .map((w) => w.trim())
           .filter(Boolean);
-    if (!every() && !words.length) throw new Refusal(400, 'EMPTY', 'Write one word or more, or choose every message.');
-    if (!value('text')) throw new Refusal(400, 'EMPTY', 'Write the answer.');
+    if (!every() && !words.length) throw miss('words', 'Write one word or more, or choose every message.');
+    if (!value('text')) throw miss('text', 'Write the answer.');
     const wish = {
       name: value('name') || words[0] || 'Every message',
       words,
@@ -143,7 +143,8 @@ const TemplateSheet = (p: { of?: Template; onClose: () => void; done: () => void
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, '-');
-    if (!it || !text.value.trim()) throw new Refusal(400, 'EMPTY', 'Give it a name and a text.');
+    if (!it) throw miss('name', 'Give it a name.');
+    if (!text.value.trim()) throw miss('text', 'Write the text.');
     await ask('PUT /templates/{id}', { id: it, content: { type: 'text', text: text.value } });
     p.done();
     p.onClose();
@@ -161,7 +162,7 @@ const TemplateSheet = (p: { of?: Template; onClose: () => void; done: () => void
     >
       <div class="form">
         <Field label="Name" hint="Your programs send it by this name.">
-          <input class="in" ref={name} value={p.of?.id ?? ''} readOnly={!!p.of} placeholder="order-ready" />
+          <input class="in" name="name" ref={name} value={p.of?.id ?? ''} readOnly={!!p.of} placeholder="order-ready" />
         </Field>
         <Field
           label="Text"
@@ -171,7 +172,7 @@ const TemplateSheet = (p: { of?: Template; onClose: () => void; done: () => void
             </>
           }
         >
-          <textarea class="in" ref={text} rows="7" dir="auto">
+          <textarea class="in" name="text" ref={text} rows="7" dir="auto">
             {p.of ? textOf({ reply: p.of.content }) : ''}
           </textarea>
         </Field>

@@ -2,11 +2,12 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { ask, upload } from '../api';
+import { draft, keep } from '../drafts';
 import { listen, onReturn, soon } from '../live';
 import { back, go, href } from '../route';
 import { id, may, device as number } from '../state';
 import type { Chat, Message } from '../types';
-import { Inside } from '../ui/content';
+import { Inside, Line } from '../ui/content';
 import { Icon } from '../ui/icons';
 import { copy, Empty, Face, Mast, Menu, sure, tell, Waiting, wrong } from '../ui/parts';
 import { clock, dayOf, isGroup, kind, phone, titleOf } from '../words';
@@ -16,8 +17,6 @@ import { StoryPanel } from './story';
 
 const PAGE = 50;
 const FACES = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
-/** Texts somebody began and did not send, for as long as this tab lives. */
-const drafts = new Map<string, string>();
 
 export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed: () => void }) => {
   const device = id();
@@ -25,7 +24,7 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
   const [messages, setMessages] = createStore<Message[]>([]);
   const [ready, setReady] = createSignal(false);
   const [before, setBefore] = createSignal<number | null>();
-  const [sending, setSending] = createSignal<{ key: string; text: string }[]>([]);
+  const [sending, setSending] = createSignal<{ key: string; text: string; at: number }[]>([]);
   const [reply, setReply] = createSignal<Message>();
   const [files, setFiles] = createSignal<File[]>([]);
   const [extra, setExtra] = createSignal<Extra>();
@@ -37,6 +36,7 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
   let pick!: HTMLInputElement;
   let box!: HTMLDivElement;
   let top!: HTMLDivElement;
+  let lines!: HTMLDivElement;
   const about = createMemo(() => p.known ?? chat() ?? ({ id: p.chat } as Chat));
 
   const merge = (fresh: Message[]) => {
@@ -52,7 +52,7 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
     merge(page.messages);
     if (before() === undefined) setBefore(page.next_before ?? null);
     setReady(true);
-    if (isGroup(p.chat)) learn(page.messages);
+    setNames((all) => ({ ...all, ...page.names }));
   };
   const older = async () => {
     const at = before();
@@ -61,21 +61,7 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
     const page = await ask('GET /devices/{device}/messages', { device, chat: p.chat, limit: PAGE, before: at }, { quiet: true });
     setMessages(reconcile([...page.messages.toReversed(), ...messages], { key: 'id' }));
     setBefore(page.next_before ?? null);
-    if (isGroup(p.chat)) learn(page.messages);
-  };
-  /** In a group each person is asked for once. */
-  const learn = async (from: Message[]) => {
-    const unknown = [...new Set(from.map((m) => m.sender))].filter((s): s is string => !!s && !(s in names()));
-    if (!unknown.length) return;
-    const found = await Promise.all(
-      unknown.map((s) =>
-        ask('GET /devices/{device}/contacts/{contact}', { device, contact: s }, { quiet: true }).then(
-          (c) => [s, c.saved_name || c.name || c.own_name || phone(s)],
-          () => [s, phone(s)],
-        ),
-      ),
-    );
-    setNames((all) => ({ ...all, ...Object.fromEntries(found) }));
+    setNames((all) => ({ ...all, ...page.names }));
   };
   const seen = () => {
     if (document.hidden || !may('send') || !(p.known?.unread ?? chat()?.unread)) return;
@@ -87,8 +73,22 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
       .catch(wrong)
       .finally(() => setReady(true));
     if (!p.known) ask('GET /devices/{device}/chats/{chat}', { device, chat: p.chat }, { quiet: true }).then(setChat, () => {});
-    if (field) field.value = drafts.get(`${device} ${p.chat}`) ?? '';
+    if (field) field.value = draft(device, p.chat);
     if (matchMedia('(pointer: fine)').matches) field?.focus({ preventScroll: true });
+    // A message that is added pushes the others up. They slide there instead of jumping.
+    let [high, newest] = [0, ''];
+    const grows = new ResizeObserver(() => {
+      const [was, before] = [high, newest];
+      high = lines.offsetHeight;
+      newest = `${messages.at(-1)?.id} ${sending().length}`;
+      const by = high - was;
+      if (!was || !before || before.startsWith('undefined') || before === newest || by <= 0 || by > 400 || box.scrollTop < -2) return;
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const move = [{ transform: `translateY(${by}px)` }, { transform: 'none' }];
+      lines.animate(move, { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)', composite: 'add' });
+    });
+    grows.observe(lines);
+    onCleanup(() => grows.disconnect());
     const watch = new IntersectionObserver(([e]) => e.isIntersecting && older().catch(wrong), { root: box, rootMargin: '600px' });
     watch.observe(top);
     onCleanup(() => watch.disconnect());
@@ -97,8 +97,6 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
   document.addEventListener('visibilitychange', seen);
   onCleanup(() => {
     document.removeEventListener('visibilitychange', seen);
-    if (field?.value.trim()) drafts.set(`${device} ${p.chat}`, field.value);
-    else drafts.delete(`${device} ${p.chat}`);
   });
   onCleanup(
     listen((e) => {
@@ -111,6 +109,10 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
   );
   onCleanup(onReturn(refresh));
 
+  const write = (text: string) => {
+    field.value = text;
+    keep(device, p.chat, text);
+  };
   const send = async () => {
     const text = field.value.trim();
     const chosen = files();
@@ -118,12 +120,16 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
     if (!text && !chosen.length) return;
     const key = crypto.randomUUID?.() ?? `${Date.now()}${Math.random()}`;
     field.value = '';
-    drafts.delete(`${device} ${p.chat}`);
+    keep(device, p.chat, '');
     setFiles([]);
     setReply();
     setSending((all) => [
       ...all,
-      { key, text: chosen.length ? `${chosen.map((f) => f.name).join(', ')}${text ? `\n${text}` : ''}` : text },
+      {
+        key,
+        at: Math.floor(Date.now() / 1000),
+        text: chosen.length ? `${chosen.map((f) => f.name).join(', ')}${text ? `\n${text}` : ''}` : text,
+      },
     ]);
     box.scrollTop = 0;
     try {
@@ -144,7 +150,7 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
       p.changed();
     } catch (e) {
       // Nothing that was written is lost.
-      if (!field.value) field.value = text;
+      if (!field.value) write(text);
       if (chosen.length) setFiles(chosen);
       wrong(e);
     } finally {
@@ -153,6 +159,7 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
   };
   let told = 0;
   const typing = () => {
+    keep(device, p.chat, field.value);
     if (Date.now() - told < 8000 || !field.value.trim()) return;
     told = Date.now();
     ask('POST /devices/{device}/chats/{chat}/typing', { device, chat: p.chat, state: 'typing' }, { quiet: true }).catch(() => {});
@@ -256,7 +263,7 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
           </Menu>
         </header>
         <div class="talk" ref={box} onScroll={() => setAway(box.scrollTop < -400)}>
-          <div class="lines">
+          <div class="lines" ref={lines}>
             <div ref={top} />
             <Show when={ready()} fallback={<Waiting rows={5} />}>
               <Show when={!messages.length && !sending().length}>
@@ -288,7 +295,7 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
                             </Show>
                             <Show when={m.reply_to}>
                               <blockquote class="cut small">
-                                {of(m.reply_to)?.text || kind(of(m.reply_to)?.kind) || 'An earlier message'}
+                                <Line text={of(m.reply_to)?.text || kind(of(m.reply_to)?.kind) || 'An earlier message'} />
                               </blockquote>
                             </Show>
                             <Inside message={m} />
@@ -380,11 +387,12 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
                 <For each={sending()}>
                   {(s) => (
                     <li class="line mine new">
-                      <div class="bubble">
+                      <div class="bubble short">
                         <p class="text" dir="auto">
                           {s.text}
                         </p>
-                        <footer class="small">
+                        <footer class="small num">
+                          <time>{clock(s.at)}</time>
                           <Mast state="queued" />
                         </footer>
                       </div>
@@ -407,7 +415,9 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
               {(m) => (
                 <div class="over">
                   <Icon name="reply" size={18} />
-                  <span class="cut">{m().text || kind(m().kind)}</span>
+                  <span class="cut">
+                    <Line text={m().text || kind(m().kind)} />
+                  </span>
                   <button type="button" class="icon" aria-label="Do not reply to it" onClick={() => setReply()}>
                     <Icon name="x" size={18} />
                   </button>
@@ -475,7 +485,16 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
         </Show>
       </section>
       <Show when={p.focus} keyed>
-        {(message) => <StoryPanel id={message} state={of(message)?.state} onClose={close} changed={refresh} />}
+        {(message) => (
+          <StoryPanel
+            id={message}
+            state={of(message)?.state}
+            name={about().name ?? undefined}
+            onClose={close}
+            changed={refresh}
+            write={(text) => (write(text), close(), field.focus())}
+          />
+        )}
       </Show>
       <Show when={extra()} keyed>
         {(which) => <ExtraSheet which={which} chat={p.chat} onClose={() => setExtra()} sent={() => (refresh(), p.changed())} />}

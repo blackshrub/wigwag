@@ -1,13 +1,14 @@
 // Where the gateway tells your programs what happened, and how that went each time.
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { ask, Refusal } from '../api';
+import { ask, miss } from '../api';
 import { go, href, parts } from '../route';
 import { devices } from '../state';
 import type { Delivery, Webhook } from '../types';
 import { Icon } from '../ui/icons';
 import { Act, copy, Empty, Field, Head, Menu, Note, Sheet, sure, Tick, tell, wrong } from '../ui/parts';
 import { Listing, reading } from '../ui/reading';
-import { inText, many, moment } from '../words';
+import { inText, many, moment, titleOf } from '../words';
+import { ANSWER } from './story';
 
 const GROUPS: [string, string, string][] = [
   ['message', 'New messages', 'Somebody writes to you, or you write from the phone.'],
@@ -26,6 +27,15 @@ const host = (url: string | undefined) => {
   }
 };
 
+const path = (url: string | undefined) => {
+  try {
+    const { pathname } = new URL(url ?? '');
+    return pathname === '/' ? '' : pathname;
+  } catch {
+    return '';
+  }
+};
+
 const HookSheet = (p: { of?: Webhook; onClose: () => void; done: (w: Webhook) => void }) => {
   const w = p.of;
   const [all, setAll] = createSignal(!w?.events?.length);
@@ -35,7 +45,7 @@ const HookSheet = (p: { of?: Webhook; onClose: () => void; done: (w: Webhook) =>
   let form!: HTMLDivElement;
   const value = (name: string) => form.querySelector<HTMLInputElement>(`[name=${name}]`)?.value.trim() ?? '';
   const save = async () => {
-    if (!/^https?:\/\/\S+$/.test(value('url'))) throw new Refusal(400, 'EMPTY', 'Write the whole address, with https:// at the front.');
+    if (!/^https?:\/\/\S+$/.test(value('url'))) throw miss('url', 'Write the whole address, with https:// at the front.');
     const others = value('others')
       .split(/[\s,]+/)
       .filter(Boolean);
@@ -116,23 +126,52 @@ const HookSheet = (p: { of?: Webhook; onClose: () => void; done: (w: Webhook) =>
   );
 };
 
-const STATE: Record<string, [string, string]> = {
-  delivered: ['Got it', 'good'],
-  waiting: ['Tries again', 'ask'],
-  failed: ['Failed', 'bad'],
+const Answer = (p: { state: string; status?: number | null }) => (
+  <span class={`tag ${ANSWER[p.state]?.[1] ?? ''}`}>
+    {ANSWER[p.state]?.[0] ?? p.state}
+    {p.status ? `, ${p.status}` : ''}
+  </span>
+);
+/** Whom an event is about, and what it says: "Ana, read". */
+const about = (d: Delivery) => {
+  if (d.event === 'test') return 'A test from here';
+  const it = ((d.body as { payload?: Record<string, unknown> } | undefined)?.payload ?? {}) as Record<string, unknown>;
+  const word = (name: string) => (typeof it[name] === 'string' ? (it[name] as string) : '');
+  const who = d.name || (word('chat_id') ? titleOf({ id: word('chat_id') }) : '');
+  if (word('body')) return who ? `${who}: ${word('body')}` : word('body');
+  return [who, word('receipt_type') || word('state')].filter(Boolean).join(', ');
 };
+const VIEWS = [
+  ['all', 'All'],
+  ['failed', 'Failed'],
+  ['waiting', 'Tries again'],
+  ['delivered', 'Got it'],
+] as const;
 const One = (p: { hook: Webhook; changed: () => void; edit: () => void }) => {
-  const [only, setOnly] = createSignal('');
-  const [open, setOpen] = createSignal<number>();
+  // webhooks/<id>/<which>/<one of them>
+  const view = createMemo(() => VIEWS.find(([name]) => name === parts()[2])?.[0] ?? 'all');
+  const open = createMemo(() => Number(parts()[3]) || undefined);
+  const show = (which: string, one?: number) => go(href('webhooks', p.hook.id, which, one ? String(one) : undefined), true);
+  const id = createMemo(() => p.hook.id);
+  let found = false;
   const list = reading<Delivery>(
-    () => ask('GET /webhooks/{id}/deliveries', { id: p.hook.id, state: only() || undefined, limit: 100 }, { quiet: true }),
-    () => [p.hook.id, only()],
+    async () => {
+      const wish = { id: id(), state: view() === 'all' ? undefined : view() };
+      const newest = await ask('GET /webhooks/{id}/deliveries', { ...wish, limit: 100 }, { quiet: true });
+      const one = open();
+      if (!one || newest.some((d) => d.id === one)) return newest;
+      // A link to one that is older than this page.
+      const older = await ask('GET /webhooks/{id}/deliveries', { ...wish, before: one + 1, limit: 1 }, { quiet: true });
+      return [...newest, ...older.filter((d) => d.id === one)];
+    },
+    () => [id(), view()],
     () => true,
   );
   const test = async () => {
     const said = await ask('POST /webhooks/{id}/test', { id: p.hook.id });
     if (said.ok) tell(`It answered with ${said.status} in ${said.took_ms} ms.`);
-    else tell(said.error ?? `It answered with ${said.status}.`, { bad: true });
+    else if (!said.delivery) tell(said.error ?? `It answered with ${said.status}.`, { bad: true });
+    if (said.delivery) show('all', said.delivery);
     await list.read();
   };
   const since = async () => {
@@ -195,16 +234,9 @@ const One = (p: { hook: Webhook; changed: () => void; edit: () => void }) => {
         <Note kind="ask">Paused. New events are not sent to it until you let it go on.</Note>
       </Show>
       <div class="views" role="group" aria-label="Which events">
-        <For
-          each={[
-            ['', 'All'],
-            ['failed', 'Failed'],
-            ['waiting', 'Tries again'],
-            ['delivered', 'Got it'],
-          ]}
-        >
+        <For each={VIEWS}>
           {([name, word]) => (
-            <button type="button" aria-pressed={only() === name} onClick={() => setOnly(name)}>
+            <button type="button" aria-pressed={view() === name} onClick={() => show(name)}>
               {word}
             </button>
           )}
@@ -214,26 +246,28 @@ const One = (p: { hook: Webhook; changed: () => void; edit: () => void }) => {
         of={list}
         high={44}
         empty={
-          <Empty icon="hook" title={only() ? 'None of these' : 'Nothing was sent yet'}>
-            <p>{only() ? 'No event is in this state.' : 'Send a test, or wait for the next message.'}</p>
+          <Empty icon="hook" title={view() === 'all' ? 'Nothing was sent yet' : 'None of these'}>
+            <p>{view() === 'all' ? 'Send a test, or wait for the next message.' : 'No event is in this state.'}</p>
           </Empty>
         }
       >
         <ul class="rows">
           <For each={list.all}>
             {(d) => (
-              <li>
+              <li
+                ref={(row) => open() === d.id && !found && ((found = true), queueMicrotask(() => row.scrollIntoView({ block: 'nearest' })))}
+              >
                 <button
                   type="button"
                   class="cells sent"
                   aria-expanded={open() === d.id}
-                  onClick={() => setOpen(open() === d.id ? undefined : d.id)}
+                  onClick={() => show(view(), open() === d.id ? undefined : d.id)}
                 >
                   <code>{d.event}</code>
-                  <span class={`tag ${STATE[d.state]?.[1] ?? ''}`}>
-                    {STATE[d.state]?.[0] ?? d.state}
-                    {d.status ? `, ${d.status}` : ''}
+                  <span class="cut about" dir="auto">
+                    {about(d)}
                   </span>
+                  <Answer state={d.state} status={d.status} />
                   <span class="quiet small num">{d.took_ms ? `${d.took_ms} ms` : ''}</span>
                   <time class="quiet small num">{moment(d.created_at)}</time>
                   <Show when={d.error}>
@@ -251,7 +285,12 @@ const One = (p: { hook: Webhook; changed: () => void; edit: () => void }) => {
                     <div class="row">
                       <Act
                         icon="again"
-                        run={() => ask('POST /deliveries/{id}/resend', { id: d.id }).then(() => (tell('On its way again.'), list.read()))}
+                        run={async () => {
+                          await ask('POST /deliveries/{id}/resend', { id: d.id });
+                          tell('On its way again.');
+                          await list.read();
+                          setTimeout(list.read, 1200);
+                        }}
                       >
                         Send this again
                       </Act>
@@ -273,10 +312,9 @@ const One = (p: { hook: Webhook; changed: () => void; edit: () => void }) => {
 
 export const Webhooks = () => {
   const [editing, setEditing] = createSignal<Webhook | true>();
-  const list = reading<Webhook>(
-    () => ask('GET /webhooks', {}, { quiet: true }),
-    () => 1,
-  );
+  // Read again on the way back to the list, because the last answers have changed.
+  const atList = createMemo(() => !parts()[1]);
+  const list = reading<Webhook>(() => ask('GET /webhooks', {}, { quiet: true }), atList, atList);
   const chosen = createMemo(() => list.all.find((w) => w.id === parts()[1]));
   return (
     <>
@@ -306,9 +344,14 @@ export const Webhooks = () => {
                   {(w) => (
                     <li>
                       <a class="cells hook" href={href('webhooks', w.id)}>
-                        <b class="cut">{host(w.url)}</b>
-                        <Show when={w.paused}>
-                          <span class="tag ask">Paused</span>
+                        <b class="cut">
+                          {host(w.url)}
+                          <span class="path">{path(w.url)}</span>
+                        </b>
+                        <Show when={!w.paused} fallback={<span class="tag ask">Paused</span>}>
+                          <Show when={w.last} fallback={<span class="tag">Nothing sent yet</span>}>
+                            {(last) => <Answer state={last().state} status={last().status} />}
+                          </Show>
                         </Show>
                         <span class="quiet small cut">
                           {w.device ? `Only ${w.device}` : 'All numbers'},{' '}
@@ -316,6 +359,10 @@ export const Webhooks = () => {
                             ? w.events.map((e) => GROUPS.find(([g]) => g === e)?.[1].toLowerCase() ?? e).join(', ')
                             : 'every event'}
                         </span>
+                        <time class="quiet small num">{w.last ? moment(w.last.at) : ''}</time>
+                        <Show when={w.last?.state !== 'delivered' && w.last?.error}>
+                          {(why) => <span class="why small bad">{why()}</span>}
+                        </Show>
                       </a>
                     </li>
                   )}

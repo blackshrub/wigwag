@@ -1,16 +1,16 @@
 // Writing to somebody who is not in the list. The number is checked before anything is sent.
 import { createSignal, For, onMount, Show } from 'solid-js';
-import { ask, Refusal } from '../api';
+import { ask, miss } from '../api';
 import { go, href } from '../route';
 import { id, me } from '../state';
 import type { Checked2 } from '../types';
 import { Act, Field, Note, Sheet } from '../ui/parts';
 import { phone } from '../words';
 
-export const NewMessage = (p: { onClose: () => void }) => {
+export const NewMessage = (p: { text?: string; onClose: () => void }) => {
   const [who, setWho] = createSignal<Checked2>();
   const [wrong, setWrong] = createSignal('');
-  const [text, setText] = createSignal('');
+  const [text, setText] = createSignal(p.text ?? '');
   let number!: HTMLInputElement;
   onMount(() => number.focus());
   const digits = () => number.value.replace(/\D/g, '');
@@ -32,7 +32,7 @@ export const NewMessage = (p: { onClose: () => void }) => {
     }
     if (!who()) await check();
     if (wrong()) return;
-    if (!text().trim()) throw new Refusal(400, 'EMPTY', 'Write a message first.');
+    if (!text().trim()) throw miss('text', 'Write a message first.');
     const sent = await ask(
       'POST /devices/{device}/messages/text',
       { device: id(), to: digits(), text: text() },
@@ -90,7 +90,7 @@ export const NewMessage = (p: { onClose: () => void }) => {
           )}
         </Show>
         <Field label="Message">
-          <textarea class="in" rows="5" onInput={(e) => setText(e.currentTarget.value)} />
+          <textarea class="in" name="text" rows="5" dir="auto" value={text()} onInput={(e) => setText(e.currentTarget.value)} />
         </Field>
         <Note>Write to people who expect you. Many messages to strangers is the most common reason why WhatsApp restricts a number.</Note>
       </div>

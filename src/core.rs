@@ -280,6 +280,7 @@ impl Core {
         tokio::spawn(crate::schedule::run_clock(Arc::downgrade(&core)));
         tokio::spawn(crate::live::run(Arc::downgrade(&core)));
         tokio::spawn(crate::keep::run(Arc::downgrade(&core)));
+        tokio::spawn(crate::access::run(Arc::downgrade(&core)));
         if core.settings.guests > 0 {
             tokio::spawn(crate::guests::clean(Arc::downgrade(&core)));
         }

@@ -337,3 +337,7 @@ nav .rest {
     grid-template-columns: 128px 1fr;
   }
 }
+.which-one {
+  font-weight: 400;
+  opacity: 0.75;
+}

@@ -1,15 +1,11 @@
 // The kinds of message that need more than a line of text.
 import { createSignal, Index, Match, Switch } from 'solid-js';
-import { ask, Refusal } from '../api';
+import { ask, miss } from '../api';
 import { id } from '../state';
 import { Act, Field, Sheet, Tick, tell } from '../ui/parts';
 
 export type Extra = 'poll' | 'place' | 'contact' | 'later';
 const TITLES: Record<Extra, string> = { poll: 'Send a poll', place: 'Send a place', contact: 'Send a contact', later: 'Send a text later' };
-const need = (value: string, text: string) => {
-  if (!value.trim()) throw new Refusal(400, 'EMPTY', text);
-  return value.trim();
-};
 /** What a field for date and time wants, in the time of this browser. */
 export const local = (at: number) => new Date(at - new Date(at).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 
@@ -19,6 +15,10 @@ export const ExtraSheet = (p: { which: Extra; chat: string; onClose: () => void;
   const [many, setMany] = createSignal(false);
   let form!: HTMLDivElement;
   const value = (name: string) => form.querySelector<HTMLInputElement>(`[name=${name}]`)?.value ?? '';
+  const need = (name: string, text: string) => {
+    if (!value(name).trim()) throw miss(name, text);
+    return value(name).trim();
+  };
   const send = async () => {
     if (p.which === 'poll') {
       const all = [
@@ -28,13 +28,13 @@ export const ExtraSheet = (p: { which: Extra; chat: string; onClose: () => void;
             .filter(Boolean),
         ),
       ];
-      const question = need(value('question'), 'Write the question first.');
-      if (all.length < 2) throw new Refusal(400, 'EMPTY', 'A poll needs two different answers or more.');
+      const question = need('question', 'Write the question first.');
+      if (all.length < 2) throw miss('answer', 'A poll needs two different answers or more.');
       await ask('POST /devices/{device}/messages/poll', { ...to, question, options: all, choices: many() ? all.length : 1 });
     } else if (p.which === 'place') {
       // Both "-6.2, 106.8" and a link of a map have the two numbers in this order.
       const at = /(-?\d{1,2}\.\d+)[,\s/]+(-?\d{1,3}\.\d+)/.exec(value('at'));
-      if (!at) throw new Refusal(400, 'EMPTY', 'Paste two numbers, such as -6.2088, 106.8456, or the link of a map.');
+      if (!at) throw miss('at', 'Paste two numbers, such as -6.2088, 106.8456, or the link of a map.');
       await ask('POST /devices/{device}/messages/location', {
         ...to,
         latitude: Number(at[1]),
@@ -43,15 +43,15 @@ export const ExtraSheet = (p: { which: Extra; chat: string; onClose: () => void;
         address: value('address') || undefined,
       });
     } else if (p.which === 'contact') {
-      const phone = need(value('phone'), 'Write the number of the contact.').replace(/[^\d+]/g, '');
+      const phone = need('phone', 'Write the number of the contact.').replace(/[^\d+]/g, '');
       await ask('POST /devices/{device}/messages/contacts', {
         ...to,
-        contacts: [{ name: need(value('name'), 'Write the name of the contact.'), phone }],
+        contacts: [{ name: need('name', 'Write the name of the contact.'), phone }],
       });
     } else {
       const at = Math.floor(new Date(value('at')).getTime() / 1000);
-      if (!(at > Date.now() / 1000)) throw new Refusal(400, 'EMPTY', 'Choose a time that is still to come.');
-      await ask('POST /devices/{device}/messages/text', { ...to, text: need(value('text'), 'Write the text first.'), send_at: at });
+      if (!(at > Date.now() / 1000)) throw miss('at', 'Choose a time that is still to come.');
+      await ask('POST /devices/{device}/messages/text', { ...to, text: need('text', 'Write the text first.'), send_at: at });
       tell('It goes out at that time.');
     }
     p.sent();
@@ -78,6 +78,7 @@ export const ExtraSheet = (p: { which: Extra; chat: string; onClose: () => void;
                 {(o, n) => (
                   <input
                     class="in"
+                    name="answer"
                     value={o()}
                     aria-label={`Answer ${n + 1}`}
                     maxlength="100"

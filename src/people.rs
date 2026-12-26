@@ -47,6 +47,9 @@ pub struct Chat {
     pub last_text: Option<String>,
     pub last_kind: Option<String>,
     pub last_from_me: Option<bool>,
+    /// How far your own newest message is, as in the `state` of a message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_state: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -96,12 +99,14 @@ fn chat(r: &Row) -> rusqlite::Result<Chat> {
         last_kind: r.get(8)?,
         last_text: r.get(9)?,
         last_from_me: r.get(10)?,
+        last_state: r.get::<_, Option<i64>>(11)?.map(crate::outbox::state_name),
     })
 }
 
 const CONTACT: &str = "id, lid, saved_name, own_name, username, note";
 const CHAT: &str = "c.chat, coalesce(p.saved_name, c.name, p.own_name), c.last_at, c.unread, c.archived, c.pinned_at,
-    c.muted_until, c.disappearing, m.kind, substr(m.body, 1, 200), m.from_me
+    c.muted_until, c.disappearing, m.kind, substr(m.body, 1, 200), m.from_me,
+    iif(m.from_me, m.state, NULL)
     FROM chats c LEFT JOIN people p ON p.device_id = c.device_id AND p.id = c.chat
     LEFT JOIN messages m ON m.seq = (SELECT seq FROM messages WHERE device_id = c.device_id AND chat = c.chat
         ORDER BY seq DESC LIMIT 1)";

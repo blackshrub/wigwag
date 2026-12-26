@@ -1,6 +1,6 @@
 // Messages that go out by the clock, once or again and again.
 import { createSignal, For, Show } from 'solid-js';
-import { ask, Refusal } from '../api';
+import { ask, miss } from '../api';
 import { id, may } from '../state';
 import type { Repeat, Schedule } from '../types';
 import { Icon } from '../ui/icons';
@@ -52,9 +52,9 @@ const NewSheet = (p: { onClose: () => void; done: () => void }) => {
   const save = async () => {
     const at = Math.floor(new Date(value('at')).getTime() / 1000);
     const to = value('to');
-    if (!to) throw new Refusal(400, 'EMPTY', 'Write who gets it.');
-    if (!value('text')) throw new Refusal(400, 'EMPTY', 'Write the text.');
-    if (!(at > Date.now() / 1000)) throw new Refusal(400, 'EMPTY', 'Choose a time that is still to come.');
+    if (!to) throw miss('to', 'Write who gets it.');
+    if (!value('text')) throw miss('text', 'Write the text.');
+    if (!(at > Date.now() / 1000)) throw miss('at', 'Choose a time that is still to come.');
     await ask('POST /devices/{device}/schedules', {
       device: id(),
       to: to.includes('@') ? to : to.replace(/\D/g, ''),

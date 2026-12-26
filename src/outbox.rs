@@ -1,6 +1,6 @@
 //! Messages on disk and the queue that brings them to WhatsApp.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -251,6 +251,22 @@ pub struct Found {
     pub next_before: Option<i64>,
     /// Only when you asked to count.
     pub total: Option<i64>,
+    /// The names that are known of the chats and senders in this answer.
+    pub names: BTreeMap<String, String>,
+}
+
+/// The name to show for each chat and sender of `rows`, for those that have one.
+fn names(
+    c: &Connection,
+    device: rusqlite::types::Value,
+    rows: &[Message],
+) -> rusqlite::Result<BTreeMap<String, String>> {
+    let of = |m: &Message| [Some(m.chat.clone()), m.sender.clone()];
+    let ids: BTreeSet<String> = rows.iter().flat_map(of).flatten().collect();
+    let sql = "SELECT j.value, coalesce(p.saved_name, c.name, p.own_name) AS name FROM json_each(?2) j
+        LEFT JOIN people p ON p.device_id = ?1 AND p.id = j.value
+        LEFT JOIN chats c ON c.device_id = ?1 AND c.chat = j.value WHERE name IS NOT NULL";
+    c.prepare_cached(sql)?.query_map(params![device, json!(ids).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
 }
 
 fn address_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -470,14 +486,15 @@ impl Core {
             let device = values[0].clone();
             let mut rows =
                 found.query_map(params_from_iter(values), message)?.collect::<rusqlite::Result<Vec<Message>>>()?;
-            add_reactions(c, device, &mut rows)?;
+            add_reactions(c, device.clone(), &mut rows)?;
+            let names = names(c, device, &rows)?;
             let total = match count {
                 Some((sql, values)) => Some(c.prepare_cached(&sql)?.query_row(params_from_iter(values), |r| r.get(0))?),
                 None => None,
             };
-            Ok((rows, total))
+            Ok((rows, total, names))
         };
-        let (mut rows, total) = self.store.read(read).await?;
+        let (mut rows, total, names) = self.store.read(read).await?;
         for file in rows.iter_mut().filter_map(|m| m.content.as_mut()).flat_map(Content::files) {
             // Previews are a few kilobytes each. One message at a time still has them.
             if let Some(facts) = &mut file.facts {
@@ -485,7 +502,7 @@ impl Core {
             }
         }
         let next_before = (rows.len() as i64 == limit).then(|| rows.last().map(|m| m.seq)).flatten();
-        Ok(Found { messages: rows, next_before, total })
+        Ok(Found { messages: rows, next_before, total, names })
     }
 
     /// Takes back a message that is still waiting.

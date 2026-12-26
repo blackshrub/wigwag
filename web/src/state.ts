@@ -2,6 +2,7 @@
 import { createMemo, createSignal } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { ask, raw, setSignedOut } from './api';
+import { forget } from './drafts';
 import { follow, listen, onReturn, stop } from './live';
 import { parts } from './route';
 import type { Device, Scope } from './types';
@@ -50,6 +51,7 @@ export async function signIn(wish: { key?: string; code?: string }) {
 export async function signOut() {
   stop();
   await raw('DELETE', '/session', undefined, { quiet: true }).catch(() => {});
+  forget();
   setMe(null);
 }
 

@@ -92,7 +92,14 @@ async fn own_webhook(cx: &Context) -> Result<Webhook, ApiError> {
         return Ok(webhook);
     }
     let created_at = cx.core.device(&cx.device).await?.created_at;
-    Ok(Webhook { id, device: Some(cx.device.clone()), wish: Wish::default(), has_secret: false, created_at })
+    Ok(Webhook {
+        id,
+        device: Some(cx.device.clone()),
+        wish: Wish::default(),
+        has_secret: false,
+        created_at,
+        last: None,
+    })
 }
 
 pub fn ops() -> Vec<Op> {

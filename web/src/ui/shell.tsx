@@ -1,5 +1,6 @@
 // The frame around every screen: which number, where to go, and whether we still hear the gateway.
 import { For, type JSX, type ParentProps, Show } from 'solid-js';
+import { failures, followFailures } from '../failures';
 import { connected } from '../live';
 import { go, href, parts } from '../route';
 import { device, devices, id, may, me, signOut } from '../state';
@@ -17,6 +18,8 @@ export const doing = (d: Device): { text: string; kind: 'good' | 'ask' | 'bad' |
   return { text: d.state === 'logged_out' ? 'Logged out' : 'Connecting', kind: d.state === 'logged_out' ? 'bad' : 'ask' };
 };
 export const nameOf = (d: Device) => d.name || d.id;
+/** Two numbers may have the same name. Then the last four digits say which one it is. */
+const alike = (d: Device) => !!d.jid && devices.some((x) => x.id !== d.id && nameOf(x) === nameOf(d));
 
 type Place = { to: string; word: string; icon: IconName; server?: boolean };
 /** The screens there are. A screen appears here when it is built, and not before. */
@@ -39,6 +42,14 @@ const To = (p: { place: Place }) => (
   <a href={link(p.place)} aria-current={here(p.place) ? 'page' : undefined}>
     <Icon name={p.place.icon} />
     {p.place.word}
+    <Show when={p.place.to === 'outbox' && failures().fresh}>
+      {(n) => (
+        <span class="badge bad">
+          {n() > 99 ? '99+' : n()}
+          <span class="hidden"> not sent</span>
+        </span>
+      )}
+    </Show>
   </a>
 );
 
@@ -59,7 +70,12 @@ const Numbers = () => (
           <>
             <Face id={d().id} name={nameOf(d())} />
             <span class="names">
-              <b class="cut">{nameOf(d())}</b>
+              <b class="cut">
+                {nameOf(d())}
+                <Show when={alike(d())}>
+                  <span class="which-one num"> …{d().jid?.split(/[:@]/)[0].slice(-4)}</span>
+                </Show>
+              </b>
               <small class={`cut ${doing(d()).kind}`}>
                 {doing(d()).kind === 'ask' && d().restricted_until ? 'No new chats now' : doing(d()).text}
               </small>
@@ -91,81 +107,84 @@ const Numbers = () => (
   </Menu>
 );
 
-export const Shell = (p: ParentProps<{ above?: JSX.Element }>) => (
-  <div class="shell">
-    <button type="button" class="btn skip" onClick={() => document.getElementById('main')?.focus()}>
-      Skip the menu
-    </button>
-    <aside>
-      <Numbers />
-      <nav aria-label="Screens">
-        <For each={PLACES.filter((x) => !x.server && x.to !== 'number')}>{(x) => <To place={x} />}</For>
-        <To place={PLACES.find((x) => x.to === 'number')!} />
-        <h3>Whole server</h3>
-        <For each={PLACES.filter((x) => x.server && (x.to === 'api' || may('admin')))}>{(x) => <To place={x} />}</For>
+export const Shell = (p: ParentProps<{ above?: JSX.Element }>) => {
+  followFailures();
+  return (
+    <div class="shell">
+      <button type="button" class="btn skip" onClick={() => document.getElementById('main')?.focus()}>
+        Skip the menu
+      </button>
+      <aside>
+        <Numbers />
+        <nav aria-label="Screens">
+          <For each={PLACES.filter((x) => !x.server && x.to !== 'number')}>{(x) => <To place={x} />}</For>
+          <To place={PLACES.find((x) => x.to === 'number')!} />
+          <h3>Whole server</h3>
+          <For each={PLACES.filter((x) => x.server && (x.to === 'api' || may('admin')))}>{(x) => <To place={x} />}</For>
+          <Menu
+            label="More screens"
+            class="rest"
+            up
+            button={() => (
+              <>
+                <Icon name="more" />
+                More
+              </>
+            )}
+          >
+            <For each={PLACES.slice(3).filter((x) => !x.server || x.to === 'api' || may('admin'))}>{(x) => <To place={x} />}</For>
+          </Menu>
+        </nav>
         <Menu
-          label="More screens"
-          class="rest"
+          label="Your sign-in and the look of this page"
+          class="mine-menu"
           up
           button={() => (
             <>
-              <Icon name="more" />
-              More
+              <Icon name="person" />
+              <span class="cut">{me()?.name}</span>
             </>
           )}
         >
-          <For each={PLACES.slice(3).filter((x) => !x.server || x.to === 'api' || may('admin'))}>{(x) => <To place={x} />}</For>
+          <For each={Object.entries(LOOKS)}>
+            {([name, word]) => (
+              <button type="button" onClick={() => look(name)}>
+                <Icon name={name === 'dark' ? 'moon' : 'sun'} />
+                {word}
+              </button>
+            )}
+          </For>
+          <hr />
+          <button type="button" onClick={signOut}>
+            <Icon name="out" />
+            Sign out
+          </button>
         </Menu>
-      </nav>
-      <Menu
-        label="Your sign-in and the look of this page"
-        class="mine-menu"
-        up
-        button={() => (
-          <>
-            <Icon name="person" />
-            <span class="cut">{me()?.name}</span>
-          </>
-        )}
-      >
-        <For each={Object.entries(LOOKS)}>
-          {([name, word]) => (
-            <button type="button" onClick={() => look(name)}>
-              <Icon name={name === 'dark' ? 'moon' : 'sun'} />
-              {word}
-            </button>
-          )}
-        </For>
-        <hr />
-        <button type="button" onClick={signOut}>
-          <Icon name="out" />
-          Sign out
-        </button>
-      </Menu>
-    </aside>
-    <main id="main" tabindex={-1}>
-      {p.above}
-      <Show when={!connected()}>
-        <p class="lost" role="status">
-          No connection to the gateway. This page tries again by itself.
-        </p>
-      </Show>
-      <Show when={me()?.demo}>
-        <p class="demo">Demo. Nothing reaches WhatsApp.</p>
-      </Show>
-      <Show
-        when={parts()[0] === 'n' && device()?.state !== 'logged_in' && (!device()?.jid || device()?.state === 'logged_out') && device()}
-      >
-        {(d) => (
+      </aside>
+      <main id="main" tabindex={-1}>
+        {p.above}
+        <Show when={!connected()}>
           <p class="lost" role="status">
-            {d().jid ? 'WhatsApp logged this number out.' : 'This number is not linked yet.'} Nothing goes out or comes in.{' '}
-            <Show when={may('manage')}>
-              <a href={href('link', d().id)}>{d().jid ? 'Link it again' : 'Link it now'}</a>
-            </Show>
+            No connection to the gateway. This page tries again by itself.
           </p>
-        )}
-      </Show>
-      <div class="screen">{p.children}</div>
-    </main>
-  </div>
-);
+        </Show>
+        <Show when={me()?.demo}>
+          <p class="demo">Demo. Nothing reaches WhatsApp.</p>
+        </Show>
+        <Show
+          when={parts()[0] === 'n' && device()?.state !== 'logged_in' && (!device()?.jid || device()?.state === 'logged_out') && device()}
+        >
+          {(d) => (
+            <p class="lost" role="status">
+              {d().jid ? 'WhatsApp logged this number out.' : 'This number is not linked yet.'} Nothing goes out or comes in.{' '}
+              <Show when={may('manage')}>
+                <a href={href('link', d().id)}>{d().jid ? 'Link it again' : 'Link it now'}</a>
+              </Show>
+            </p>
+          )}
+        </Show>
+        <div class="screen">{p.children}</div>
+      </main>
+    </div>
+  );
+};

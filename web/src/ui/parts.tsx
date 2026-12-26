@@ -123,19 +123,34 @@ export const copy = (text: string, what = 'Copied') =>
 /** A button that says when its work goes on, cannot be pressed twice, and shows what went wrong. */
 export const Act = (p: ParentProps<{ run: () => unknown; class?: string; icon?: IconName; disabled?: boolean; title?: string }>) => {
   const [busy, setBusy] = createSignal(false);
+  let button!: HTMLButtonElement;
   const press = async () => {
     if (busy()) return;
     setBusy(true);
+    // What the last try said is over.
+    setToasts((all) => all.filter((t) => !t.bad));
     try {
       await p.run();
     } catch (e) {
-      wrong(e);
+      const field = e instanceof Refusal && e.field && button.closest('dialog, .page')?.querySelector<HTMLElement>(`[name="${e.field}"]`);
+      if (field) {
+        field.dispatchEvent(new CustomEvent('missed', { detail: (e as Error).message, bubbles: true }));
+        field.focus();
+      } else wrong(e);
     } finally {
       setBusy(false);
     }
   };
   return (
-    <button type="button" class={`btn ${p.class ?? ''}`} onClick={press} disabled={p.disabled} aria-busy={busy()} title={p.title}>
+    <button
+      type="button"
+      ref={button}
+      class={`btn ${p.class ?? ''}`}
+      onClick={press}
+      disabled={p.disabled}
+      aria-busy={busy()}
+      title={p.title}
+    >
       <Show when={!busy()} fallback={<span class="busy" />}>
         <Show when={p.icon}>{(name) => <Icon name={name()} size={18} />}</Show>
       </Show>
@@ -234,25 +249,36 @@ export const Menu = (p: ParentProps<{ button: (open: () => boolean) => JSX.Eleme
   );
 };
 
-export const Field = (p: ParentProps<{ label: string; hint?: JSX.Element; wrong?: string | false }>) => (
-  // biome-ignore lint/a11y/noLabelWithoutControl: the field is what the caller puts inside.
-  <label class="field">
-    <span>{p.label}</span>
-    {p.children}
-    <Show
-      when={p.wrong}
-      fallback={
-        <Show when={p.hint}>
-          <span class="hint">{p.hint}</span>
-        </Show>
-      }
+export const Field = (p: ParentProps<{ label: string; hint?: JSX.Element; wrong?: string | false }>) => {
+  const [missed, setMissed] = createSignal('');
+  const mark = (e: Event, text: string) => {
+    setMissed(text);
+    (e.target as Element).setAttribute('aria-invalid', String(!!text));
+  };
+  return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: the field is what the caller puts inside.
+    <label
+      class="field"
+      ref={(box) => box.addEventListener('missed', (e) => mark(e, (e as CustomEvent<string>).detail))}
+      onInput={(e) => missed() && mark(e, '')}
     >
-      <span class="wrong" role="alert">
-        {p.wrong}
-      </span>
-    </Show>
-  </label>
-);
+      <span>{p.label}</span>
+      {p.children}
+      <Show
+        when={p.wrong || missed()}
+        fallback={
+          <Show when={p.hint}>
+            <span class="hint">{p.hint}</span>
+          </Show>
+        }
+      >
+        <span class="wrong" role="alert">
+          {p.wrong || missed()}
+        </span>
+      </Show>
+    </label>
+  );
+};
 export const Switch = (p: ParentProps<{ on: boolean; set: (on: boolean) => void; label: string; hint?: string; disabled?: boolean }>) => (
   <label class="switch">
     <span>

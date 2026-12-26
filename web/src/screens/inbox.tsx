@@ -2,12 +2,14 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { ask } from '../api';
+import { draft } from '../drafts';
 import { listen, onReturn, soon } from '../live';
 import { go, href, parts } from '../route';
 import { id, may } from '../state';
 import type { Chat, Message } from '../types';
+import { Line } from '../ui/content';
 import { Icon } from '../ui/icons';
-import { Empty, Face, Waiting, wrong } from '../ui/parts';
+import { Empty, Face, Mast, Waiting, wrong } from '../ui/parts';
 import { isGroup, kind, titleOf, when } from '../words';
 import { NewMessage } from './new';
 import { Thread } from './thread';
@@ -135,8 +137,22 @@ export const Inbox = () => {
                     </b>
                     <time class="num">{c.last_at ? when(c.last_at) : ''}</time>
                     <span class="cut quiet" dir="auto">
-                      {c.last_from_me ? 'You: ' : ''}
-                      {c.last_text || kind(c.last_kind) || 'No messages yet'}
+                      <Show
+                        when={c.id !== open() && draft(id(), c.id)}
+                        fallback={
+                          <>
+                            <Show when={c.last_state}>{(state) => <Mast state={state()} />}</Show>
+                            {c.last_from_me ? 'You: ' : ''}
+                            <Line text={c.last_text || kind(c.last_kind) || 'No messages yet'} />
+                          </>
+                        }
+                      >
+                        {(text) => (
+                          <>
+                            <b class="began">Draft:</b> {text()}
+                          </>
+                        )}
+                      </Show>
                     </span>
                     <span class="marks">
                       <Show when={c.pinned}>
