@@ -1,4 +1,4 @@
-import { call, follow, sandbox, type Answer, type Told } from './sandbox';
+import { call, follow, reason, sandbox, type Answer, type Told } from './sandbox';
 
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const SEND = '/v1/devices/{device}/messages/text';
@@ -29,7 +29,7 @@ class Tape {
 }
 
 function good(answer: Answer): Answer {
-  if (answer.status >= 300) throw new Error(answer.body?.message ?? `The gateway said ${answer.status}.`);
+  if (answer.status >= 300) throw new Error(reason(answer.body) ?? `The gateway said ${answer.status}.`);
   return answer;
 }
 const short = (id: string) => `${id.slice(0, 10)}…`;
@@ -102,7 +102,7 @@ const cases: Record<string, (tape: Tape) => Promise<string>> = {
         interval_seconds: 1,
       }),
     );
-    const marks = people.map(([phone, name]) => tape.row(`${name}  +${phone}`, 'waiting'));
+    const marks = people.map(([, name]) => tape.row(`${name}: Hi ${name}, we are closed on Friday.`, 'waiting'));
     const over = ['delivered', 'read', 'failed', 'skipped'];
     const list = await until(`/v1/devices/{device}/blasts/${made.body.id}/recipients`, (found) => {
       found.forEach((r: any, i: number) => (marks[i].textContent = r.status));

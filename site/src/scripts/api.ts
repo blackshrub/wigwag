@@ -53,7 +53,8 @@ async function fill(row: HTMLDetailsElement) {
   const inputs = op.in.map((f) => ({ f, box: make('input', { value: known[`${area}/${f.name}`] ?? f.sample ?? '', placeholder: f.about.slice(0, 60) }) }));
   const asks = op.query.slice(0, 12);
   const query = asks.length ? make('input', { placeholder: asks.map((f) => `${f.name}=`).join('&').slice(0, 60) }) : undefined;
-  const text = op.body ? make('textarea', { value: JSON.stringify(op.body, null, 2), spellcheck: false, rows: 6 }) : undefined;
+  const text = op.body ? make('textarea', { value: sessionStorage.getItem(`wigwag-body-${op.id}`) ?? JSON.stringify(op.body, null, 2), spellcheck: false, rows: 6 }) : undefined;
+  text?.addEventListener('input', () => sessionStorage.setItem(`wigwag-body-${op.id}`, text.value));
   const [answer, said, then] = [make('pre', { hidden: true }), make('output'), make('p', { className: 'then', hidden: true })];
   let turn = 0;
   const run = make('button', { type: 'button', className: 'go' }, 'Run');
@@ -134,14 +135,15 @@ function search() {
   const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
   let any = false;
   for (const section of sections) {
-    let some = false;
+    let some = 0;
     for (const row of section.querySelectorAll('details')) {
       const text = `${row.id.replaceAll('_', ' ')} ${row.querySelector('summary')!.textContent}`.toLowerCase();
       row.hidden = !words.every((w) => text.includes(w));
-      some ||= !row.hidden;
+      some += Number(!row.hidden);
     }
     section.hidden = !some;
-    any ||= some;
+    document.querySelector(`aside a[href="#${section.id}"] span`)!.textContent = String(some);
+    any ||= some > 0;
   }
   document.getElementById('none')!.hidden = any;
 }
@@ -159,6 +161,7 @@ function open() {
 addEventListener('hashchange', open);
 find.value = new URLSearchParams(location.search).get('find') ?? '';
 if (find.value) search();
+document.documentElement.classList.remove('finding');
 const first = document.querySelector<HTMLDetailsElement>('details.first')!;
 // On a wide screen one example is open from the start. A phone has no room for it.
 if (!open() && !find.value && matchMedia('(min-width: 861px)').matches) {

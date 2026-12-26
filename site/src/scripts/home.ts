@@ -1,4 +1,4 @@
-import { copy, curl, paint, visitor, type Told } from './sandbox';
+import { copy, curl, paint, reason, visitor, type Told } from './sandbox';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const form = get<HTMLFormElement>('send');
@@ -33,11 +33,11 @@ let answered = false;
 /** The time shown last. A story counts on the clock of the server, live steps on this one, and time never runs back. */
 let latest = 0;
 
-function raise(state: string, at: number, note?: string) {
+function raise(state: string, at: number) {
   const mark = stations.find((s) => s.dataset.state === state);
   if (!mark || mark.classList.contains('up')) return;
-  mark.classList.add(note ? 'no' : 'up');
-  mark.querySelector('time')!.textContent = note ?? span(at);
+  mark.classList.add('up');
+  mark.querySelector('time')!.textContent = span(at);
 }
 
 function say(words: string, bad = false, again?: ReturnType<typeof visitor>) {
@@ -60,6 +60,7 @@ function clear() {
   for (const s of stations) {
     s.classList.remove('up', 'no');
     s.querySelector('time')!.textContent = '';
+    if (s.dataset.state === 'accepted') s.querySelector('b')!.textContent = 'Accepted';
   }
   phone.dataset.face = 'idle';
   talk.replaceChildren();
@@ -166,10 +167,13 @@ async function send() {
     const at = Date.now();
     const answer = await line(to).call('POST', path, wire);
     if (signal.aborted) return;
-    if (answer.status >= 300) throw new Error(answer.body?.message ?? 'The gateway did not take it.');
+    get('took').textContent = `${answer.status} in ${answer.ms} ms`;
+    if (answer.status >= 300) {
+      get('answered').innerHTML = paint(answer.body);
+      throw new Error(reason(answer.body) ?? 'The gateway did not take it.');
+    }
     last = mine = { id: answer.body.id, to, name, words, at };
     sessionStorage.setItem(LAST, JSON.stringify(mine));
-    get('took').textContent = `${answer.status} in ${answer.ms} ms`;
     show(answer.body);
     reach('queued', answer.ms, {});
     early.splice(0).forEach(hear);
@@ -181,12 +185,14 @@ async function send() {
 }
 
 function failed(data: any) {
-  const reason: string = data.error ?? data.reason ?? data.error_code;
-  raise('accepted', 0, 'refused');
+  const why: string = data.error ?? data.reason ?? data.error_code;
+  const mark = stations.find((s) => s.dataset.state === 'accepted')!;
+  mark.classList.add('no');
+  mark.querySelector('b')!.textContent = 'Refused';
   const nobody = data.error_code === 'NOT_ON_WHATSAPP';
   get('none').textContent = nobody ? 'Nobody uses WhatsApp on this number.' : 'Nothing arrived here.';
   phone.dataset.face = 'none';
-  say(nobody ? reason : `${reason} Wigwag stops trying. The others here use a second number.`, true, nobody ? undefined : line(last!.to));
+  say(nobody ? why : 'WhatsApp will not let this number start new chats now, so Wigwag holds them back.', true, nobody ? undefined : line(last!.to));
 }
 
 /** After a reload, or back from another page: the same message, where it is now. */
@@ -231,5 +237,8 @@ get('copy').onclick = async () => {
 get('clock').textContent = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 // The sandbox is made at the first sign of interest, so that Send answers at once.
 for (const sign of ['pointerenter', 'focusin']) form.addEventListener(sign, () => void shop.sandbox().catch(() => {}), { once: true });
+// Without this script the form would only reload the page.
+button.disabled = false;
+delete button.dataset.loading;
 restore().catch(() => {});
 addEventListener('pageshow', (e) => e.persisted && restore().catch(() => {}));

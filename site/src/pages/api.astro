@@ -12,7 +12,7 @@ const total = areas.reduce((sum, [, list]) => sum + list.length, 0);
 const words = (text: string) => text.split('`');
 const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_', ' ');
 ---
-<Page title={`Wigwag API: ${total} operations you can run here`} about={`Every operation of the Wigwag WhatsApp gateway, with its fields and an example. Run any of them on your own sandbox, without an account.`} at="/api">
+<Page title={`Wigwag API: ${total} operations you can run here`} about={`Every operation of the Wigwag WhatsApp gateway, with its fields and an example. Run any of them on your own sandbox, without an account.`} at="/api" early="/find.js">
   <div class="wrap page">
     <aside>
       <label class="hidden" for="find">Search the operations</label>
@@ -28,6 +28,19 @@ const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_'
         <a href="/v1/openapi.json">the OpenAPI file</a>, and all but three of these are also
         tools for AI agents at <code>/mcp</code>. An agent sees only the ones its key may use.
       </p>
+      <div class="basics">
+        <div>
+          <h2>Your key</h2>
+          <p>Every request carries one. This page adds yours by itself. On your own server the first one is in <code>data/api-key</code>, and <code>POST /v1/keys</code> makes keys that may do less.</p>
+          <pre>Authorization: Bearer YOUR_KEY</pre>
+        </div>
+        <div>
+          <h2>When it says no</h2>
+          <p>A code for your program and a sentence for you. Add an <code>Idempotency-Key</code> header, and a request you repeat gets the first answer again.</p>
+          <pre>{`{"error": {"code": "DEVICE_NOT_ALLOWED",
+           "message": "This API key may not …"}}`}</pre>
+        </div>
+      </div>
       <p id="none" hidden>Nothing has that word. Try a shorter one, or look through the areas.</p>
       {areas.map(([area, list]) => (
         <section id={area}>
@@ -58,6 +71,10 @@ const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_'
   .page aside span { color: var(--mist); font-variant-numeric: tabular-nums; }
   .page h1 { font-size: clamp(2rem, 1.4rem + 2vw, 3rem); }
   .page .lead { max-width: 64ch; margin: 14px 0 8px; color: #dfe7f8; }
+  .finding .list { visibility: hidden; }
+  .page .basics { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 28px; }
+  .page .basics > div { min-width: 0; } .page .basics h2 { font-size: 1.125rem; } .page .basics p { margin: 6px 0 10px; font-size: 0.9375rem; line-height: 1.5; color: #cfd9f0; }
+  .page .basics pre { padding: 10px 14px; border-radius: 10px; background: #111f3a; font-size: 0.8125rem; }
   .page #none { margin-top: 32px; font-size: 1.125rem; }
   .page section { padding-top: 40px; content-visibility: auto; contain-intrinsic-size: auto 600px; }
   .page section h2 { margin-bottom: 10px; font-size: 1.5rem; }
@@ -86,6 +103,7 @@ const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_'
   .page .open pre { max-height: 380px; padding: 14px 16px; overflow: auto; border-radius: 12px; background: #111f3a; font-size: 0.8125rem; }
   @media (min-width: 861px) { .page .first { min-height: 885px; } }
   @media (max-width: 860px) {
+    .page .basics { grid-template-columns: minmax(0, 1fr); gap: 20px; }
     .page { grid-template-columns: minmax(0, 1fr); gap: 20px; padding-top: 16px; }
     .page aside { top: 60px; z-index: 2; margin-inline: -4px; background: var(--ink); max-height: none; padding-block: 8px; }
     .page aside nav { display: flex; overflow-x: auto; margin-top: 8px; } .page aside a { gap: 6px; padding: 8px 10px; white-space: nowrap; }

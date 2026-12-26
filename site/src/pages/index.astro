@@ -11,8 +11,8 @@ const people = [
   ['6281200000002', 'Ben', 'reads, stays silent'],
   ['6281200000100', 'Citra', 'leaves it unread'],
   ['6281200000200', 'Dimas', 'phone is off'],
-  ['6281200000463', 'Eka', 'refused, error 463'],
-  ['6281200000404', 'Old number', 'not on WhatsApp'],
+  ['6281200000463', 'Eka', 'refused by WhatsApp'],
+  ['6281200000404', 'Dewi', 'has no WhatsApp'],
 ];
 const stations = [
   ['queued', 'Queued', 'on disk', 62],
@@ -42,7 +42,7 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
           <div class="line">
             <label class="hidden" for="text">Message</label>
             <input id="text" name="text" value="Your order is ready." maxlength="200" required />
-            <button class="go">Send</button>
+            <button class="go" disabled data-loading>Send</button>
           </div>
           <p class="said" id="said" role="status">Press Send and watch the flags.</p>
         </form>
@@ -116,7 +116,8 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
   fieldset small { display: block; opacity: 0.82; }
   .line { display: flex; gap: 8px; margin-top: 12px; }
   #text { flex: 1; min-width: 0; min-height: 48px; padding: 0 14px; border: 1.5px solid #d8c39a; border-radius: 12px; background: #fffaf0; }
-  .said { margin-top: 12px; min-height: 1.5em; font-size: 0.9375rem; color: #4a5571; }
+  .go[data-loading] { opacity: 1; cursor: pointer; }
+  .said { margin-top: 12px; min-height: calc(3.1em + 12px); font-size: 0.9375rem; color: #4a5571; }
   .said :global(button) { padding: 6px 0; border: 0; background: none; color: var(--red-deep); font-weight: 700; text-decoration: underline; }
   .said:global(.no) { color: #a32413; }
 
@@ -170,6 +171,7 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
     .stage { grid-template-columns: minmax(0, 1fr); gap: 0; }
     .phone { position: absolute; right: 0; bottom: -196px; z-index: 0; display: none; }
     fieldset { grid-template-columns: 1fr 1fr; }
+    .said { min-height: calc(4.65em + 12px); }
     .hills { height: 250px; margin-top: 4px; }
     .near, .stations { height: 200px; } .far { height: 215px; }
     .mast { left: calc(50% - 9px); width: 62px; height: 66px; bottom: calc(200px - var(--y) * 0.833px - 4px); }
@@ -178,5 +180,12 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
     .tag b { font-size: 0.875rem; } .tag small { display: none; } .tag time { font-size: 0.75rem; }
     .wire .wrap { grid-template-columns: minmax(0, 1fr); }
     figure pre, #events { height: auto; min-height: 96px; max-height: 260px; }
+  }
+  /* Text made twice as large on a phone: the stations become a list. */
+  @media (max-width: 18em) {
+    fieldset { grid-template-columns: minmax(0, 1fr); } .line { flex-wrap: wrap; } #text { flex-basis: 100%; }
+    .hills { height: auto; margin: 0; padding: 20px; background: var(--ink); } .hills > svg, .mast, .bird { display: none; }
+    .stations { position: static; display: block; height: auto; } .tag { position: static; display: flex; gap: 12px; justify-content: space-between; }
+    .tag b, .tag time { font-size: 1rem; }
   }
 </style>

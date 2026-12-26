@@ -60,4 +60,5 @@ const last = field.rows.at(-1)!;
     .label { display: inline; }
     td:nth-child(2) small { font-size: 0.8125rem; }
   }
+  @media (max-width: 18em) { td:nth-child(2) { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 8px 0; text-align: left; } td span small { white-space: normal; } }
 </style>

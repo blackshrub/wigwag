@@ -2,6 +2,9 @@
 
 export interface Guest { device: string; key: string; expires_at: number }
 export interface Answer { status: number; ms: number; body: any }
+/** The words of a refusal. */
+export const reason = (body: any): string | undefined => body?.error?.message ?? body?.message;
+
 export interface Told { id: number | null; event: string; device: string; at: number; ids?: string[]; data: any }
 
 /** One pretend number of this visitor. Eka gets one of its own, because a refusal there holds back new chats. */
@@ -19,7 +22,7 @@ export function visitor(name = '') {
   async function enter(): Promise<Guest> {
     const answer = await fetch('/v1/guests', { method: 'POST' });
     const body = await answer.json().catch(() => undefined);
-    if (!answer.ok) throw new Error(body?.message ?? 'The sandbox does not answer. Try again in a minute.');
+    if (!answer.ok) throw new Error(reason(body) ?? 'The sandbox does not answer. Try again in a minute.');
     // The pretend phone links itself in a moment.
     for (let i = 0; i < 20; i++) {
       const seen = await fetch(`/v1/devices/${body.device}`, { headers: { authorization: `Bearer ${body.key}` } });
