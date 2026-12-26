@@ -120,6 +120,16 @@ fn cpu_seconds() -> f64 {
     ticks as f64 / rustix::param::clock_ticks_per_second() as f64
 }
 
+/// systemd and most shells give a program 1,024 open files, and every number, webhook and visitor takes some. The system
+/// lets a program raise that itself up to a second, much higher limit. Returns what holds now.
+pub fn more_open_files() -> Option<u64> {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    // Some systems refuse "as many as you like" here, and then the old limit stays.
+    let _ = setrlimit(Resource::Nofile, Rlimit { current: limit.maximum, maximum: limit.maximum });
+    getrlimit(Resource::Nofile).current
+}
+
 fn size_of(path: &Path) -> u64 {
     let Ok(facts) = path.symlink_metadata() else { return 0 };
     if !facts.is_dir() {
@@ -250,5 +260,16 @@ impl Metrics {
         let folders = s.folders.iter().map(|(name, size)| (format!("{{folder=\"{name}\"}}"), *size as f64));
         family("folder_bytes", "gauge", "Space used by the data.", folders.collect());
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limit_of_open_files_is_as_high_as_the_system_allows() {
+        let now = more_open_files();
+        assert_eq!(now, rustix::process::getrlimit(rustix::process::Resource::Nofile).maximum);
     }
 }

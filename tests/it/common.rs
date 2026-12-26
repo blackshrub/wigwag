@@ -29,6 +29,7 @@ impl Api {
     }
 
     pub async fn set(whatsapp: Arc<Fake>, wish: impl FnOnce(&mut Settings)) -> Self {
+        wigwag::health::more_open_files();
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings {
             owner_secrets: vec!["owner".into()],

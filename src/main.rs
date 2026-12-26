@@ -65,6 +65,7 @@ fn main() -> Result<()> {
         }
     }
     wigwag::settings::load(&wigwag::cli::data());
+    wigwag::health::more_open_files();
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let threads = env(&["WIGWAG_THREADS"]).map_or(Ok(cores.min(THREADS)), |v| v.parse())?;
     tokio::runtime::Builder::new_multi_thread().worker_threads(threads.max(1)).enable_all().build()?.block_on(run())
