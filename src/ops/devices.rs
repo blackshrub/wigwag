@@ -115,6 +115,22 @@ pub fn ops() -> Vec<Op> {
             |cx, _: Nothing| async move { cx.core.reconnect(&cx.device).await.map(|()| DONE) },
         ),
         op(
+            "devices.stop",
+            Post,
+            "/devices/{device}/stop",
+            Session,
+            "Close the connection and leave the device stopped, also after a restart. The number stays linked, and messages wait until it is started.",
+            |cx, _: Nothing| async move { cx.core.stop_device(&cx.device).await.map(|()| DONE) },
+        ),
+        op(
+            "devices.start",
+            Post,
+            "/devices/{device}/start",
+            Session,
+            "Connect a stopped device again.",
+            |cx, _: Nothing| async move { cx.core.start_device(&cx.device).await.map(|()| DONE) },
+        ),
+        op(
             "devices.proxy",
             Get,
             "/devices/{device}/proxy",

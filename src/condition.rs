@@ -110,6 +110,20 @@ struct Numbers {
     answered: i64,
     test: Option<SelfTest>,
     undelivered: i64,
+    now: Now,
+}
+
+/// What this process knows about the connection.
+#[derive(Default)]
+struct Now {
+    online: bool,
+    stopped: bool,
+    /// Why it is away.
+    why: Option<String>,
+    /// Another program uses the login, so nothing is tried any more.
+    gave_up: bool,
+    /// Until the next try.
+    minutes: i64,
 }
 
 fn read(c: &Connection, device: &str) -> rusqlite::Result<Numbers> {
@@ -122,7 +136,7 @@ fn read(c: &Connection, device: &str) -> rusqlite::Result<Numbers> {
     n.restricted = until.0.filter(|t| *t > at).map(|t| (t, until.1));
     let last = |event: &str| -> rusqlite::Result<Option<(i64, String)>> {
         c.prepare_cached(
-            "SELECT at, coalesce(json_extract(data, '$.reason'), '') FROM events
+            "SELECT at, coalesce(json_extract(data, '$.message'), '') FROM events
              WHERE device_id = ?1 AND event GLOB 'device.*' AND event = ?2 ORDER BY seq DESC LIMIT 1",
         )?
         .query_row([device, event], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -185,7 +199,7 @@ fn many(n: i64, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-fn facts(n: Numbers, online: bool, limit: Option<i64>) -> Vec<Fact> {
+fn facts(n: Numbers, limit: Option<i64>) -> Vec<Fact> {
     use Mood::{Attention, Good, Stopped};
     let mut all = Vec::new();
     let mut add = |about, state, text: String, next: Option<&'static str>, at| {
@@ -195,8 +209,8 @@ fn facts(n: Numbers, online: bool, limit: Option<i64>) -> Vec<Fact> {
         let (at, why) = n.logged_out.unwrap_or_default();
         let text = match (at, why.is_empty()) {
             (0, _) => "No phone is linked yet.".into(),
-            (_, true) => "WhatsApp ended the link with the phone.".into(),
-            (_, false) => format!("WhatsApp ended the link with the phone: {why}."),
+            (_, true) => "The link with the phone ended.".into(),
+            (_, false) => format!("The link with the phone ended. {why}"),
         };
         add(
             "connection",
@@ -207,9 +221,19 @@ fn facts(n: Numbers, online: bool, limit: Option<i64>) -> Vec<Fact> {
         );
         return all;
     }
-    if !online {
+    if n.now.stopped {
+        let next = "Start it when it should work again. What waits is sent then.";
+        add("connection", Stopped, "Somebody stopped this device.".into(), Some(next), n.lost_at);
+    } else if n.now.gave_up {
+        let text = "Another program uses the login of this device, and WhatsApp allows one at a time.".into();
+        let next = "Stop the other program, such as an old server or a copy of this data folder. Then connect this device again.";
+        add("connection", Stopped, text, Some(next), n.lost_at);
+    } else if !n.now.online {
         let next = "Look whether this server reaches the internet, and the number's proxy when it has one. It connects again by itself.";
-        add("connection", Stopped, "Not connected to WhatsApp.".into(), Some(next), n.lost_at);
+        let why = n.now.why.map(|w| format!(" {w}")).unwrap_or_default();
+        let soon = many(n.now.minutes.max(1), "minute");
+        let text = format!("Not connected to WhatsApp.{why} The next try is within {soon}.");
+        add("connection", Stopped, text, Some(next), n.lost_at);
     } else if n.drops >= 5 {
         let text = format!("Connected, but the connection was lost {} in the last day.", many(n.drops, "time"));
         add(
@@ -309,12 +333,22 @@ enum Heard {
 
 impl Core {
     pub async fn condition(&self, device: &str) -> Result<Condition, ApiError> {
-        self.line(device)?;
+        let line = self.line(device)?;
         let own = self.device_settings(device)?.new_chats_per_day.or(self.settings.new_chats_per_day);
         let row = device.to_owned();
-        let numbers = self.store.read(move |c| read(c, &row)).await?;
+        let mut numbers = self.store.read(move |c| read(c, &row)).await?;
+        numbers.now = {
+            let away = line.away.lock();
+            Now {
+                online: self.is_online(device),
+                stopped: line.stopped.load(Ordering::Relaxed),
+                why: away.why.clone(),
+                gave_up: away.gave_up(),
+                minutes: away.minutes(),
+            }
+        };
         let limit = rules::daily_limit(own, numbers.linked_at, now());
-        let facts = facts(numbers, self.is_online(device), limit);
+        let facts = facts(numbers, limit);
         let state = facts.iter().map(|f| f.state).max().unwrap_or(Mood::Good);
         let worst = facts.iter().find(|f| f.state == state).filter(|_| state != Mood::Good);
         let (summary, next) = worst.map_or(("Works. Nothing needs you.".into(), None), |f| (f.text.clone(), f.next));
@@ -447,6 +481,8 @@ impl Core {
 
     /// One look at every number, as the timer does it.
     pub async fn look_after(self: &Arc<Self>) -> anyhow::Result<()> {
+        self.bring_back().await?;
+        self.show_use();
         for device in self.silent().await? {
             let core = self.clone();
             tokio::spawn(async move {

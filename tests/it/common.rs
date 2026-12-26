@@ -10,6 +10,17 @@ use wigwag::engine::fake::Fake;
 use wigwag::http::router;
 use wigwag::store::Store;
 
+/// What a gateway of these tests is set to.
+pub fn settings() -> Settings {
+    Settings {
+        owner_secrets: vec!["owner".into()],
+        new_chats_per_minute: 100,
+        answer_within: 30,
+        media_hosts: vec!["127.0.0.1".into()],
+        ..Default::default()
+    }
+}
+
 pub struct Api {
     pub base: String,
     pub http: reqwest::Client,
@@ -31,13 +42,7 @@ impl Api {
     pub async fn set(whatsapp: Arc<Fake>, wish: impl FnOnce(&mut Settings)) -> Self {
         wigwag::health::more_open_files();
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings {
-            owner_secrets: vec!["owner".into()],
-            new_chats_per_minute: 100,
-            answer_within: 30,
-            media_hosts: vec!["127.0.0.1".into()],
-            ..Default::default()
-        };
+        let mut settings = settings();
         wish(&mut settings);
         let store = Store::open(&dir.path().join("wigwag.db")).unwrap();
         let core = Core::start(store, whatsapp.clone(), settings).await.unwrap();

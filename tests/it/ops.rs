@@ -290,6 +290,10 @@ async fn wrong_input_names_the_field() {
     let (status, answer) = api.ask("owner", "POST", send, json!({ "to": "6281234567890", "txt": "x" })).await;
     assert_eq!(status, 400);
     assert!(answer["error"]["message"].as_str().unwrap().contains("txt"), "{answer}");
+    let settings = "/v1/devices/shop/settings";
+    let (status, answer) = api.ask("owner", "PATCH", settings, json!({ "new_chats_per_day": -5 })).await;
+    assert_eq!(status, 400);
+    assert!(answer["error"]["message"].as_str().unwrap().starts_with("new_chats_per_day: "), "{answer}");
 }
 
 #[tokio::test]
@@ -340,7 +344,7 @@ async fn the_description_and_the_tools_list_every_operation() {
         assert!(tool["inputSchema"].get("oneOf").is_none(), "{}", tool["name"]);
     }
     let (_, few) = api.ask("owner", "POST", "/mcp?areas=devices", rpc("tools/list", json!({}))).await;
-    assert!(few["result"]["tools"].as_array().unwrap().len() < 20);
+    assert!(few["result"]["tools"].as_array().unwrap().len() < 25);
     let create = rpc("tools/call", json!({ "name": "devices_create", "arguments": { "id": "shop" } }));
     let (_, made) = api.ask("owner", "POST", "/mcp", create).await;
     assert_eq!(made["result"]["structuredContent"]["id"], "shop");
@@ -399,4 +403,15 @@ async fn a_path_goes_in_front_of_every_address() {
     assert!(picture.starts_with("/whatsapp/statics/qrcode/"), "{scan}");
     let origin = api.base.trim_end_matches("/whatsapp");
     assert_eq!(api.http.get(format!("{origin}{picture}")).send().await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn a_key_ends_on_its_day() {
+    let mut api = Api::start().await;
+    let now = wigwag::core::now();
+    for (ends, answer) in [(now - 1, 401), (now + 60, 200)] {
+        let new = json!({ "name": "Guest", "permissions": ["read"], "expires_at": ends });
+        let secret = api.call("keys.create", new).await["secret"].as_str().unwrap().to_owned();
+        assert_eq!(api.ask(&secret, "GET", "/v1/devices", Value::Null).await.0, answer);
+    }
 }

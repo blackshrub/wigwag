@@ -2,6 +2,7 @@
 #![recursion_limit = "512"]
 
 pub mod access;
+mod away;
 pub mod backup;
 pub mod blast;
 pub mod bucket;

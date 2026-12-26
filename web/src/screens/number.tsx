@@ -91,12 +91,17 @@ export const NumberScreen = () => (
                   </a>
                 }
               >
-                <Act
-                  icon="again"
-                  run={async () => (await ask('POST /devices/{device}/reconnect', { device: d.id }), tell('Connecting again.'))}
-                >
-                  Connect again
+                <Act icon="again" run={async () => (await ask('POST /devices/{device}/reconnect', { device: d.id }), tell('Connecting.'))}>
+                  {d.state === 'stopped' ? 'Start' : 'Connect again'}
                 </Act>
+                <Show when={d.state !== 'stopped'}>
+                  <Act
+                    icon="stop"
+                    run={async () => (await ask('POST /devices/{device}/stop', { device: d.id }), tell('Stopped. Messages wait here.'))}
+                  >
+                    Stop
+                  </Act>
+                </Show>
                 <Act icon="out" class="no" run={leave}>
                   Log out
                 </Act>

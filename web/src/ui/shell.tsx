@@ -15,6 +15,7 @@ export const doing = (d: Device): { text: string; kind: 'good' | 'ask' | 'bad' |
     return { text: `No new chats until ${clock(d.restricted_until)}`, kind: 'ask' };
   if (d.state === 'logged_in') return { text: 'Connected', kind: 'good' };
   if (!d.jid) return { text: 'Not linked yet', kind: 'ask' };
+  if (d.state === 'stopped') return { text: 'Stopped', kind: '' };
   return { text: d.state === 'logged_out' ? 'Logged out' : 'Connecting', kind: d.state === 'logged_out' ? 'bad' : 'ask' };
 };
 export const nameOf = (d: Device) => d.name || d.id;

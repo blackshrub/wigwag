@@ -6,12 +6,15 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::core::{ApiError, now};
+use crate::ops::types::Presence;
 use crate::ops::types::*;
 use crate::ops::whatsapp::{Action, ChannelLiveFor, RawMessage};
 use crate::ops::{DONE, Done};
 
 #[derive(Default)]
 pub struct World {
+    /// Every time a number showed itself as online or offline.
+    pub presence: Vec<(String, bool)>,
     next: u64,
     groups: BTreeMap<String, Group>,
     invites: BTreeMap<String, String>,
@@ -336,6 +339,10 @@ impl World {
             }
             A::ProfileSetPicture(a) => {
                 self.pictures.insert(me.into(), a.picture.id.unwrap_or_default());
+                Ok(DONE)
+            }
+            A::ProfilePresence(a) => {
+                self.presence.push((me.into(), matches!(a.presence, Presence::Online)));
                 Ok(DONE)
             }
             A::ProfileRemovePicture(_) => {

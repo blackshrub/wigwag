@@ -38,7 +38,9 @@ use super::moved::{Adopted, Keys};
 use super::voice::{self, Offers};
 use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Proxy, Sealed, SendFailure, Sink, Talk, Wires};
 
-const WATCHED: [EventKind; 41] = [
+const WATCHED: [EventKind; 43] = [
+    EventKind::StreamReplaced,
+    EventKind::ConnectFailure,
     EventKind::SelfPushNameUpdated,
     EventKind::PictureUpdate,
     EventKind::UserAboutUpdate,
@@ -309,7 +311,9 @@ fn translate(event: &Event, client: &Client) -> Option<LinkEvent> {
         Event::Connected(_) => {
             LinkEvent::Online { jid: client.pn()?.to_non_ad().to_string(), name: client.push_name() }
         }
-        Event::Disconnected(d) => LinkEvent::Offline { reason: format!("{:?}", d.reason) },
+        Event::Disconnected(d) => LinkEvent::Offline { reason: d.reason.to_string() },
+        Event::StreamReplaced(_) => LinkEvent::Replaced,
+        Event::ConnectFailure(f) => LinkEvent::Refused { code: f.reason.code(), said: f.message.clone() },
         Event::LoggedOut(l) => {
             LinkEvent::LoggedOut { reason: format!("{:?}", l.reason), code: l.reason.code(), on_connect: l.on_connect }
         }
@@ -542,6 +546,12 @@ impl Link for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Proxies and routers forget a connection that says nothing, many of them after a minute.
+    #[test]
+    fn a_quiet_connection_gives_a_sign_of_life_twice_a_minute() {
+        assert!(whatsapp_rust::wacore::protocol::keepalive::KEEP_ALIVE_INTERVAL_MAX.as_secs() <= 30);
+    }
 
     /// The phone goes silent for new messages while a linked device shows itself as online.
     #[tokio::test]

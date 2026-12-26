@@ -722,7 +722,7 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
         .prepare_cached("SELECT coalesce(restricted_until, 0) > ?2, linked_at FROM devices WHERE id = ?1")?
         .query_row(params![device, at], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let own = rules::settings(c, device)?;
-    let per_minute = own.new_chats_per_minute.unwrap_or(settings.new_chats_per_minute);
+    let per_minute = Some(own.new_chats_per_minute.unwrap_or(settings.new_chats_per_minute)).filter(|n| *n > 0);
     let per_day = rules::daily_limit(own.new_chats_per_day.or(settings.new_chats_per_day), linked_at, at);
     let (mut new_chats, mut today): (i64, i64) = c
         .prepare_cached(
@@ -764,7 +764,9 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
             Plan::GiveUp(due.out.id)
         } else if is_new && blocked {
             Plan::Refuse(due.out.id)
-        } else if is_new && due.attempts == 0 && (new_chats >= per_minute || per_day.is_some_and(|most| today >= most))
+        } else if is_new
+            && due.attempts == 0
+            && (per_minute.is_some_and(|most| new_chats >= most) || per_day.is_some_and(|most| today >= most))
         {
             // The caller sees why it waits.
             let (wait, code, why) = if per_day.is_some_and(|most| today >= most) {

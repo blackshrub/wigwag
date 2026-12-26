@@ -64,6 +64,13 @@ pub enum LinkEvent {
         /// WhatsApp said so when this device tried to connect, not while it was online.
         on_connect: bool,
     },
+    /// Another connection with the same login took the place of this one.
+    Replaced,
+    /// WhatsApp did not let this number in, and gave this number for the reason. The link itself still counts.
+    Refused {
+        code: i32,
+        said: Option<String>,
+    },
     /// WhatsApp does not let this number connect for a while.
     Banned {
         code: i32,

@@ -1,6 +1,7 @@
 //! All tests in one program, because linking is the slow part of building them.
 
 mod automation;
+mod away;
 mod backup;
 mod bucket;
 mod calls;

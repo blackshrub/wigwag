@@ -310,9 +310,43 @@ fn devices() -> Vec<Op> {
             "/devices",
             Read,
             "List the devices and how each one is doing.",
-            |cx, _: Nothing| async move {
-                let all = cx.core.devices().await?;
-                Ok(all.into_iter().filter(|d| cx.caller.may_use(&d.id).is_ok()).collect::<Vec<Device>>())
+            |cx, i: FindDevices| async move {
+                let word = i.search.unwrap_or_default().trim().to_lowercase();
+                let named = |d: &Device| {
+                    let all = [Some(&d.id), d.name.as_ref(), d.jid.as_ref()];
+                    all.into_iter().flatten().any(|text| text.to_lowercase().contains(&word))
+                };
+                let fits = |d: &Device| cx.caller.may_use(&d.id).is_ok() && named(d);
+                let all = cx.core.devices().await?.into_iter();
+                Ok(all.filter(|d| fits(d) && i.state.as_ref().is_none_or(|s| s == d.state)).collect::<Vec<Device>>())
+            },
+        ),
+        op(
+            "devices.stop_many",
+            Post,
+            "/devices/stop",
+            Session,
+            "Stop several devices in one step. They stay linked, and messages wait until they are started.",
+            |cx, i: Several| async move {
+                let mut all = Vec::new();
+                for id in several(&cx, i).await? {
+                    all.push(Switched::from(cx.core.stop_device(&id).await, id));
+                }
+                Ok(all)
+            },
+        ),
+        op(
+            "devices.start_many",
+            Post,
+            "/devices/start",
+            Session,
+            "Start several devices in one step, one after another.",
+            |cx, i: Several| async move {
+                let mut all = Vec::new();
+                for id in several(&cx, i).await? {
+                    all.push(Switched::from(cx.core.start_device(&id).await, id));
+                }
+                Ok(all)
             },
         ),
         op(
@@ -380,6 +414,47 @@ fn devices() -> Vec<Op> {
             |cx, _: Nothing| async move { cx.core.logout(&cx.device).await.map(unlinked) },
         ),
     ]
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Several {
+    /// The ids. Leave it out for every device that this key may use.
+    devices: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Switched {
+    id: String,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl Switched {
+    fn from(result: Result<(), ApiError>, id: String) -> Self {
+        let error = result.err().map(|e| e.message);
+        Self { id, ok: error.is_none(), error }
+    }
+}
+
+/// One that this key may not use refuses the whole request, before anything happens.
+async fn several(cx: &Context, i: Several) -> Result<Vec<String>, ApiError> {
+    if let Some(ids) = i.devices {
+        ids.iter().try_for_each(|id| cx.caller.may_use(id))?;
+        return Ok(ids);
+    }
+    let all = cx.core.devices().await?.into_iter();
+    Ok(all.filter(|d| d.jid.is_some() && cx.caller.may_use(&d.id).is_ok()).map(|d| d.id).collect())
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FindDevices {
+    /// A part of the id, the name or the number.
+    search: Option<String>,
+    /// Such as `logged_in` or `disconnected`.
+    state: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

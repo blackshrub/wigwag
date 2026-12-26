@@ -72,6 +72,15 @@ pub struct Fake {
     /// How long an upload takes, in milliseconds.
     pub upload_ms: Arc<AtomicU64>,
     sinks: Arc<Mutex<HashMap<String, Arc<dyn Sink>>>>,
+    /// The phone behind each device. It is the same one when the device is linked again.
+    phones: Mutex<HashMap<String, String>>,
+    /// The keys each device used last, and those that WhatsApp takes no more.
+    used: Mutex<HashMap<String, i32>>,
+    dead: Arc<Mutex<HashSet<i32>>>,
+    /// How many connections were opened for each device.
+    pub opened: Arc<Mutex<HashMap<String, u32>>>,
+    /// WhatsApp cannot be reached, as when the network is down.
+    pub away: AtomicBool,
     /// Numbers that were linked before they came here.
     moved: Mutex<HashMap<i32, (String, String)>>,
     /// What breaks Wigwag: a chat it writes to, a poll whose vote it opens, or the word `act`.
@@ -103,6 +112,23 @@ impl Fake {
         }
     }
 
+    /// What the current connection of a device tells its news to.
+    pub fn ear(&self, device: &str) -> Arc<dyn Sink> {
+        self.sinks.lock()[device].clone()
+    }
+
+    /// The next code of a device is scanned with another phone.
+    pub fn hand_over(&self, device: &str, jid: &str) {
+        self.phones.lock().insert(device.into(), jid.into());
+    }
+
+    /// From now on "WhatsApp" refuses the keys this device uses, as it does after a goodbye.
+    pub fn kill(&self, device: &str) {
+        if let Some(session) = self.used.lock().get(device) {
+            self.dead.lock().insert(*session);
+        }
+    }
+
     /// The other side of a call hangs up.
     pub fn hang_up(&self, call: &str) {
         if let Some(peer) = self.peers.lock().remove(call) {
@@ -121,6 +147,8 @@ impl Fake {
 }
 
 struct FakeLink {
+    session: i32,
+    dead: Arc<Mutex<HashSet<i32>>>,
     lively: bool,
     device: String,
     jid: String,
@@ -206,7 +234,7 @@ impl Engine for Fake {
     }
 
     async fn reach(&self, proxy: Option<&Proxy>) -> Reach {
-        let refused = proxy.is_some_and(|p| p.whole().contains("unreachable"));
+        let refused = proxy.is_some_and(|p| p.whole().contains("unreachable")) || self.away.load(Ordering::Relaxed);
         let error = refused.then(|| "connection refused".to_owned());
         Reach { reachable: !refused, status: (!refused).then_some(200), took_ms: 1, error }
     }
@@ -221,12 +249,18 @@ impl Engine for Fake {
     ) -> Result<Arc<dyn Link>> {
         let known = self.moved.lock().get(&session).cloned();
         let scan = known.is_none();
-        let (jid, name) = known.unwrap_or_else(|| (format!("628{session:09}@s.whatsapp.net"), "Demo".to_owned()));
+        *self.opened.lock().entry(device.into()).or_default() += 1;
+        let own = format!("628{session:09}@s.whatsapp.net");
+        let own = self.phones.lock().entry(device.into()).or_insert(own).clone();
+        let (jid, name) = known.unwrap_or_else(|| (own, "Demo".to_owned()));
         let world = match self.lively {
             true => self.worlds.lock().entry(device.into()).or_default().clone(),
             false => self.world.clone(),
         };
+        self.used.lock().insert(device.into(), session);
         let link = Arc::new(FakeLink {
+            session,
+            dead: self.dead.clone(),
             lively: self.lively,
             device: device.into(),
             jid: jid.clone(),
@@ -243,9 +277,14 @@ impl Engine for Fake {
         self.shown.lock().insert(device.into(), shown.into());
         let device = device.to_owned();
         let outdated = self.outdated.load(Ordering::Relaxed);
+        let dead = self.dead.lock().contains(&session);
         tokio::spawn(async move {
             if outdated {
                 return sink.event(&device, LinkEvent::Outdated).await;
+            }
+            if dead {
+                let gone = LinkEvent::LoggedOut { reason: "LoggedOut".into(), code: 401, on_connect: true };
+                return sink.event(&device, gone).await;
             }
             if scan {
                 let code = format!("wigwag-demo-{session}");
@@ -453,6 +492,7 @@ impl Link for FakeLink {
     }
 
     async fn logout(&self) -> bool {
+        self.dead.lock().insert(self.session);
         !self.lose_answers.load(Ordering::Relaxed)
     }
     async fn stop(&self) {}

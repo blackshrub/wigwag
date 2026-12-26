@@ -79,8 +79,9 @@ async fn prometheus(ask: Ask) -> Answer {
 
 fn as_gowa(d: &Value) -> Value {
     let jid = word(&d["jid"]);
+    let state = if d["state"] == "stopped" { "disconnected" } else { word(&d["state"]) };
     json!({
-        "id": d["id"], "phone_number": jid.split('@').next(), "display_name": word(&d["name"]), "state": d["state"],
+        "id": d["id"], "phone_number": jid.split('@').next(), "display_name": word(&d["name"]), "state": state,
         "jid": jid, "created_at": time(&d["created_at"]), "sender_ref": super::sender_ref(d),
     })
 }

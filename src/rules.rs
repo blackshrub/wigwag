@@ -43,7 +43,7 @@ pub struct DeviceSettings {
     pub reject_calls: bool,
     /// Sent to the caller after a declined call.
     pub reject_call_reply: Option<String>,
-    /// New chats this device may start per minute. The server's setting counts when left out.
+    /// New chats this device may start per minute. The server's setting counts when left out. 0 means no limit.
     pub new_chats_per_minute: Option<i64>,
     /// New chats this device may start per day. When left out it grows with the age of the link: 20 on the first day,
     /// no limit after a month. 0 means no limit.
@@ -51,6 +51,11 @@ pub struct DeviceSettings {
     /// Every so many hours the number sends a message to itself, which deletes itself again. When WhatsApp does not
     /// answer it, the connection is opened anew. 0 means never.
     pub self_test_hours: u32,
+    /// Show this number as online all the time. Its phone stays silent for new messages then.
+    pub show_online: bool,
+    /// Seconds a number may be away before `device.disconnected` tells your programs. A cut that ends sooner stays quiet.
+    /// 0 tells every cut at once.
+    pub tell_offline_after: u32,
     /// The name your phone shows for Wigwag under Linked devices. It counts the next time the number is linked.
     pub name_on_phone: Option<String>,
     /// Let another number take over this device with its chats and history. Without it, Wigwag unlinks the other number again,
@@ -73,6 +78,8 @@ impl Default for DeviceSettings {
             new_chats_per_minute: None,
             new_chats_per_day: None,
             self_test_hours: 0,
+            show_online: false,
+            tell_offline_after: 0,
             name_on_phone: None,
             allow_other_number: false,
         }
@@ -298,16 +305,31 @@ impl Core {
         if new.name_on_phone.as_ref().is_some_and(|n| n.trim().is_empty() || n.chars().count() > 40) {
             return Err(ApiError::new(400, "VALIDATION_ERROR", "name_on_phone: 1 to 40 characters."));
         }
-        let renamed = self.device_settings(device)?.name_on_phone != new.name_on_phone;
-        let text = serde_json::to_string(&new).map_err(anyhow::Error::from)?;
-        let row = device.to_owned();
-        self.store.write(move |c| c.execute("UPDATE devices SET settings = ?2 WHERE id = ?1", [row, text])).await?;
+        for (name, most) in
+            [("new_chats_per_minute", new.new_chats_per_minute), ("new_chats_per_day", new.new_chats_per_day)]
+        {
+            if most.is_some_and(|n| n < 0) {
+                return Err(ApiError::new(400, "VALIDATION_ERROR", format!("{name}: 0 or more. 0 means no limit.")));
+            }
+        }
+        let old = self.device_settings(device)?;
+        let renamed = old.name_on_phone != new.name_on_phone;
+        self.keep_settings(device, &new).await?;
         line.wake.notify_one();
+        if old.show_online != new.show_online && self.is_online(device) {
+            self.appear(device, new.show_online).await?;
+        }
         // A code that waits for its scan carries the old name.
         if renamed && line.qr.lock().is_some() {
             self.reconnect(device).await?;
         }
         Ok(new)
+    }
+
+    pub(crate) async fn keep_settings(&self, device: &str, new: &DeviceSettings) -> anyhow::Result<()> {
+        let (row, text) = (device.to_owned(), serde_json::to_string(new)?);
+        self.store.write(move |c| c.execute("UPDATE devices SET settings = ?2 WHERE id = ?1", [row, text])).await?;
+        Ok(())
     }
 
     pub fn rules(&self, device: &str) -> Result<Vec<Rule>, ApiError> {

@@ -1,5 +1,6 @@
 //! Carries out the operations of `ops::whatsapp` on a linked device.
 
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -461,8 +462,9 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
     let channels = client.newsletter();
     let chats = client.chat_actions();
     let done = |()| answer(DONE);
-    match action {
-        A::GroupList(a) => {
+    // One future for each. Together in one they made the compiler work for minutes.
+    let work: Pin<Box<dyn Future<Output = Answer> + Send + '_>> = match action {
+        A::GroupList(a) => Box::pin(async move {
             let list = groups.list_participating().await.map_err(failed)?;
             let mut all: Vec<_> = list.iter().map(overview).collect();
             if a.details {
@@ -477,28 +479,36 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 }
             }
             answer(all)
-        }
-        A::GroupCreate(a) => {
+        }),
+        A::GroupCreate(a) => Box::pin(async move {
             let people = jids(&a.participants)?.into_iter().map(wire::GroupParticipantOptions::new).collect();
             let mut options = wire::GroupCreateOptions::new(a.name).with_participants(people);
             options.ephemeral_expiration = a.disappearing_seconds;
             options.linked_parent = a.community.map(|c| jid(&c.0)).transpose()?;
             options.description = a.description.map(wire::GroupDescription::new).transpose().map_err(failed)?;
             answer(group(&groups.create_group(options).await.map_err(failed)?.metadata))
+        }),
+        A::GroupGet(a) => {
+            Box::pin(async move { answer(group(&groups.fetch_metadata(&jid(&a.group.0)?).await.map_err(failed)?)) })
         }
-        A::GroupGet(a) => answer(group(&groups.fetch_metadata(&jid(&a.group.0)?).await.map_err(failed)?)),
-        A::GroupPreview(a) => answer(group(&groups.get_invite_info(code_of(&a.invite)).await.map_err(failed)?)),
-        A::GroupJoin(a) => joined(groups.join_with_invite_code(code_of(&a.invite)).await.map_err(failed)?),
-        A::GroupJoinPrivate(a) => {
+        A::GroupPreview(a) => {
+            Box::pin(async move { answer(group(&groups.get_invite_info(code_of(&a.invite)).await.map_err(failed)?)) })
+        }
+        A::GroupJoin(a) => {
+            Box::pin(async move { joined(groups.join_with_invite_code(code_of(&a.invite)).await.map_err(failed)?) })
+        }
+        A::GroupJoinPrivate(a) => Box::pin(async move {
             let (group, admin) = (jid(&a.group.0)?, jid(&a.admin.0)?);
             joined(groups.join_with_invite_v4(group, &a.code, a.expires_at, admin).await.map_err(failed)?)
+        }),
+        A::GroupLeave(a) => {
+            Box::pin(async move { groups.leave(jid(&a.group.0)?).await.map_err(failed).and_then(done) })
         }
-        A::GroupLeave(a) => groups.leave(jid(&a.group.0)?).await.map_err(failed).and_then(done),
-        A::GroupRename(a) => {
+        A::GroupRename(a) => Box::pin(async move {
             let name = wire::GroupSubject::new(a.name).map_err(failed)?;
             groups.set_subject(jid(&a.group.0)?, name).await.map_err(failed).and_then(done)
-        }
-        A::GroupDescribe(a) => {
+        }),
+        A::GroupDescribe(a) => Box::pin(async move {
             let description = Some(a.description).filter(|d| !d.is_empty());
             let description = description.map(wire::GroupDescription::new).transpose().map_err(failed)?;
             let group = jid(&a.group.0)?;
@@ -507,83 +517,85 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 .await
                 .map_err(failed)
                 .and_then(done)
-        }
-        A::GroupPicture(a) => {
+        }),
+        A::GroupPicture(a) => Box::pin(async move {
             let group = jid(&a.group.0)?;
             let target =
                 if a.community { ProfilePictureTarget::Community(&group) } else { ProfilePictureTarget::Group(&group) };
             picture(client, target, a.small).await
-        }
-        A::GroupSetPicture(a) => {
+        }),
+        A::GroupSetPicture(a) => Box::pin(async move {
             groups.set_profile_picture(jid(&a.group.0)?, bytes(&a.picture).await?).await.map_err(failed)?;
             answer(DONE)
-        }
-        A::GroupRemovePicture(a) => {
+        }),
+        A::GroupRemovePicture(a) => Box::pin(async move {
             groups.remove_profile_picture(jid(&a.group.0)?).await.map_err(failed)?;
             answer(DONE)
-        }
-        A::GroupAdd(a) => {
+        }),
+        A::GroupAdd(a) => Box::pin(async move {
             changes(groups.add_participants(jid(&a.group.0)?, &jids(&a.participants)?).await.map_err(failed)?)
-        }
-        A::GroupRemove(a) => {
+        }),
+        A::GroupRemove(a) => Box::pin(async move {
             changes(groups.remove_participants(jid(&a.group.0)?, &jids(&a.participants)?).await.map_err(failed)?)
-        }
-        A::GroupPromote(a) => {
+        }),
+        A::GroupPromote(a) => Box::pin(async move {
             changes(groups.promote_participants(jid(&a.group.0)?, &jids(&a.participants)?).await.map_err(failed)?)
-        }
-        A::GroupDemote(a) => {
+        }),
+        A::GroupDemote(a) => Box::pin(async move {
             changes(groups.demote_participants(jid(&a.group.0)?, &jids(&a.participants)?).await.map_err(failed)?)
-        }
-        A::GroupRequests(a) => {
+        }),
+        A::GroupRequests(a) => Box::pin(async move {
             let list = groups.get_membership_requests(jid(&a.group.0)?).await.map_err(failed)?;
             answer(
                 list.iter()
                     .map(|r| t::JoinRequest { id: text(&r.jid), requested_at: r.request_time })
                     .collect::<Vec<_>>(),
             )
-        }
-        A::GroupApprove(a) => {
+        }),
+        A::GroupApprove(a) => Box::pin(async move {
             let people = jids(&a.participants)?;
             changes(groups.approve_membership_requests(jid(&a.group.0)?, &people).await.map_err(failed)?)
-        }
-        A::GroupReject(a) => {
+        }),
+        A::GroupReject(a) => Box::pin(async move {
             let people = jids(&a.participants)?;
             changes(groups.reject_membership_requests(jid(&a.group.0)?, &people).await.map_err(failed)?)
-        }
-        A::GroupInvite(a) => {
+        }),
+        A::GroupInvite(a) => Box::pin(async move {
             answer(t::Invite { link: groups.get_invite_link(jid(&a.group.0)?, false).await.map_err(failed)? })
-        }
-        A::GroupResetInvite(a) => {
+        }),
+        A::GroupResetInvite(a) => Box::pin(async move {
             answer(t::Invite { link: groups.get_invite_link(jid(&a.group.0)?, true).await.map_err(failed)? })
-        }
-        A::GroupSettings(a) => group_settings(client, a).await,
-        A::GroupMemberLabel(a) => {
+        }),
+        A::GroupSettings(a) => Box::pin(async move { group_settings(client, a).await }),
+        A::GroupMemberLabel(a) => Box::pin(async move {
             groups.update_member_label(jid(&a.group.0)?, a.label).await.map_err(failed).and_then(done)
-        }
-        A::GroupReports(a) => {
+        }),
+        A::GroupReports(a) => Box::pin(async move {
             let found = groups.get_reported_messages(jid(&a.group.0)?).await.map_err(failed)?;
             let list = found.reports.iter().map(|r| t::Report {
                 message_id: r.message_id.clone(),
                 reporters: r.reporters.iter().map(|p| text(&p.jid)).collect(),
             });
             answer(list.collect::<Vec<_>>())
-        }
-        A::GroupReport(a) => {
+        }),
+        A::GroupReport(a) => Box::pin(async move {
             groups.report_messages_to_admins(jid(&a.group.0)?, &a.message_ids).await.map_err(failed).and_then(done)
-        }
+        }),
 
-        A::CommunityList(_) => {
+        A::CommunityList(_) => Box::pin(async move {
             answer(communities.list_participating().await.map_err(failed)?.iter().map(overview).collect::<Vec<_>>())
-        }
-        A::CommunityCreate(a) => {
+        }),
+        A::CommunityCreate(a) => Box::pin(async move {
             let mut options = CreateCommunityOptions::new(a.name).map_err(failed)?;
             options.description = a.description.map(wire::GroupDescription::new).transpose().map_err(failed)?;
             options.closed = a.approve_members;
             options.allow_non_admin_sub_group_creation = a.members_can_add_groups;
             answer(group(&communities.create(options).await.map_err(failed)?.metadata))
+        }),
+        A::CommunityClose(a) => {
+            Box::pin(async move { communities.deactivate(jid(&a.community.0)?).await.map_err(failed).and_then(done) })
         }
-        A::CommunityClose(a) => communities.deactivate(jid(&a.community.0)?).await.map_err(failed).and_then(done),
-        A::CommunityGroups(a) => {
+        A::CommunityGroups(a) => Box::pin(async move {
             let list = communities.get_subgroups(&jid(&a.community.0)?).await.map_err(failed)?;
             let one = |g: &CommunitySubgroup| t::Group {
                 id: text(&g.id),
@@ -596,33 +608,33 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 ..t::Group::default()
             };
             answer(list.iter().map(one).collect::<Vec<_>>())
-        }
-        A::CommunityLink(a) => {
+        }),
+        A::CommunityLink(a) => Box::pin(async move {
             let r = communities.link_subgroups(jid(&a.community.0)?, &jids(&a.groups)?).await.map_err(failed)?;
             let failed = r.failed_groups.iter().map(|f| text(&f.jid)).collect();
             answer(t::Linked { groups: r.linked_jids.iter().map(text).collect(), failed })
-        }
-        A::CommunityUnlink(a) => {
+        }),
+        A::CommunityUnlink(a) => Box::pin(async move {
             let list = jids(&a.groups)?;
             let r =
                 communities.unlink_subgroups(jid(&a.community.0)?, &list, a.remove_orphans).await.map_err(failed)?;
             let failed = r.failed_groups.iter().map(|f| text(&f.jid)).collect();
             answer(t::Linked { groups: r.unlinked_jids.iter().map(text).collect(), failed })
-        }
-        A::CommunityJoinGroup(a) => {
+        }),
+        A::CommunityJoinGroup(a) => Box::pin(async move {
             let (community, sub) = (jid(&a.community.0)?, jid(&a.group.0)?);
             answer(group(&communities.join_subgroup(community, sub).await.map_err(failed)?))
-        }
-        A::CommunityParticipants(a) => {
+        }),
+        A::CommunityParticipants(a) => Box::pin(async move {
             let list = communities.get_linked_groups_participants(jid(&a.community.0)?).await.map_err(failed)?;
             answer(list.iter().map(participant).collect::<Vec<_>>())
-        }
-        A::CommunityRemove(a) => {
+        }),
+        A::CommunityRemove(a) => Box::pin(async move {
             let people = jids(&a.participants)?;
             changes(communities.remove_participants(jid(&a.community.0)?, &people).await.map_err(failed)?)
-        }
+        }),
 
-        A::ContactCheck(a) => {
+        A::ContactCheck(a) => Box::pin(async move {
             if a.phones.len() > 500 {
                 return Err(ApiError::new(400, "VALIDATION_ERROR", "phones: at most 500 numbers at a time."));
             }
@@ -637,8 +649,8 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 username: c.username.as_ref().map(text),
             };
             answer(list.iter().map(one).collect::<Vec<_>>())
-        }
-        A::ContactInfo(a) => {
+        }),
+        A::ContactInfo(a) => Box::pin(async move {
             let found = client.contacts().get_user_info(&[jid(&a.contact.0)?]).await.map_err(failed)?;
             let person = found.into_values().next();
             let p = person
@@ -655,15 +667,21 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 devices: p.devices.len() as u32,
                 device_numbers: p.devices.clone(),
             })
+        }),
+        A::ContactPicture(a) => {
+            Box::pin(async move { picture(client, ProfilePictureTarget::Contact(&jid(&a.contact.0)?), a.small).await })
         }
-        A::ContactPicture(a) => picture(client, ProfilePictureTarget::Contact(&jid(&a.contact.0)?), a.small).await,
-        A::ContactSave(a) => chats
-            .save_contact(&jid(&a.contact.0)?, Some(a.name), a.first_name, a.on_phone)
-            .await
-            .map_err(failed)
-            .and_then(done),
-        A::ContactRemove(a) => chats.remove_contact(&jid(&a.contact.0)?).await.map_err(failed).and_then(done),
-        A::ContactByUsername(a) => {
+        A::ContactSave(a) => Box::pin(async move {
+            chats
+                .save_contact(&jid(&a.contact.0)?, Some(a.name), a.first_name, a.on_phone)
+                .await
+                .map_err(failed)
+                .and_then(done)
+        }),
+        A::ContactRemove(a) => {
+            Box::pin(async move { chats.remove_contact(&jid(&a.contact.0)?).await.map_err(failed).and_then(done) })
+        }
+        A::ContactByUsername(a) => Box::pin(async move {
             let name = a.username.trim_start_matches('@');
             let mut found = t::Found { found: false, needs_key: false, id: None, phone: None, is_business: false };
             match client.contacts().find_by_username(name, a.key.as_deref()).await.map_err(failed)? {
@@ -677,85 +695,113 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 _ => {}
             }
             answer(found)
-        }
-        A::ContactBlocked(_) => {
+        }),
+        A::ContactBlocked(_) => Box::pin(async move {
             let list = client.blocking().get_blocklist().await.map_err(failed)?;
             answer(list.iter().map(|b| t::Blocked { id: text(&b.jid), blocked_at: b.timestamp }).collect::<Vec<_>>())
+        }),
+        A::ContactBlock(a) => {
+            Box::pin(async move { client.blocking().block(&jid(&a.contact.0)?).await.map_err(failed).and_then(done) })
         }
-        A::ContactBlock(a) => client.blocking().block(&jid(&a.contact.0)?).await.map_err(failed).and_then(done),
-        A::ContactUnblock(a) => client.blocking().unblock(&jid(&a.contact.0)?).await.map_err(failed).and_then(done),
-        A::ContactWatch(a) => client.presence().subscribe(jid(&a.contact.0)?).await.map_err(failed).and_then(done),
-        A::ContactUnwatch(a) => client.presence().unsubscribe(&jid(&a.contact.0)?).await.map_err(failed).and_then(done),
-        A::ContactMuteStatus(a) => {
+        A::ContactUnblock(a) => {
+            Box::pin(async move { client.blocking().unblock(&jid(&a.contact.0)?).await.map_err(failed).and_then(done) })
+        }
+        A::ContactWatch(a) => {
+            Box::pin(
+                async move { client.presence().subscribe(jid(&a.contact.0)?).await.map_err(failed).and_then(done) },
+            )
+        }
+        A::ContactUnwatch(a) => {
+            Box::pin(
+                async move { client.presence().unsubscribe(&jid(&a.contact.0)?).await.map_err(failed).and_then(done) },
+            )
+        }
+        A::ContactMuteStatus(a) => Box::pin(async move {
             chats.set_user_status_mute(&jid(&a.contact.0)?, true).await.map_err(failed).and_then(done)
-        }
-        A::ContactUnmuteStatus(a) => {
+        }),
+        A::ContactUnmuteStatus(a) => Box::pin(async move {
             chats.set_user_status_mute(&jid(&a.contact.0)?, false).await.map_err(failed).and_then(done)
-        }
+        }),
 
-        A::ProfileSetName(a) => {
+        A::ProfileSetName(a) => Box::pin(async move {
             // The name is saved here even when the other devices learn it later.
             let _ = client.profile().set_push_name(&a.name).await.map_err(failed)?;
             answer(DONE)
+        }),
+        A::ProfileSetAbout(a) => {
+            Box::pin(async move { client.profile().set_status_text(&a.about).await.map_err(failed).and_then(done) })
         }
-        A::ProfileSetAbout(a) => client.profile().set_status_text(&a.about).await.map_err(failed).and_then(done),
-        A::ProfileSetNote(a) => {
+        A::ProfileSetNote(a) => Box::pin(async move {
             let end = a
                 .ends_after_seconds
                 .map_or(TextStatusExpiry::Never, |s| TextStatusExpiry::After(Duration::from_secs(s)));
             client.profile().set_text_status(&a.text, a.emoji.as_deref(), end).await.map_err(failed).and_then(done)
+        }),
+        A::ProfileRemoveNote(_) => {
+            Box::pin(async move { client.profile().clear_text_status().await.map_err(failed).and_then(done) })
         }
-        A::ProfileRemoveNote(_) => client.profile().clear_text_status().await.map_err(failed).and_then(done),
-        A::ProfileSetPicture(a) => {
+        A::ProfileSetPicture(a) => Box::pin(async move {
             client.profile().set_profile_picture(bytes(&a.picture).await?).await.map_err(failed)?;
             answer(DONE)
-        }
-        A::ProfileRemovePicture(_) => {
+        }),
+        A::ProfileRemovePicture(_) => Box::pin(async move {
             client.profile().remove_profile_picture().await.map_err(failed)?;
             answer(DONE)
-        }
-        A::ProfilePresence(a) => {
+        }),
+        A::ProfilePresence(a) => Box::pin(async move {
             let status = match a.presence {
                 t::Presence::Online => PresenceStatus::Available,
                 t::Presence::Offline => PresenceStatus::Unavailable,
             };
             client.presence().set(status).await.map_err(failed).and_then(done)
-        }
+        }),
 
-        A::ChannelList(_) => {
+        A::ChannelList(_) => Box::pin(async move {
             answer(channels.list_subscribed().await.map_err(failed)?.iter().map(channel).collect::<Vec<_>>())
-        }
-        A::ChannelCreate(a) => {
+        }),
+        A::ChannelCreate(a) => Box::pin(async move {
             answer(channel(&channels.create(&a.name, a.description.as_deref()).await.map_err(failed)?))
+        }),
+        A::ChannelGet(a) => {
+            Box::pin(async move { answer(channel(&channels.get_metadata(&jid(&a.channel.0)?).await.map_err(failed)?)) })
         }
-        A::ChannelGet(a) => answer(channel(&channels.get_metadata(&jid(&a.channel.0)?).await.map_err(failed)?)),
-        A::ChannelPreview(a) => {
+        A::ChannelPreview(a) => Box::pin(async move {
             answer(channel(&channels.get_metadata_by_invite(code_of(&a.invite)).await.map_err(failed)?))
-        }
-        A::ChannelUpdate(a) => {
+        }),
+        A::ChannelUpdate(a) => Box::pin(async move {
             let id = jid(&a.channel.0)?;
             answer(channel(&channels.update(&id, a.name.as_deref(), a.description.as_deref()).await.map_err(failed)?))
+        }),
+        A::ChannelDelete(a) => {
+            Box::pin(async move { channels.delete(&jid(&a.channel.0)?).await.map_err(failed).and_then(done) })
         }
-        A::ChannelDelete(a) => channels.delete(&jid(&a.channel.0)?).await.map_err(failed).and_then(done),
-        A::ChannelSetPicture(a) => {
+        A::ChannelSetPicture(a) => Box::pin(async move {
             let data = bytes(&a.picture).await?;
             answer(channel(&channels.set_picture(&jid(&a.channel.0)?, &data).await.map_err(failed)?))
-        }
+        }),
         A::ChannelRemovePicture(a) => {
-            answer(channel(&channels.remove_picture(&jid(&a.channel.0)?).await.map_err(failed)?))
+            Box::pin(
+                async move { answer(channel(&channels.remove_picture(&jid(&a.channel.0)?).await.map_err(failed)?)) },
+            )
         }
-        A::ChannelFollow(a) => answer(channel(&channels.join(&jid(&a.channel.0)?).await.map_err(failed)?)),
-        A::ChannelUnfollow(a) => channels.leave(&jid(&a.channel.0)?).await.map_err(failed).and_then(done),
-        A::ChannelMute(a) => channels.set_follower_mute(&jid(&a.channel.0)?, true).await.map_err(failed).and_then(done),
-        A::ChannelUnmute(a) => {
+        A::ChannelFollow(a) => {
+            Box::pin(async move { answer(channel(&channels.join(&jid(&a.channel.0)?).await.map_err(failed)?)) })
+        }
+        A::ChannelUnfollow(a) => {
+            Box::pin(async move { channels.leave(&jid(&a.channel.0)?).await.map_err(failed).and_then(done) })
+        }
+        A::ChannelMute(a) => Box::pin(async move {
+            channels.set_follower_mute(&jid(&a.channel.0)?, true).await.map_err(failed).and_then(done)
+        }),
+        A::ChannelUnmute(a) => Box::pin(async move {
             channels.set_follower_mute(&jid(&a.channel.0)?, false).await.map_err(failed).and_then(done)
-        }
-        A::ChannelMessages(a) => {
+        }),
+        A::ChannelMessages(a) => Box::pin(async move {
             let count = a.limit.unwrap_or(50).clamp(1, 100);
             let list = channels.get_messages(jid(&a.channel.0)?, count, a.before).await.map_err(failed)?;
             answer(list.iter().map(channel_message).collect::<Vec<_>>())
-        }
-        A::ChannelRaw(a) => {
+        }),
+        A::ChannelRaw(a) => Box::pin(async move {
             let none = || ApiError::new(404, "MESSAGE_NOT_FOUND", "This channel has no such message.");
             let list = channels.get_messages(jid(&a.channel.0)?, 1, Some(a.server_id + 1)).await.map_err(failed)?;
             let found = list.iter().find(|m| m.server_id == a.server_id).ok_or_else(none)?;
@@ -769,21 +815,21 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 mime: file.and_then(|f| f.mime.clone()),
                 raw: message_to_vec(body),
             })
-        }
-        A::ChannelCounts(a) => {
+        }),
+        A::ChannelCounts(a) => Box::pin(async move {
             let list = super::channel::counts(client, &jid(&a.channel.0)?, &a).await.map_err(failed)?;
             answer(list)
-        }
-        A::ChannelDirectory(a) => directory(client, a).await,
-        A::ChannelReact(a) => {
+        }),
+        A::ChannelDirectory(a) => Box::pin(async move { directory(client, a).await }),
+        A::ChannelReact(a) => Box::pin(async move {
             channels.send_reaction_raw(&jid(&a.channel.0)?, a.server_id, &a.emoji).await.map_err(failed)?;
             answer(DONE)
-        }
-        A::ChannelLive(a) => {
+        }),
+        A::ChannelLive(a) => Box::pin(async move {
             let seconds = channels.subscribe_live_updates(jid(&a.channel.0)?).await.map_err(failed)?;
             answer(ChannelLiveFor { seconds })
-        }
-        A::ChannelFollowers(a) => {
+        }),
+        A::ChannelFollowers(a) => Box::pin(async move {
             let count = a.limit.unwrap_or(100).clamp(1, 1000);
             let list = channels.get_followers(&jid(&a.channel.0)?, count).await.map_err(failed)?;
             let one = |f: &NewsletterFollower| t::Follower {
@@ -792,15 +838,15 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 role: f.role.as_ref().map(|r| format!("{r:?}").to_lowercase()),
             };
             answer(list.iter().map(one).collect::<Vec<_>>())
-        }
-        A::ChannelTransfer(a) => {
+        }),
+        A::ChannelTransfer(a) => Box::pin(async move {
             channels.change_owner(&jid(&a.channel.0)?, &jid(&a.user.0)?).await.map_err(failed).and_then(done)
-        }
-        A::ChannelDemote(a) => {
+        }),
+        A::ChannelDemote(a) => Box::pin(async move {
             channels.demote_admin(&jid(&a.channel.0)?, &jid(&a.user.0)?).await.map_err(failed).and_then(done)
-        }
+        }),
 
-        A::LabelList(_) => {
+        A::LabelList(_) => Box::pin(async move {
             let view = client.labels().view().await.map_err(failed)?;
             let one = |l: &ChatLabel| t::Label {
                 id: l.id.clone(),
@@ -809,66 +855,86 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 chats: view.memberships.iter().filter(|m| m.label_id == l.id).map(|m| text(&m.chat_jid)).collect(),
             };
             answer(view.labels.iter().map(one).collect::<Vec<_>>())
-        }
-        A::LabelSave(a) => {
+        }),
+        A::LabelSave(a) => Box::pin(async move {
             client.labels().create_label(&a.label, &a.name, a.color).await.map_err(failed).and_then(done)
+        }),
+        A::LabelDelete(a) => {
+            Box::pin(async move { client.labels().delete_label(&a.label).await.map_err(failed).and_then(done) })
         }
-        A::LabelDelete(a) => client.labels().delete_label(&a.label).await.map_err(failed).and_then(done),
-        A::LabelAdd(a) => {
+        A::LabelAdd(a) => Box::pin(async move {
             client.labels().add_chat_label(&a.label, &jid(&a.chat.0)?).await.map_err(failed).and_then(done)
-        }
-        A::LabelTake(a) => {
+        }),
+        A::LabelTake(a) => Box::pin(async move {
             client.labels().remove_chat_label(&a.label, &jid(&a.chat.0)?).await.map_err(failed).and_then(done)
-        }
-        A::QuickReplySave(a) => {
+        }),
+        A::QuickReplySave(a) => Box::pin(async move {
             let replies = client.quick_replies();
             replies.set_quick_reply(&a.id, &a.shortcut, &a.message, a.keywords, 0).await.map_err(failed).and_then(done)
+        }),
+        A::QuickReplyDelete(a) => {
+            Box::pin(
+                async move { client.quick_replies().delete_quick_reply(&a.id).await.map_err(failed).and_then(done) },
+            )
         }
-        A::QuickReplyDelete(a) => client.quick_replies().delete_quick_reply(&a.id).await.map_err(failed).and_then(done),
 
-        A::ChatTyping(a) => {
+        A::ChatTyping(a) => Box::pin(async move {
             let state = match a.state {
                 t::Typing::Typing => ChatActivity::Typing,
                 t::Typing::Recording => ChatActivity::RecordingAudio,
                 t::Typing::Stopped => ChatActivity::Idle,
             };
             client.chatstate().send(&jid(&a.chat.0)?, state).await.map_err(failed).and_then(done)
+        }),
+        A::ChatArchive(a) => {
+            Box::pin(async move { chats.archive_chat(&jid(&a.chat.0)?, None).await.map_err(failed).and_then(done) })
         }
-        A::ChatArchive(a) => chats.archive_chat(&jid(&a.chat.0)?, None).await.map_err(failed).and_then(done),
-        A::ChatUnarchive(a) => chats.unarchive_chat(&jid(&a.chat.0)?, None).await.map_err(failed).and_then(done),
-        A::ChatPin(a) => chats.pin_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done),
-        A::ChatUnpin(a) => chats.unpin_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done),
-        A::ChatMute(a) => {
+        A::ChatUnarchive(a) => {
+            Box::pin(async move { chats.unarchive_chat(&jid(&a.chat.0)?, None).await.map_err(failed).and_then(done) })
+        }
+        A::ChatPin(a) => Box::pin(async move { chats.pin_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done) }),
+        A::ChatUnpin(a) => {
+            Box::pin(async move { chats.unpin_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done) })
+        }
+        A::ChatMute(a) => Box::pin(async move {
             let chat = jid(&a.chat.0)?;
             let result = match a.seconds {
                 Some(s) => chats.mute_chat_until(&chat, (crate::core::now() + i64::from(s)) * 1000).await,
                 None => chats.mute_chat(&chat).await,
             };
             result.map_err(failed).and_then(done)
+        }),
+        A::ChatUnmute(a) => {
+            Box::pin(async move { chats.unmute_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done) })
         }
-        A::ChatUnmute(a) => chats.unmute_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done),
-        A::ChatLock(a) => chats.lock_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done),
-        A::ChatUnlock(a) => chats.unlock_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done),
-        A::ChatUnread(a) => chats.mark_chat_as_read(&jid(&a.chat.0)?, false, None).await.map_err(failed).and_then(done),
-        A::ChatClear(a) => {
+        A::ChatLock(a) => {
+            Box::pin(async move { chats.lock_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done) })
+        }
+        A::ChatUnlock(a) => {
+            Box::pin(async move { chats.unlock_chat(&jid(&a.chat.0)?).await.map_err(failed).and_then(done) })
+        }
+        A::ChatUnread(a) => Box::pin(async move {
+            chats.mark_chat_as_read(&jid(&a.chat.0)?, false, None).await.map_err(failed).and_then(done)
+        }),
+        A::ChatClear(a) => Box::pin(async move {
             let starred = if a.keep_starred { StarredMessages::Keep } else { StarredMessages::Delete };
             let media = if a.keep_media { MediaDeletion::Keep } else { MediaDeletion::Delete };
             let options = ClearChatOptions::default().with_starred_messages(starred).with_media(media);
             chats.clear_chat_with_options(&jid(&a.chat.0)?, options, None).await.map_err(failed).and_then(done)
-        }
-        A::ChatDelete(a) => {
+        }),
+        A::ChatDelete(a) => Box::pin(async move {
             chats.delete_chat(&jid(&a.chat.0)?, !a.keep_media, None).await.map_err(failed).and_then(done)
-        }
-        A::ChatDisappearing(a) => {
+        }),
+        A::ChatDisappearing(a) => Box::pin(async move {
             let chat = jid(&a.chat.0)?;
             if chat.is_group() {
                 return groups.set_ephemeral(chat, a.seconds).await.map_err(failed).and_then(done);
             }
             client.set_chat_disappearing_timer(chat, a.seconds).await.map_err(failed)?;
             answer(DONE)
-        }
+        }),
 
-        A::Edit(a) => {
+        A::Edit(a) => Box::pin(async move {
             let target = Target::of(a.key)?;
             // A file keeps everything and gets a new caption. Anything else is text.
             let file = a.raw.as_deref().and_then(|raw| super::read::with_caption(raw, &a.text));
@@ -878,33 +944,39 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 body
             });
             sent(client.edit_message(EditRequest::new(target.get()?, body)).await.map_err(failed)?)
+        }),
+        A::Revoke(a) => {
+            Box::pin(async move { sent(client.revoke_message(&Target::of(a.key)?.get()?).await.map_err(failed)?) })
         }
-        A::Revoke(a) => sent(client.revoke_message(&Target::of(a.key)?.get()?).await.map_err(failed)?),
-        A::DeleteForMe(a) => {
+        A::DeleteForMe(a) => Box::pin(async move {
             let target = Target::of(a.key)?;
             chats
                 .delete_message_for_me(&target.get()?, !a.keep_media, Some(a.sent_at))
                 .await
                 .map_err(failed)
                 .and_then(done)
+        }),
+        A::React(a) => {
+            Box::pin(
+                async move { sent(client.send_reaction(&Target::of(a.key)?.get()?, &a.emoji).await.map_err(failed)?) },
+            )
         }
-        A::React(a) => sent(client.send_reaction(&Target::of(a.key)?.get()?, &a.emoji).await.map_err(failed)?),
-        A::Vote(a) => {
+        A::Vote(a) => Box::pin(async move {
             let (key, secret, author) = opened(client, a.question)?;
             let result = client.polls().vote_raw(jid(&key.chat)?, &key.id, &author, &secret, &a.options).await;
             sent(result.map_err(failed)?)
-        }
-        A::AnswerEvent(a) => {
+        }),
+        A::AnswerEvent(a) => Box::pin(async move {
             let (key, secret, author) = opened(client, a.question)?;
             answer_event(client, key, &secret, &author, a.answer).await
-        }
-        A::Star(a) => {
+        }),
+        A::Star(a) => Box::pin(async move {
             let target = Target::of(a.key)?;
             let target = target.get()?;
             let result = if a.on { chats.star_message(&target).await } else { chats.unstar_message(&target).await };
             result.map_err(failed).and_then(done)
-        }
-        A::PinMessage(a) => {
+        }),
+        A::PinMessage(a) => Box::pin(async move {
             let target = Target::of(a.key)?;
             let target = target.get()?;
             let Some(seconds) = a.seconds else {
@@ -916,28 +988,30 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 _ => PinDuration::Days30,
             };
             sent(client.pin_message(&target, duration).await.map_err(failed)?)
-        }
-        A::ChatRead(a) => chats.mark_chat_as_read(&jid(&a.chat.0)?, true, None).await.map_err(failed).and_then(done),
-        A::Decline(a) => {
+        }),
+        A::ChatRead(a) => Box::pin(async move {
+            chats.mark_chat_as_read(&jid(&a.chat.0)?, true, None).await.map_err(failed).and_then(done)
+        }),
+        A::Decline(a) => Box::pin(async move {
             client.voip().reject_call(&a.call, &jid(&a.from)?, &jid(&a.creator)?).await.map_err(failed).and_then(done)
-        }
-        A::AskHistory(a) => {
+        }),
+        A::AskHistory(a) => Box::pin(async move {
             let count = i32::try_from(a.count).unwrap_or(50);
             let chat = jid(&a.chat)?;
             client.fetch_message_history(&chat, &a.id, a.from_me, a.at * 1000, count).await.map_err(failed)?;
             answer(DONE)
-        }
-        A::StatusRevoke(a) => {
+        }),
+        A::StatusRevoke(a) => Box::pin(async move {
             let id = a.id.try_into().map_err(failed)?;
             let audience = jids(&a.audience)?;
             sent(client.status().revoke(id, &audience, StatusSendOptions::default()).await.map_err(failed)?)
-        }
-        A::CallLink(a) => {
+        }),
+        A::CallLink(a) => Box::pin(async move {
             let media = if a.video { CallLinkMedia::Video } else { CallLinkMedia::Audio };
             let link = client.voip().create_call_link(media).await.map_err(failed)?;
             answer(t::Link { link: link.url() })
-        }
-        A::PrivacyGet(_) => {
+        }),
+        A::PrivacyGet(_) => Box::pin(async move {
             let now = client.fetch_privacy_settings().await.map_err(failed)?;
             let read = |setting| {
                 let name = privacy_name(setting);
@@ -957,8 +1031,8 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 defense: read(S::Defense),
                 stickers: read(S::Stickers),
             })
-        }
-        A::PrivacyChange(a) => {
+        }),
+        A::PrivacyChange(a) => Box::pin(async move {
             let category = PrivacyCategory::from(privacy_name(a.setting));
             let word = PRIVACY.iter().find(|(v, _)| *v == a.value).map_or("all", |(_, word)| word);
             let value = PrivacyValue::from(word);
@@ -970,8 +1044,8 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
             }
             client.set_privacy_setting(category, value).await.map_err(failed)?;
             answer(DONE)
-        }
-        A::BusinessGet(a) => {
+        }),
+        A::BusinessGet(a) => Box::pin(async move {
             let id = jid(&a.business.0)?;
             let Some(b) = client.get_business_profile(&id).await.map_err(failed)? else {
                 return Err(ApiError::new(404, "NOT_A_BUSINESS", "This is not a WhatsApp Business account."));
@@ -995,23 +1069,23 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                     })
                     .collect(),
             })
-        }
-        A::BusinessChange(a) => {
+        }),
+        A::BusinessChange(a) => Box::pin(async move {
             let mut update = BusinessProfileUpdate::default();
             (update.description, update.email) = (a.description, a.email);
             (update.address, update.websites) = (a.address, a.websites);
             client.business().update_profile(&update).await.map_err(failed)?;
             answer(DONE)
-        }
-        A::BusinessProducts(a) => {
+        }),
+        A::BusinessProducts(a) => Box::pin(async move {
             let mut options = CatalogOptions::default().with_limit(a.limit.unwrap_or(20).clamp(1, 100));
             if let Some(after) = a.after {
                 options = options.with_after(after);
             }
             let page = client.business().get_catalog(&jid(&a.business.0)?, &options).await.map_err(failed)?;
             answer(t::Products { products: page.products.iter().map(product).collect(), next: page.after_cursor })
-        }
-        A::BusinessCollections(a) => {
+        }),
+        A::BusinessCollections(a) => Box::pin(async move {
             let mut options = CollectionOptions::default().with_collection_limit(a.limit.unwrap_or(20).clamp(1, 100));
             if let Some(after) = a.after {
                 options = options.with_after(after);
@@ -1023,8 +1097,8 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 products: c.products.iter().map(product).collect(),
             };
             answer(t::Collections { collections: page.collections.iter().map(one).collect(), next: page.after_cursor })
-        }
-        A::BusinessOrder(a) => {
+        }),
+        A::BusinessOrder(a) => Box::pin(async move {
             let business = jid(&a.business.0)?;
             let order = client.business().get_order(&business, &a.order, &a.token).await.map_err(failed)?;
             let lines = order.products.iter().map(|p| t::OrderLine {
@@ -1040,8 +1114,8 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 total: sums.and_then(|s| s.total.as_ref()).map(price),
                 created_at: order.creation_timestamp,
             })
-        }
-        A::MarkRead(a) => {
+        }),
+        A::MarkRead(a) => Box::pin(async move {
             let (chat, sender) = (jid(&a.chat)?, a.sender.as_deref().map(jid).transpose()?);
             let ids: Vec<&str> = a.ids.iter().map(String::as_str).collect();
             let result = if a.played {
@@ -1050,6 +1124,7 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 client.mark_as_read(&chat, sender.as_ref(), &ids).await
             };
             result.map_err(failed).and_then(done)
-        }
-    }
+        }),
+    };
+    work.await
 }

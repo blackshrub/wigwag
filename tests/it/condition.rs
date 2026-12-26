@@ -68,7 +68,9 @@ async fn a_number_says_how_it_is_doing() {
     api.whatsapp.tell("shop", out).await;
     let gone = api.call("devices.health", json!({})).await;
     assert_eq!(gone["state"], "stopped");
-    assert_eq!(gone["summary"], "WhatsApp ended the link with the phone: logged out from another device.");
+    assert!(
+        gone["summary"].as_str().unwrap().starts_with("The link with the phone ended. The phone removed this device")
+    );
 }
 
 #[tokio::test]
@@ -157,25 +159,37 @@ async fn told(api: &mut Api, event: &str) -> Value {
 async fn another_number_does_not_take_over_the_chats_of_a_device() {
     let mut api = Api::linked().await;
     let own = api.call("devices.get", json!({})).await["jid"].clone();
-    let other = || LinkEvent::Online { jid: "6289999999999@s.whatsapp.net".into(), name: "Somebody else".into() };
     let out = LinkEvent::LoggedOut { reason: "logged out".into(), code: 401, on_connect: false };
     api.whatsapp.tell("shop", out).await;
 
     // The same number may come back as often as it likes.
-    let again = LinkEvent::Online { jid: own.as_str().unwrap().into(), name: "Demo".into() };
-    api.whatsapp.tell("shop", again).await;
+    api.call("devices.qr", json!({})).await;
+    while !api.core.is_online("shop") {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert_eq!(api.call("devices.get", json!({})).await["jid"], own);
 
-    api.whatsapp.tell("shop", other()).await;
-    let failed = told(&mut api, "device.link_failed").await;
+    // Then somebody scans the code with another phone.
+    let other = "6289999999999@s.whatsapp.net";
+    api.call("devices.logout", json!({})).await;
+    api.whatsapp.hand_over("shop", other);
+    api.call("devices.qr", json!({})).await;
+    let mut failed = Value::Null;
+    while failed.is_null() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        failed = told(&mut api, "device.link_failed").await;
+    }
     assert_eq!(failed["reason"], "other_number", "{failed}");
     assert!(failed["todo"].as_str().unwrap().contains("allow_other_number"));
-    assert_ne!(api.call("devices.get", json!({})).await["jid"], "6289999999999@s.whatsapp.net");
+    assert_ne!(api.call("devices.get", json!({})).await["jid"], other);
 
     // Unless the owner of the device wants it.
     api.call("devices.change_settings", json!({ "allow_other_number": true })).await;
-    api.whatsapp.tell("shop", other()).await;
-    assert_eq!(api.call("devices.get", json!({})).await["jid"], "6289999999999@s.whatsapp.net");
+    api.call("devices.qr", json!({})).await;
+    while !api.core.is_online("shop") {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(api.call("devices.get", json!({})).await["jid"], other);
 }
 
 #[tokio::test]

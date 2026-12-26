@@ -131,6 +131,33 @@ async fn a_restricted_number_stops_new_chats_but_keeps_old_ones() {
 }
 
 #[tokio::test]
+async fn new_chats_go_out_slowly_unless_the_limit_is_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(&dir, Arc::new(Fake::default()), settings()).await;
+    linked(&core).await;
+    let own = core.device_settings("shop").unwrap();
+    let limit = |minute, day| wigwag::rules::DeviceSettings {
+        new_chats_per_minute: Some(minute),
+        new_chats_per_day: Some(day),
+        ..own.clone()
+    };
+    core.set_device_settings("shop", limit(2, 0)).await.unwrap();
+    let mut sent = Vec::new();
+    for n in 1..=3 {
+        sent.push(core.send(to(&format!("628120000010{n}"), "hello")).await.unwrap().id);
+        core.settle("shop", &sent[n - 1], Duration::from_millis(if n < 3 { 5000 } else { 300 })).await.unwrap();
+    }
+    let third = core.message("shop", &sent[2]).await.unwrap();
+    assert_eq!((third.state, third.error_code.as_deref()), ("queued", Some("NEW_CHATS_PACED")));
+    assert_eq!(core.message("shop", &sent[1]).await.unwrap().error_code, None);
+
+    core.set_device_settings("shop", limit(0, 0)).await.unwrap();
+    let free = core.send(to("6281200000104", "hello")).await.unwrap();
+    let free = core.settle("shop", &free.id, Duration::from_secs(5)).await.unwrap();
+    assert!(free.state != "queued" && free.error_code.is_none(), "{free:?}");
+}
+
+#[tokio::test]
 async fn webhooks_are_signed_ordered_and_repeated_with_the_same_id() {
     type Seen = Arc<Mutex<Vec<(HeaderMap, Bytes)>>>;
     let seen = Seen::default();

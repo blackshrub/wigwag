@@ -54,6 +54,13 @@ pub async fn connection(api: &mut Api) {
     assert_eq!(api.call("server.metrics", json!({})).await["devices"][0]["online"], true);
     api.call("devices.reconnect", json!({})).await;
     online(api).await;
+    api.call("devices.stop", json!({})).await;
+    api.call("devices.start", json!({})).await;
+    online(api).await;
+    let one = api.call("devices.stop_many", json!({ "devices": ["shop", "nobody"] })).await;
+    assert_eq!((&one[0]["ok"], &one[1]["ok"]), (&json!(true), &json!(false)), "{one}");
+    assert_eq!(api.call("devices.start_many", json!({})).await, json!([{ "id": "shop", "ok": true }]));
+    online(api).await;
     let set = api.call("devices.set_proxy", json!({ "proxy": "socks5://me:pass@10.0.0.1:1080" })).await;
     assert_eq!((&set["reconnected"], &set["proxy"], &set["in_use"]), (&json!(true), &set["in_use"], &set["proxy"]));
     assert!(!api.call("devices.proxy", json!({})).await.to_string().contains("pass"));

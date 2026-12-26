@@ -49,6 +49,10 @@ The links are to people who ran into it.
 | "Waiting for this message", and the program never hears of it. [1](https://github.com/devlikeapro/waha/issues/554) | `message.unreadable` tells you at once. When the words arrive later, the normal event follows. |
 | One message that cannot be read brings the whole server down. | A fault stays with its message, its number or its request. Everything else goes on, and `GET /v1/server/metrics` counts it. |
 | After linking, the phone no longer rings for new messages. [1](https://github.com/evolution-foundation/evolution-api/issues/1734) [2](https://github.com/devlikeapro/waha/issues/28) | WhatsApp keeps a phone silent while a linked device shows as online. Wigwag stays offline until you ask for the opposite. |
+| A number drops after some hours and stays away until somebody restarts it. [1](https://github.com/devlikeapro/waha/issues/1159) [2](https://github.com/rmyndharis/OpenWA/issues/1580) | Wigwag looks after every linked number. It checks whether WhatsApp can be reached, connects again, and shows the reason and the time of the next try. |
+| After a logout no new QR code comes, and only deleting the session helps. [1](https://github.com/evolution-foundation/evolution-api/issues/271) [2](https://github.com/asternic/wuzapi/issues/133) | The device keeps its name, settings, webhooks and chats, and asks for a new code at once. |
+| A session that was stopped starts again by itself. [1](https://github.com/devlikeapro/waha/issues/491) | `POST /v1/devices/{device}/stop` keeps the number linked and stopped, also after a restart. Messages wait until you start it. |
+| WhatsApp logs the device out as unused, although it works every day. [1](https://github.com/devlikeapro/waha/issues/1584) | A linked device that never shows as online looks forgotten. Wigwag shows each number for a few seconds once a day. |
 | It says connected, and nothing goes out or comes in. | `GET /v1/devices/{device}/health` says in words what is wrong and what to do. A number can also send itself a message every few hours, and without an answer Wigwag opens a new connection. |
 | "Client outdated", and then waiting for a release. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/733) | Wigwag reads the version WhatsApp Web serves right now and reconnects by itself. |
 | The phone scans the code, and then nothing, without a reason. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/457) [2](https://github.com/devlikeapro/waha/issues/1936) | The dashboard and the event `device.link_failed` say why no link came of it and what to do. |
@@ -360,8 +364,8 @@ Everything has a default that is safe. Set these in the environment or in `setti
 | `WIGWAG_WEBHOOK_EVENTS` | all | Only these events |
 | `WIGWAG_WEBHOOK_SECRET` | made at first start | Signs every webhook |
 | `WIGWAG_BASIC_AUTH` | none | `name:password` logins, for programs that cannot send a key |
-| `WIGWAG_NEW_CHATS_PER_MINUTE` | `6` | How fast a number may start new chats |
-| `WIGWAG_NEW_CHATS_PER_DAY` | by age of the link | A fixed limit instead |
+| `WIGWAG_NEW_CHATS_PER_MINUTE` | `6` | How fast a number may start new chats. 0 means no limit |
+| `WIGWAG_NEW_CHATS_PER_DAY` | by age of the link | A fixed limit instead. 0 means no limit |
 | `WIGWAG_MEDIA_HOSTS` | none | Hosts in your own network that files may come from |
 | `WIGWAG_GUESTS` | `0` | With `--demo`: how many visitors may each get a device and key of their own for an hour, from `POST /v1/guests` |
 | `WIGWAG_DEVICE_NAME` | `Wigwag` | The name phones show under Linked devices. A device can have its own, `name_on_phone` in its settings |

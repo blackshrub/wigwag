@@ -30,6 +30,8 @@ async fn devices_are_made_and_told_apart() {
         let (status, again) = make(json!({ "id": id })).await;
         assert_eq!((status, code(&again)), (409, "DEVICE_ALREADY_EXISTS"), "{id}");
     }
+    let (_, found) = api.ask("owner", "GET", "/v1/devices?search=SHO&state=disconnected", Value::Null).await;
+    assert_eq!(found.as_array().unwrap().iter().map(|d| &d["id"]).collect::<Vec<_>>(), ["Shop", "shop"]);
     let (status, refused) = make(json!({ "id": "a/b" })).await;
     assert_eq!((status, code(&refused)), (400, "VALIDATION_ERROR"));
     for path in ["", "/settings", "/health", "/qr"] {

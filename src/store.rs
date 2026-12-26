@@ -318,11 +318,12 @@ impl Store {
         let conn = connect(path).with_context(|| format!("open {}", path.display()))?;
         // One transaction, because each statement alone would wait for the disk: 35 waits instead of one.
         conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {SCHEMA} {} {} {} {} {} {} {} COMMIT;",
+            "BEGIN IMMEDIATE; {SCHEMA} {} {} {} {} {} {} {} {} COMMIT;",
             crate::story::SCHEMA,
             crate::limits::SCHEMA,
             crate::session::SCHEMA,
             crate::condition::SCHEMA,
+            crate::away::SCHEMA,
             crate::chatwoot::SCHEMA,
             crate::bucket::SCHEMA,
             crate::mirror::SCHEMA
@@ -435,7 +436,12 @@ mod tests {
         let refused = alone(dir.path()).unwrap_err().to_string();
         assert!(refused.starts_with("Another Wigwag works with the data folder"), "{refused}");
         drop(first);
-        alone(dir.path()).unwrap();
+        // A program that another test starts holds the lock for a moment, until it runs.
+        let free = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            alone(dir.path()).is_ok()
+        });
+        assert!(free);
     }
 
     #[tokio::test]
