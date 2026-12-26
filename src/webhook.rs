@@ -22,6 +22,7 @@ const WAITS: [i64; 10] = [5, 15, 60, 300, 900, 3600, 7200, 14400, 28800, 28800];
 const LANES: usize = 64;
 /// The receiver from the server's configuration. It serves devices without a webhook of their own.
 const CONFIGURED: &str = "server";
+const REMOVED: &str = "The webhook or its address was removed.";
 
 pub fn rfc3339(at: i64) -> String {
     jiff::Timestamp::from_second(at).map(|t| t.to_string()).unwrap_or_default()
@@ -213,6 +214,25 @@ pub fn about(c: &Connection, device: &str, id: &str, since: i64, most: i64) -> r
     .collect()
 }
 
+/// What still waits for an address that is gone goes to the one written in its place, or ends when there is none.
+fn readdress(c: &Connection, webhook: &str, old: &str, new: &str) -> rusqlite::Result<()> {
+    let mut instead = urls(new).filter(|url| !urls(old).any(|u| u == *url));
+    for gone in urls(old).filter(|url| !urls(new).any(|u| u == *url)) {
+        match instead.next() {
+            Some(url) => c.execute(
+                "UPDATE deliveries SET url = ?3 WHERE webhook_id = ?1 AND url = ?2",
+                params![webhook, gone, url],
+            )?,
+            None => c.execute(
+                "UPDATE deliveries SET next_at = NULL, error = ?3
+                 WHERE webhook_id = ?1 AND url = ?2 AND next_at IS NOT NULL",
+                params![webhook, gone, REMOVED],
+            )?,
+        };
+    }
+    Ok(())
+}
+
 struct Parcel {
     seq: i64,
     request_id: String,
@@ -391,9 +411,11 @@ pub fn check(wish: &Wish) -> Result<(), ApiError> {
 impl Core {
     async fn serve_receiver(&self, webhook: &str, url: &str, parcels: Vec<Parcel>) {
         for parcel in parcels {
-            let Some(wish) = self.webhooks.wish(webhook) else {
-                let sql = "UPDATE deliveries SET next_at = NULL, error = 'The webhook was removed.' WHERE seq = ?1";
-                let _ = self.store.write(move |c| c.execute(sql, [parcel.seq])).await;
+            let wish = self.webhooks.wish(webhook).filter(|w| urls(&w.url).any(|u| u == url));
+            let Some(wish) = wish else {
+                let sql = "UPDATE deliveries SET next_at = NULL, error = ?3 WHERE seq = ?1 AND url = ?2";
+                let gone = url.to_owned();
+                let _ = self.store.write(move |c| c.execute(sql, params![parcel.seq, gone, REMOVED])).await;
                 continue;
             };
             let http = self.webhooks.http(wish.accept_invalid_certificate);
@@ -408,8 +430,8 @@ impl Core {
             let done = (!failed).then(now);
             let saved = self.store.write(move |c| {
                 c.prepare_cached(
-                    "UPDATE deliveries SET attempts = attempts + 1, status = ?2, error = ?3, took_ms = ?4, next_at = ?5,
-                        done_at = ?6 WHERE seq = ?1",
+                    "UPDATE deliveries SET attempts = attempts + 1, status = ?2, error = ?3, took_ms = ?4,
+                        next_at = iif(next_at IS NULL, NULL, ?5), done_at = ?6 WHERE seq = ?1",
                 )?
                 .execute(params![parcel.seq, status, error, took, next, done])
             });
@@ -440,8 +462,11 @@ impl Core {
         wish.secret = wish.secret.filter(|s| !s.is_empty());
         let text = serde_json::to_string(&wish).map_err(anyhow::Error::from)?;
         let (row, owner, at) = (id.clone(), device.clone(), now());
+        let before = self.webhooks.wish(&id).unwrap_or_default().url;
+        let after = wish.url.clone();
         self.store
             .write(move |c| {
+                readdress(c, &row, &before, &after)?;
                 c.execute(
                     "INSERT INTO webhooks (id, device_id, config, created_at) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT DO UPDATE SET config = ?3",
@@ -465,7 +490,14 @@ impl Core {
     pub async fn remove_webhook(&self, id: &str) -> Result<(), ApiError> {
         self.webhook(id)?;
         let row = id.to_owned();
-        self.store.write(move |c| c.execute("DELETE FROM webhooks WHERE id = ?1", [row])).await?;
+        self.store
+            .write(move |c| {
+                let waiting = "UPDATE deliveries SET next_at = NULL, error = ?2
+                    WHERE webhook_id = ?1 AND next_at IS NOT NULL";
+                c.execute(waiting, params![row, REMOVED])?;
+                c.execute("DELETE FROM webhooks WHERE id = ?1", [row])
+            })
+            .await?;
         self.webhooks.all.write().unwrap().retain(|w| w.id != id);
         Ok(())
     }

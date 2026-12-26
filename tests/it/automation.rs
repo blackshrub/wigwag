@@ -264,3 +264,58 @@ async fn webhooks_filter_and_can_be_sent_again() {
     let (status, _) = api.ask("owner", "POST", &path, json!({ "events": ["message"] })).await;
     assert_eq!(status, 400);
 }
+
+#[tokio::test]
+async fn nothing_goes_to_an_address_that_was_removed() {
+    let mut seen: Vec<Arc<Mutex<Vec<String>>>> = Vec::new();
+    let mut urls = Vec::new();
+    for answer in [StatusCode::IM_A_TEAPOT, StatusCode::OK] {
+        let record = Arc::<Mutex<Vec<String>>>::default();
+        seen.push(record.clone());
+        let take = move |body: axum::Json<Value>| async move {
+            record.lock().unwrap().push(body.0["payload"]["id"].as_str().unwrap_or_default().to_owned());
+            answer
+        };
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        urls.push(format!("http://{}/", socket.local_addr().unwrap()));
+        tokio::spawn(async { axum::serve(socket, axum::Router::new().route("/", post(take))).await });
+    }
+    let (refuses, takes) = (urls[0].as_str(), urls[1].as_str());
+    let got = |which: usize| seen[which].lock().unwrap().clone();
+    let mut api = Api::linked().await;
+    let waiting = async |api: &Api| api.core.deliveries(None, Some("waiting".into()), None, 50).await.unwrap().len();
+
+    // Of two addresses one goes. What waited for it ends, and the other gets nothing twice.
+    let both = json!({ "url": format!("{refuses}, {takes}"), "events": ["message"] });
+    let id = api.call("webhooks.create", both).await["id"].clone();
+    api.whatsapp.deliver("shop", received("A1", words("x"), None)).await.unwrap();
+    until("both were asked", async || (got(0).len(), got(1).len()) == (1, 1) && waiting(&api).await == 1).await;
+    api.call("webhooks.update", json!({ "id": id, "url": takes })).await;
+    assert_eq!(waiting(&api).await, 0);
+    let story = api.call("webhooks.deliveries", json!({ "id": id, "state": "failed" })).await;
+    assert_eq!(story[0]["error"], "The webhook or its address was removed.");
+
+    // A wrong address is put right: what waited goes to the new one.
+    api.call("webhooks.delete", json!({ "id": id })).await;
+    let id = api.call("webhooks.create", json!({ "url": refuses, "events": ["message"] })).await["id"].clone();
+    api.whatsapp.deliver("shop", received("A2", words("x"), None)).await.unwrap();
+    until("the refusal", async || got(0).len() == 2 && waiting(&api).await == 1).await;
+    api.call("webhooks.update", json!({ "id": id, "url": takes })).await;
+    api.call("webhooks.resend_failed", json!({ "id": id })).await;
+    until("the new address has it", async || got(1).contains(&"A2".to_owned())).await;
+
+    // The webhook itself goes, and one with the same name comes back later with another address.
+    api.call("webhooks.delete", json!({ "id": id })).await;
+    api.call("devices.set_webhook", json!({ "url": refuses, "events": ["message"] })).await;
+    api.whatsapp.deliver("shop", received("A3", words("x"), None)).await.unwrap();
+    until("the refusal", async || got(0).contains(&"A3".to_owned()) && waiting(&api).await == 1).await;
+    api.call("webhooks.delete", json!({ "id": "device:shop" })).await;
+    assert_eq!(waiting(&api).await, 0, "nothing waits for a webhook that is gone");
+    api.call("devices.set_webhook", json!({ "url": takes, "events": ["message"] })).await;
+    api.whatsapp.deliver("shop", received("A4", words("x"), None)).await.unwrap();
+    until("the next one", async || got(1).contains(&"A4".to_owned())).await;
+    assert_eq!(
+        (got(0), got(1)),
+        (vec!["A1".into(), "A2".into(), "A3".into()], ["A1", "A2", "A4"].map(String::from).to_vec())
+    );
+}
