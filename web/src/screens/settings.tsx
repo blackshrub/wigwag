@@ -1,0 +1,96 @@
+// What a number does by itself. Each change is saved at once.
+import { createResource, Show } from 'solid-js';
+import { ask } from '../api';
+import type { DeviceSettings } from '../types';
+import { Field, Switch, tell, wrong } from '../ui/parts';
+
+export const Settings = (p: { device: string; may: boolean }) => {
+  const [now, { mutate }] = createResource(
+    () => p.device,
+    (device) => ask('GET /devices/{device}/settings', { device }, { quiet: true }),
+  );
+  const save = (change: Partial<DeviceSettings>) =>
+    ask('PATCH /devices/{device}/settings', { device: p.device, ...change }).then(
+      (s) => (mutate(s), tell('Saved.')),
+      (e) => (wrong(e), mutate({ ...now()! })),
+    );
+  const words = (e: Event) =>
+    (e.currentTarget as HTMLInputElement).value
+      .split(',')
+      .map((w) => w.trim())
+      .filter(Boolean);
+  const limit = (e: Event) =>
+    (e.currentTarget as HTMLInputElement).value === '' ? null : Number((e.currentTarget as HTMLInputElement).value);
+  return (
+    <Show when={now()}>
+      {(s) => (
+        <fieldset class="settings" disabled={!p.may}>
+          <h2>What this number does by itself</h2>
+          <Switch
+            label="Refuse calls"
+            hint="The other side hears that nobody answers."
+            on={!!s().reject_calls}
+            set={(on) => save({ reject_calls: on })}
+          />
+          <Show when={s().reject_calls}>
+            <Field label="And write them">
+              <input
+                class="in"
+                value={s().reject_call_reply ?? ''}
+                placeholder="We cannot take calls. Please write to us."
+                onChange={(e) => save({ reject_call_reply: e.currentTarget.value.trim() || null })}
+              />
+            </Field>
+          </Show>
+          <Switch
+            label="Mark messages as read by itself"
+            hint="People see at once that it was read, also when nobody looked."
+            on={!!s().mark_read}
+            set={(on) => save({ mark_read: on })}
+          />
+          <Switch
+            label="Keep groups out"
+            hint="Messages of groups are not stored and not told to your programs."
+            on={!!s().ignore_groups}
+            set={(on) => save({ ignore_groups: on })}
+          />
+          <Switch label="Keep status updates out" on={!!s().ignore_statuses} set={(on) => save({ ignore_statuses: on })} />
+          <h2>Safety</h2>
+          <div class="two">
+            <Field label="New people each day" hint="Empty takes the limit of the server. 0 means no limit.">
+              <input
+                class="in num"
+                type="number"
+                min="0"
+                value={s().new_chats_per_day ?? ''}
+                onChange={(e) => save({ new_chats_per_day: limit(e) })}
+              />
+            </Field>
+            <Field label="New people each minute" hint="Writing to many strangers fast is what WhatsApp punishes.">
+              <input
+                class="in num"
+                type="number"
+                min="0"
+                value={s().new_chats_per_minute ?? ''}
+                onChange={(e) => save({ new_chats_per_minute: limit(e) })}
+              />
+            </Field>
+          </div>
+          <Field label="Words that mean “no more news”" hint="Whoever sends one of them is left out of every blast.">
+            <input class="in" value={s().opt_out_words?.join(', ') ?? ''} onChange={(e) => save({ opt_out_words: words(e) })} />
+          </Field>
+          <Field label="Answer to them">
+            <input
+              class="in"
+              value={s().opt_out_reply ?? ''}
+              onChange={(e) => save({ opt_out_reply: e.currentTarget.value.trim() || null })}
+            />
+          </Field>
+          <Field label="Words that mean “send me news again”">
+            <input class="in" value={s().opt_in_words?.join(', ') ?? ''} onChange={(e) => save({ opt_in_words: words(e) })} />
+          </Field>
+        </fieldset>
+      )}
+    </Show>
+  );
+};

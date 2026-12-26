@@ -1,0 +1,137 @@
+// What this number still has to send, what waits for a yes, and what did not arrive.
+import { createSignal, For, Show } from 'solid-js';
+import { ask } from '../api';
+import { back, href, parts } from '../route';
+import { id, may } from '../state';
+import type { Message, Waiting } from '../types';
+import { Inside } from '../ui/content';
+import { Act, Empty, Head, Mast, tell } from '../ui/parts';
+import { Listing, reading } from '../ui/reading';
+import { inText, kind, many, moment, phone } from '../words';
+import { StoryPanel } from './story';
+
+const VIEWS = [
+  ['failed', 'Failed'],
+  ['queued', 'Waiting'],
+  ['accepted', 'Not delivered yet'],
+  ['delivered', 'Not read yet'],
+  ['read', 'Read'],
+] as const;
+const NOTHING: Record<string, [string, string]> = {
+  failed: ['Nothing failed', 'A message that could not be sent stands here with the reason and what you can do.'],
+  queued: ['Nothing is waiting', 'Messages planned for later, and messages written while the number has no connection, wait here.'],
+  accepted: ['Everything was delivered', 'Here stands what WhatsApp has and the phone of the other person does not yet.'],
+  delivered: ['Nothing here', 'Here stands what arrived and was not opened yet.'],
+  read: ['Nothing was read yet', 'Messages that were opened stand here.'],
+};
+
+export const Outbox = () => {
+  const [view, setView] = createSignal<(typeof VIEWS)[number][0]>('failed');
+  const list = reading<Message>(
+    async () => (await ask('GET /devices/{device}/messages', { device: id(), state: view(), limit: 100 })).messages,
+    () => [id(), view()],
+    (e) => e.device === id() && e.event.startsWith('message'),
+  );
+  const asks = reading<Waiting & { id: string }>(
+    async () =>
+      may('admin')
+        ? (await ask('GET /approvals', {}, { quiet: true }))
+            .filter((w) => w.message.device_id === id())
+            .map((w) => ({ ...w, id: w.message.id }))
+        : [],
+    id,
+    (e) => e.event.startsWith('message'),
+  );
+  const decide = (m: Message, word: 'approve' | 'refuse') => async () => {
+    if (word === 'approve') await ask('POST /devices/{device}/messages/{id}/approve', { device: m.device_id, id: m.id });
+    else await ask('POST /devices/{device}/messages/{id}/refuse', { device: m.device_id, id: m.id });
+    await asks.read();
+    tell(word === 'approve' ? 'On its way.' : 'Refused. It will not be sent.');
+  };
+  const chosen = () => parts()[3];
+  return (
+    <div class="beside">
+      <div class="page">
+        <Head title="Outbox" about="Every message this number sends has a state. Open one to see each step and what to do." />
+        <Show when={asks.all.length}>
+          <section class="asks">
+            <h2>{many(asks.all.length, 'message waits', 'messages wait')} for your yes</h2>
+            <ul>
+              <For each={asks.all}>
+                {(w) => (
+                  <li>
+                    <div>
+                      <p class="quiet small">
+                        Key <b>{w.key}</b> wants to send this to <b class="num">{phone(w.message.chat)}</b>
+                      </p>
+                      <div class="bubble">
+                        <Inside message={w.message} />
+                      </div>
+                    </div>
+                    <div class="row">
+                      <Act class="go" icon="check" run={decide(w.message, 'approve')}>
+                        Send it
+                      </Act>
+                      <Act icon="x" run={decide(w.message, 'refuse')}>
+                        Refuse
+                      </Act>
+                    </div>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </section>
+        </Show>
+        <div class="views" role="group" aria-label="Which messages">
+          <For each={VIEWS}>
+            {([name, word]) => (
+              <button type="button" aria-pressed={view() === name} onClick={() => setView(name)}>
+                {word}
+              </button>
+            )}
+          </For>
+        </div>
+        <Listing
+          of={list}
+          empty={
+            <Empty icon="outbox" title={NOTHING[view()][0]}>
+              <p>{NOTHING[view()][1]}</p>
+            </Empty>
+          }
+        >
+          <ul class="rows">
+            <For each={list.all}>
+              {(m) => (
+                <li>
+                  <a class="cells out" href={href('n', id(), 'outbox', m.id)} aria-current={chosen() === m.id ? 'true' : undefined}>
+                    <Mast state={m.state} />
+                    <b class="num">{phone(m.chat)}</b>
+                    <span class="cut" dir="auto">
+                      {m.text || kind(m.kind)}
+                    </span>
+                    <time class="quiet small num">
+                      {m.send_at && m.state === 'queued' ? `Goes out ${inText(m.send_at)}` : moment(m.created_at)}
+                    </time>
+                    <Show when={m.state === 'failed'}>
+                      <span class="why small bad">{m.error_code === 'CANCELLED' ? 'Cancelled before it was sent.' : m.error}</span>
+                    </Show>
+                  </a>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Listing>
+      </div>
+      <Show when={chosen()} keyed>
+        {(it) => (
+          <StoryPanel
+            id={it}
+            state={list.all.find((m) => m.id === it)?.state}
+            onClose={() => back(href('n', id(), 'outbox'))}
+            changed={() => void list.read()}
+          />
+        )}
+      </Show>
+    </div>
+  );
+};

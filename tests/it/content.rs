@@ -411,6 +411,9 @@ async fn answers_changes_and_votes_belong_to_their_message() {
     deliver(change(Change::Reaction { target: "Q1".into(), emoji: String::new() })).await;
     let reactions = api.call("messages.reactions", json!({ "id": "Q1" })).await;
     assert_eq!((reactions.as_array().unwrap().len(), &reactions[0]["emoji"]), (1, &json!("👍")));
+    let all = api.call("messages.list", json!({})).await;
+    let with: Vec<_> = all["messages"].as_array().unwrap().iter().filter(|m| m["reactions"].is_array()).collect();
+    assert_eq!((with.len(), &with[0]["id"], &with[0]["reactions"]), (1, &json!("Q1"), &reactions));
 
     let (poll, _) = send(&mut api, "poll", json!({ "question": "Lunch?", "options": ["Rice", "Noodles"] })).await;
     let target = poll["id"].as_str().unwrap().to_owned();

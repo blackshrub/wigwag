@@ -54,26 +54,37 @@ The links are to people who ran into it.
 git clone https://github.com/blackshrub/wigwag && cd wigwag
 docker build -t wigwag .
 docker run -d --name wigwag -p 127.0.0.1:3000:3000 -v wigwag:/data wigwag --demo
-KEY=$(docker exec wigwag cat /data/api-key)
+docker logs wigwag            # shows a link that opens the dashboard
 ```
 
 <details>
 <summary>Without Docker</summary>
 
-You need Rust 1.95 or later, CMake and a C++ compiler. `ffmpeg` is only used to convert sound and video.
+You need Rust 1.95 or later, CMake, a C++ compiler, and Node.js 22 or later for the dashboard. `ffmpeg` is only used to convert sound
+and video.
 
 ```sh
 git clone https://github.com/blackshrub/wigwag && cd wigwag
 ./scripts/build.sh            # or: ./scripts/build.sh quick
-./target/release/wigwag --demo
-KEY=$(cat data/api-key)       # in a second terminal
+./target/release/wigwag --demo        # shows a link that opens the dashboard
 ```
 
 </details>
 
-The first build compiles everything and takes a few minutes. Then add a device, link it and send something:
+The first build compiles everything and takes a few minutes. Open the link from the log. It works once, within an hour; after that you
+sign in with the API key.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.webp">
+  <img src="docs/images/dashboard.webp" width="100%" alt="The inbox of Wigwag. A chat is open, and next to it stands each step one message took">
+</picture>
+</p>
+
+Everything you do there is a request you can copy as curl, TypeScript, Python, PHP or Go, on its API page. The same from a terminal:
 
 ```sh
+KEY=$(docker exec wigwag cat /data/api-key)   # without Docker: KEY=$(cat data/api-key)
 curl -X POST localhost:3000/v1/devices -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' -d '{"id": "shop"}'
 
@@ -99,8 +110,8 @@ curl -X POST localhost:3000/v1/devices/shop/messages/text -H "Authorization: Bea
 The answer above is shortened. Ask for the message again and `state` has moved on to `read`. Send to a number that ends in 463 to see how a
 refused message looks. The full description of the API is on your own server at `/v1/openapi.json`.
 
-**With a real number**, leave out `--demo`, add a device, and open `GET /v1/devices/shop/qr`. It returns a picture to scan
-with WhatsApp under Linked devices. A code to type (`/pair-code`) and passkeys are there as well.
+**With a real number**, leave out `--demo`, press "Link a number" in the dashboard and scan the code with WhatsApp under Linked devices. A
+code to type and passkeys are there as well. For a program it is `GET /v1/devices/shop/qr`.
 
 ## Switch without starting over
 
@@ -293,14 +304,13 @@ Everything has a default that is safe. Set these in the environment or in `setti
 | `WIGWAG_THREADS` | up to 8 | Worker threads |
 | `WIGWAG_LOG` | `wigwag=info,warn` | How much is logged |
 
-There is no default password. The API key is made at the first start and kept in a file that only you can read. Logs hold no phone
+There is no default password. The dashboard trades the key for a cookie that scripts cannot read and other sites cannot use. The API key is made at the first start and kept in a file that only you can read. Logs hold no phone
 numbers and no message text.
 
 ## What is not there yet
 
 We would rather tell you here than let you find out later.
 
-- **No dashboard.** Everything goes through the API, for now.
 - **No ready image or program files.** You build it yourself with the commands above.
 - **No Chatwoot, S3, PostgreSQL, n8n node or OAuth for agents.**
 - **No official Cloud API.** It is planned behind the same routes.
@@ -309,7 +319,6 @@ Every line of the comparison with the other gateways is in [docs/comparison.md](
 
 ## What comes next
 
-- A dashboard with an inbox for people who never see the API
 - `wigwag move` for Evolution API, OpenWA and WAHA
 - Running beside your old gateway for a week, with a report of every difference
 - Important messages through the official Cloud API while a number is restricted

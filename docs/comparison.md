@@ -73,7 +73,7 @@ Repeat it with [`bench/gateways/field.mjs`](../bench/gateways/field.mjs). Every 
 | Blasts with a result for each person | yes | bulk send | no | no | yes | no | no | no | yes |
 | Test numbers without a phone | yes | no | no | no | no | no | no | no | no |
 | Moves numbers in without a QR code | yes | no | no | no | no | no | no | no | only from waxum |
-| Dashboard | not yet | yes | yes | yes | yes | yes | no | yes | yes |
+| Dashboard | yes | yes | yes | yes | yes | yes | no | yes | yes |
 | PostgreSQL | not yet | yes | yes | yes | yes | yes | no | yes | yes |
 | Files on S3 | not yet | yes | yes | yes | yes | yes | yes | yes | recordings |
 | Chatwoot | not yet | yes | yes | yes | yes | no | yes | no | no |

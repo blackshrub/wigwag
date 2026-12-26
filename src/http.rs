@@ -1,5 +1,6 @@
 //! The HTTP API: GOWA's routes for existing clients, and `/v1` for new ones.
 
+use std::io::Write;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -42,11 +43,19 @@ pub fn router(core: Arc<Core>) -> Router {
 fn routes(core: Arc<Core>) -> Router {
     let registry = Arc::new(crate::ops::all());
     let (described, base) = (registry.clone(), core.settings.base_path.clone());
-    let description = LazyLock::new(move || Bytes::from(crate::ops::openapi::document(&described, &base).to_string()));
-    let description = Arc::new(description);
-    let guarded = core.clone();
+    // Half a megabyte that is a tenth of that when packed. Made at the first request, because most starts are never asked for it.
+    let description = Arc::new(LazyLock::new(move || {
+        let text = crate::ops::openapi::document(&described, &base).to_string();
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        packed
+            .write_all(text.as_bytes())
+            .and_then(|()| packed.finish())
+            .map(|packed| (Bytes::from(text), Bytes::from(packed)))
+    }));
+    let (guarded, site) = (core.clone(), core.settings.base_path.clone());
     let private = Router::new()
         .route("/v1/events", get(events))
+        .route("/v1/session", get(crate::session::look).delete(crate::session::leave))
         .route("/statics/media/{device}/{file}", get(message_file))
         .route("/call/audio", get(gowa_sound))
         .route("/call/video", get(gowa_pictures))
@@ -57,28 +66,38 @@ fn routes(core: Arc<Core>) -> Router {
         .route_layer(middleware::from_fn(move |mut request: Request, next: Next| {
             let core = guarded.clone();
             async move {
-                if let Some(caller) = core.access.caller(request.headers()) {
+                let known = core.access.caller(request.headers()).or_else(|| core.access.visitor(&request));
+                if let Some(caller) = known {
                     request.extensions_mut().insert(caller);
                     return next.run(request).await;
                 }
-                let error = locked();
-                ([(header::WWW_AUTHENTICATE, "Basic realm=\"Wigwag\"")], error).into_response()
+                // A browser would open its own login window, over the one of the dashboard.
+                if request.uri().path().starts_with("/v1/") {
+                    return locked().into_response();
+                }
+                ([(header::WWW_AUTHENTICATE, "Basic realm=\"Wigwag\"")], locked()).into_response()
             }
         }));
     Router::new()
         .route("/health", get(async || "OK"))
         .route("/statics/qrcode/{file}", get(qr_picture))
         .route("/v1/guests", post(welcome))
+        .route("/v1/session", post(crate::session::enter))
         .route("/v1/devices/{device}/calls/{call}/audio", get(call_sound))
         .route("/v1/devices/{device}/calls/{call}/video", get(call_pictures))
         .with_state(core)
         .route(
             "/v1/openapi.json",
-            get(async move || {
-                // Made at the first request, because most starts are never asked for it.
-                ([(header::CONTENT_TYPE, "application/json")], Bytes::clone(&description))
+            get(async move |asked: HeaderMap| -> Result<Response, ApiError> {
+                let (text, packed) = description.as_ref().as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+                let kind = [(header::CONTENT_TYPE, "application/json"), (header::VARY, "accept-encoding")];
+                if !crate::web::takes(&asked, "gzip") {
+                    return Ok((kind, text.clone()).into_response());
+                }
+                Ok((kind, [(header::CONTENT_ENCODING, "gzip")], packed.clone()).into_response())
             }),
         )
+        .merge(crate::web::router(&site))
         .merge(private)
 }
 

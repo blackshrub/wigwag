@@ -1,0 +1,13 @@
+{
+  "name": "wigwag-dashboard",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "types": "node scripts/types.mjs",
+    "check": "tsc --noEmit && biome check src scripts",
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": { "solid-js": "1.9.21" },
+  "devDependencies": { "@biomejs/biome": "2.6.12", "typescript": "7.1.2", "vite": "8.4.6", "vite-plugin-solid": "2.11.17" }
+}

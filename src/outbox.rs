@@ -19,6 +19,7 @@ use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, Line, STATUS, Settings, address, now};
 use crate::engine::{Link, Outgoing, Quote, SendFailure};
 use crate::health::Counts;
+use crate::inbox::Reaction;
 use crate::limits::{self, Bound, WAITS};
 use crate::ops::types::{Address, Media, Origin};
 use crate::ops::whatsapp::ChannelRaw;
@@ -84,6 +85,9 @@ pub struct Message {
     /// The messages of an album.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<String>,
+    /// Who reacted to it, and with what.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<Reaction>,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(skip)]
@@ -122,6 +126,7 @@ pub fn message(r: &Row) -> rusqlite::Result<Message> {
         mentions: extras.mentions,
         origin: extras.origin,
         parts: Vec::new(),
+        reactions: Vec::new(),
     })
 }
 
@@ -171,6 +176,31 @@ fn reused() -> ApiError {
 pub(crate) const WITH_FILES: [&str; 8] =
     ["image", "video", "gif", "video_note", "voice", "audio", "document", "sticker"];
 
+/// How far a message got.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Failed,
+    Queued,
+    Sending,
+    Accepted,
+    Delivered,
+    Read,
+}
+
+impl State {
+    const fn code(self) -> i64 {
+        match self {
+            Self::Failed => FAILED,
+            Self::Queued => QUEUED,
+            Self::Sending => SENDING,
+            Self::Accepted => ACCEPTED,
+            Self::Delivered => DELIVERED,
+            Self::Read => READ,
+        }
+    }
+}
+
 /// Which messages to list.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -186,6 +216,8 @@ pub struct Which {
     pub offset: i64,
     /// Only messages this number sent, or only messages it received.
     pub from_me: Option<bool>,
+    /// Only messages this number sent that got exactly this far.
+    pub state: Option<State>,
     /// Only pictures, videos, sounds, documents and stickers.
     pub with_files: bool,
     /// Unix seconds.
@@ -196,6 +228,21 @@ pub struct Which {
     pub query: Option<String>,
     /// Also count all messages that fit.
     pub count: bool,
+}
+
+fn add_reactions(c: &Connection, device: rusqlite::types::Value, rows: &mut [Message]) -> rusqlite::Result<()> {
+    let ids = json!(rows.iter().map(|m| &m.id).collect::<Vec<_>>()).to_string();
+    let sql = "SELECT message, sender, emoji, at FROM reactions
+        WHERE device_id = ?1 AND message IN (SELECT value FROM json_each(?2)) ORDER BY at, sender";
+    let mut found = c.prepare_cached(sql)?;
+    let mut each = found.query(params![device, ids])?;
+    while let Some(r) = each.next()? {
+        let id: String = r.get(0)?;
+        if let Some(m) = rows.iter_mut().find(|m| m.id == id) {
+            m.reactions.push(Reaction { sender: r.get(1)?, emoji: r.get(2)?, at: r.get(3)? });
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -377,6 +424,11 @@ impl Core {
         // Only the conditions that were asked for, so that each question can use the index that fits it.
         let mut values: Vec<rusqlite::types::Value> = vec![device.to_owned().into()];
         let mut fits = String::from("device_id = ?1");
+        if let Some(state) = which.state {
+            // SQLite takes the small index of waiting or of failed messages only when it reads the same words here.
+            let waits = if matches!(state, State::Queued | State::Sending) { " AND state IN (0, 1)" } else { "" };
+            fits.push_str(&format!(" AND from_me = 1{waits} AND state = {}", state.code()));
+        }
         let mut and = |condition: &str, value: rusqlite::types::Value| {
             values.push(value);
             fits.push_str(" AND ");
@@ -415,12 +467,15 @@ impl Core {
         let sql = format!("SELECT {MESSAGE} FROM messages WHERE {fits}");
         let read = move |c: &Connection| {
             let mut found = c.prepare_cached(&sql)?;
-            let rows: rusqlite::Result<Vec<Message>> = found.query_map(params_from_iter(values), message)?.collect();
+            let device = values[0].clone();
+            let mut rows =
+                found.query_map(params_from_iter(values), message)?.collect::<rusqlite::Result<Vec<Message>>>()?;
+            add_reactions(c, device, &mut rows)?;
             let total = match count {
                 Some((sql, values)) => Some(c.prepare_cached(&sql)?.query_row(params_from_iter(values), |r| r.get(0))?),
                 None => None,
             };
-            Ok((rows?, total))
+            Ok((rows, total))
         };
         let (mut rows, total) = self.store.read(read).await?;
         for file in rows.iter_mut().filter_map(|m| m.content.as_mut()).flat_map(Content::files) {

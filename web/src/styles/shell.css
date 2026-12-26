@@ -1,0 +1,339 @@
+.shell {
+  display: grid;
+  grid-template-columns: 228px minmax(0, 1fr);
+  height: 100%;
+}
+.shell > aside {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px 10px;
+  background: var(--night);
+  color: var(--night-text);
+  min-height: 0;
+}
+.shell > aside .which,
+.shell > aside .mine-menu {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px;
+  border-radius: 12px;
+  transition: background 0.15s;
+}
+.shell > aside .mine-menu {
+  min-height: 44px;
+  color: var(--night-quiet);
+}
+.shell > aside .which:hover,
+.shell > aside .mine-menu:hover,
+.shell > aside [aria-expanded="true"] {
+  background: var(--night-2);
+}
+.shell > aside > button > svg:last-child {
+  margin-left: auto;
+  color: var(--night-quiet);
+}
+.shell > aside > .mine-menu > svg:first-child {
+  margin: 0;
+}
+.shell > aside small.good {
+  color: #7fd6b4;
+}
+.shell > aside small.ask {
+  color: #f7c65b;
+}
+.shell > aside small.bad {
+  color: #ff9d8c;
+}
+.shell > aside :focus-visible {
+  outline-color: var(--sun);
+}
+.names {
+  display: grid;
+  min-width: 0;
+  line-height: 1.3;
+  text-align: left;
+}
+.names small {
+  font-size: 0.8125rem;
+}
+.shell nav {
+  flex: 1;
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  overflow: auto;
+}
+.shell nav a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--night-quiet);
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.shell nav a:hover {
+  background: var(--night-2);
+  color: var(--night-text);
+}
+.shell nav a[aria-current] {
+  background: var(--night-2);
+  color: var(--night-text);
+}
+.shell nav a[aria-current] svg {
+  color: var(--sun);
+}
+.shell > main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.screen {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.lost,
+.demo {
+  padding: 7px 24px;
+  font-size: 0.8125rem;
+  background: var(--ask-soft);
+  color: var(--ask);
+}
+.demo {
+  background: var(--sunk);
+  color: var(--quiet);
+}
+.lost a {
+  color: inherit;
+  font-weight: 700;
+}
+main:focus {
+  outline: 0;
+}
+.skip {
+  position: fixed;
+  z-index: 5;
+  top: 8px;
+  left: 8px;
+}
+.skip:not(:focus) {
+  opacity: 0;
+  pointer-events: none;
+}
+.menu .face {
+  width: 32px;
+  height: 32px;
+}
+.menu [aria-current] {
+  background: var(--chosen);
+}
+.page {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: 24px;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 32px 28px 64px;
+}
+.page.narrow {
+  max-width: 720px;
+}
+.head {
+  display: flex;
+  gap: 16px;
+  align-items: start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.head p {
+  margin-top: 6px;
+  max-width: 62ch;
+}
+.facts {
+  display: grid;
+  border-top: 1px solid var(--line);
+}
+.facts > div {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+.facts dt {
+  color: var(--quiet);
+}
+.facts dd {
+  overflow-wrap: anywhere;
+}
+.door {
+  display: grid;
+  place-items: center;
+  min-height: 100%;
+  padding: 24px;
+  overflow: auto;
+}
+.door form {
+  width: min(360px, 100%);
+}
+.door img {
+  border-radius: 14px;
+}
+.scan {
+  display: grid;
+  grid-template-columns: 296px 1fr;
+  gap: 32px;
+  align-items: center;
+}
+.qr {
+  display: grid;
+  place-items: center;
+  width: 296px;
+  height: 296px;
+  border-radius: 18px;
+  background: #fff;
+  color: #53617d;
+  border: 1px solid var(--line);
+}
+.steps {
+  display: grid;
+  gap: 10px;
+  counter-reset: s;
+}
+.steps li {
+  counter-increment: s;
+  display: block;
+  padding-left: 34px;
+  position: relative;
+}
+.steps li::before {
+  content: counter(s);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  background: var(--chosen);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  line-height: 23px;
+  text-align: center;
+}
+.pair {
+  font-size: 2rem;
+  letter-spacing: 0.12em;
+  padding: 16px 22px;
+  border-radius: 14px;
+  background: var(--sunk);
+  justify-self: start;
+}
+.waits {
+  display: grid;
+  gap: 10px;
+  min-height: 120px;
+}
+.wait.h56 {
+  height: 56px;
+}
+.which .face {
+  width: 38px;
+  height: 38px;
+}
+nav .rest {
+  display: none;
+}
+@media (max-width: 760px) {
+  .shell nav > h3,
+  .shell nav > a:nth-of-type(n + 4) {
+    display: none;
+  }
+  .shell nav .rest {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 52px;
+    color: var(--night-quiet);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+  .shell nav .menu a {
+    flex-direction: row;
+    justify-content: start;
+    gap: 10px;
+    min-height: 44px;
+    padding: 6px 10px;
+    font-size: 1rem;
+    color: var(--text);
+  }
+  .shell nav .menu a:hover {
+    background: var(--hover);
+  }
+  .shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr auto;
+  }
+  .shell > aside {
+    display: contents;
+  }
+  .shell > aside > .which {
+    grid-row: 1;
+    border-radius: 0;
+    min-height: 60px;
+    padding: 8px 60px 8px 14px;
+    background: var(--night);
+  }
+  .shell > aside > .mine-menu {
+    position: fixed;
+    top: 8px;
+    right: 6px;
+    width: 44px;
+  }
+  .shell > aside > .mine-menu span {
+    display: none;
+  }
+  .shell > aside > .which:hover {
+    background: var(--night);
+  }
+  .shell > main {
+    grid-row: 2;
+  }
+  .shell nav {
+    grid-row: 3;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
+    background: var(--night);
+  }
+  .shell nav a {
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    min-height: 52px;
+    padding: 0;
+    font-size: 0.75rem;
+  }
+  .page {
+    padding: 22px 18px 48px;
+  }
+  .scan {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+  .facts > div {
+    grid-template-columns: 128px 1fr;
+  }
+}

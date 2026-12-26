@@ -55,6 +55,9 @@ async fn a_message_that_waits_or_failed_says_what_to_do() {
     assert_eq!(states(&cancelled), ["queued", "failed"]);
     assert_eq!(cancelled["steps"][1]["why"], "Cancelled before it was sent.");
     assert_eq!(cancelled["next"], "Nothing. Somebody cancelled it.");
+    let of = |state: &str| json!({ "state": state });
+    assert_eq!(api.call("messages.list", of("failed")).await["messages"][0]["id"], sent["id"]);
+    assert_eq!(api.call("messages.list", of("queued")).await["messages"], json!([]));
 
     api.whatsapp.lose_answers.store(true, Ordering::Relaxed);
     let sent = api.call("messages.send_text", json!({ "to": FRIEND, "text": "hi" })).await;

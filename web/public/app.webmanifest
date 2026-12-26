@@ -1,0 +1,1 @@
+{ "name": "Wigwag", "short_name": "Wigwag", "start_url": "./", "display": "standalone", "background_color": "#0e1a30", "theme_color": "#0e1a30", "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }] }

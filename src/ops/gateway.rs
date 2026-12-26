@@ -542,7 +542,11 @@ fn messages() -> Vec<Op> {
             "/devices/{device}/messages/{id}",
             Read,
             "Read one message and how far it got.",
-            |cx, i: OneMessage| async move { cx.core.message(&cx.device, &i.id).await },
+            |cx, i: OneMessage| async move {
+                let mut found = cx.core.message(&cx.device, &i.id).await?;
+                found.reactions = cx.core.reactions(&cx.device, &i.id)?;
+                Ok(found)
+            },
         ),
         op(
             "messages.story",

@@ -5,7 +5,7 @@ const moves = [
   ['Evolution Go', 'Today', 'Tokens, webhook addresses and proxies come along. It keeps no messages, so the history starts here.'],
   ['Evolution API, OpenWA, WAHA', 'After that', 'Depends on the engine you use. A browser profile needs one new QR code per number.'],
 ];
-const missing = ['A dashboard', 'A ready Docker image and program files', 'Chatwoot, S3, PostgreSQL and an n8n node', 'The official Cloud API behind the same routes'];
+const missing = ['A ready Docker image and program files', 'Chatwoot, S3, PostgreSQL and an n8n node', 'The official Cloud API behind the same routes'];
 ---
 <section class="wrap move" id="switch">
   <h2>Switch without asking anyone to scan again</h2>
@@ -24,8 +24,8 @@ const missing = ['A dashboard', 'A ready Docker image and program files', 'Chatw
       <h2>Run your own</h2>
       <p>One program, one folder. No database server, no Redis, no browser to look after. The first build takes a few minutes.</p>
       <p>
-        <code>--demo</code> gives you the practice phones from this page. Leave it out and scan the code at
-        <code>/v1/devices/shop/qr</code> to link a number. This is version 0.1, so begin with one you can spare.
+        <code>--demo</code> gives you the practice phones from this page. The log shows a link that opens the
+        dashboard. Leave <code>--demo</code> out and scan the code you see there to link a number. This is version 0.1, so begin with one you can spare.
       </p>
       <p class="links"><a class="go" href="https://github.com/blackshrub/wigwag">Get it on GitHub</a> <a href="/api">Read the API</a></p>
     </div>
@@ -36,7 +36,7 @@ docker run -d --name wigwag \\
   -p 127.0.0.1:3000:3000 \\
   -v wigwag:/data wigwag --demo
 
-docker exec wigwag cat /data/api-key`}</code></pre></div>
+docker logs wigwag`}</code></pre></div>
     <div class="later">
       <h3>Not there yet</h3>
       <ul>{missing.map((m) => <li>{m}</li>)}</ul>

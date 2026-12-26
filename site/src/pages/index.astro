@@ -75,10 +75,14 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
   </section>
 
   <section class="wire" aria-label="What went over the wire">
-    <div class="wrap">
+    <div class="wrap sheets">
       <figure><figcaption>Your request <button type="button" id="copy">Copy</button></figcaption><pre id="asked"></pre></figure>
       <figure><figcaption>The answer <span id="took"></span></figcaption><pre id="answered"><span class="quiet">Press Send to see it.</span></pre></figure>
       <figure><figcaption>What happened next</figcaption><ol id="events"><li class="quiet">Live events appear here, the same ones your server gets as webhooks.</li></ol></figure>
+    </div>
+    <div class="wrap desk">
+        <button type="button" class="go" id="dashboard">Open the dashboard</button>
+        <span id="dashboard-said" role="status">The same message is there, in a chat, with every step it took. You are signed in for an hour.</span>
     </div>
   </section>
 
@@ -90,6 +94,7 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
 
 <script src="../scripts/home.ts"></script>
 <style>
+  .desk { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding-top: 24px; }
   .scene { position: relative; overflow: hidden; background:
       radial-gradient(60% 46% at 62% 78%, #ffb98066, transparent 70%),
       linear-gradient(#0e1a30, #1c2f5c 48%, #6f466c 74%, #e98a62 92%); }
@@ -156,7 +161,7 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
   li:global(.no) .tag time { color: #ff9c8a; }
 
   .wire { background: var(--ink); padding: 6px 0 0; }
-  .wire .wrap { display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 1px; border: 1px solid var(--line); border-radius: 16px; background: var(--line); overflow: hidden; }
+  .wire .sheets { display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 1px; border: 1px solid var(--line); border-radius: 16px; background: var(--line); overflow: hidden; }
   figure { min-width: 0; padding: 14px 18px 18px; background: #111f3a; }
   figcaption { display: flex; justify-content: space-between; align-items: center; min-height: 30px; margin-bottom: 8px; font-weight: 650; }
   figcaption span { font: 500 0.875rem var(--mono); color: var(--yellow); }
@@ -178,7 +183,7 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
     .bird { left: calc(50% - 26px); width: 92px; bottom: calc(200px - var(--y) * 0.833px - 4px); }
     .tag { inset: calc(var(--y) * 0.833px + 10px) 0 auto; }
     .tag b { font-size: 0.875rem; } .tag small { display: none; } .tag time { font-size: 0.75rem; }
-    .wire .wrap { grid-template-columns: minmax(0, 1fr); }
+    .wire .sheets { grid-template-columns: minmax(0, 1fr); }
     figure pre, #events { height: auto; min-height: 96px; max-height: 260px; }
   }
   /* Text made twice as large on a phone: the stations become a list. */

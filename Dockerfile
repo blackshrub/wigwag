@@ -1,4 +1,12 @@
 # docker build -t wigwag . && docker run -p 127.0.0.1:3000:3000 -v wigwag:/data wigwag --demo
+FROM node:24-slim AS web
+RUN npm install --global --silent pnpm@12.23.0
+WORKDIR /web
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY web .
+RUN pnpm run build
+
 FROM rust:1.95-slim-trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make
 # "measure" is what the numbers in the README were measured with. An empty value adds link-time optimization,
@@ -6,6 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make
 ARG BUILD=measure
 WORKDIR /src
 COPY . .
+COPY --from=web /web/dist web/dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
     ./scripts/build.sh $BUILD && cp target/release/wigwag /wigwag
 

@@ -30,7 +30,7 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 - [x] A public playground: every visitor of a `--demo` server gets an own device and key for an hour
 - [ ] A page your customer opens to link their own number, without an account on your server
 - [ ] Events to NATS, Kafka, RabbitMQ and SQS
-- [ ] Every request in the dashboard as curl, TypeScript, Python, PHP and Go
+- [x] Every request in the dashboard as curl, TypeScript, Python, PHP and Go
 
 ## Keeping a business running
 
@@ -64,7 +64,7 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 ## Very easy to start
 
 - [ ] Login with the company account (OIDC) for API, dashboard and MCP
-- [ ] Dashboard: link, inbox, send, blast, schedules, webhooks, keys, calls, settings
+- [x] Dashboard: link, inbox, send, blast, schedules, webhooks, keys, calls, settings
 - [ ] `setup`
 - [x] `wigwag doctor` looks at an installation and says what to repair
 - [ ] Docker image for Intel, AMD and ARM, files for Linux, Windows and macOS

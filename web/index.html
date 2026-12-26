@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <base href="/dashboard/" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#0e1a30" />
+    <meta name="robots" content="noindex" />
+    <title>Wigwag</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="app.webmanifest" />
+    <script>
+      const kept = localStorage.getItem('wigwag.look');
+      if (kept) document.documentElement.dataset.look = kept;
+      // Asked before the script of the page is here, so the first screen waits for one answer less.
+      if (!location.hash.startsWith('#start=')) window.early = fetch('../v1/session', { headers: { 'x-wigwag': '1' } }).catch(() => null);
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </head>
+  <body><div id="app"></div></body>
+</html>

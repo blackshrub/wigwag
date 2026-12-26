@@ -303,6 +303,14 @@ async fn the_description_and_the_tools_list_every_operation() {
     let registry = wigwag::ops::all();
     let count = registry.ops().len();
     let (_, document) = api.ask("", "GET", "/v1/openapi.json", Value::Null).await;
+    // The browser gets the same thing in a tenth of the bytes.
+    let small =
+        api.http.get(format!("{}/v1/openapi.json", api.base)).header("accept-encoding", "gzip").send().await.unwrap();
+    assert_eq!(small.headers()["content-encoding"], "gzip");
+    let mut unpacked = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&small.bytes().await.unwrap()[..]), &mut unpacked)
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&unpacked).unwrap(), document);
     let described: usize = document["paths"].as_object().unwrap().values().map(|p| p.as_object().unwrap().len()).sum();
     assert_eq!(described, count);
     // Every reference in the file leads somewhere.

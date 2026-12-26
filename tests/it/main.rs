@@ -4,6 +4,7 @@ mod automation;
 mod calls;
 mod common;
 mod content;
+mod dashboard;
 mod flow;
 mod gowa;
 mod guests;

@@ -124,9 +124,10 @@ async fn run() -> Result<()> {
     );
     let settings = Settings {
         guests,
+        demo,
         keep,
         base_path: wigwag::settings::base_path(&env(&["WIGWAG_BASE_PATH", "APP_BASE_PATH"]).unwrap_or_default())?,
-        owner_secrets: logins.chain([key]).collect(),
+        owner_secrets: logins.chain([key.clone()]).collect(),
         webhook_url: env(&["WIGWAG_WEBHOOK", "WHATSAPP_WEBHOOK"]),
         webhook_secret,
         webhook_events: env(&["WIGWAG_WEBHOOK_EVENTS", "WHATSAPP_WEBHOOK_EVENTS"]),
@@ -151,6 +152,15 @@ async fn run() -> Result<()> {
     tracing::info!("Wigwag is ready on http://{listen}");
     if first {
         tracing::info!("Your API key is in {}", key_file.display());
+    }
+    // An address that listens everywhere is not one to open.
+    let place = listen.replace("0.0.0.0", "localhost").replace("[::]", "localhost");
+    if core.access.is_new() {
+        let code = core.access.link(&key);
+        tracing::info!("Open the dashboard with this link. It works once, within an hour:");
+        tracing::info!("http://{place}{}/dashboard/#start={code}", core.settings.base_path);
+    } else {
+        tracing::info!("Dashboard: http://{place}{}/dashboard/", core.settings.base_path);
     }
     // Built once here. Given as a plain router, axum copies and rebuilds every route for each new connection.
     axum::serve(socket, router(core).with_state(()).into_make_service())

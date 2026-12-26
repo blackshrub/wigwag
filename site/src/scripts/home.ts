@@ -242,3 +242,20 @@ button.disabled = false;
 delete button.dataset.loading;
 restore().catch(() => {});
 addEventListener('pageshow', (e) => e.persisted && restore().catch(() => {}));
+
+/** The dashboard of this visitor's own number. The gateway trades the key for a cookie. */
+const door = document.getElementById('dashboard') as HTMLButtonElement;
+door.onclick = async () => {
+  const told = document.getElementById('dashboard-said')!;
+  door.disabled = true;
+  try {
+    const { key, device } = await shop.sandbox();
+    const enter = { method: 'POST', headers: { 'content-type': 'application/json', 'x-wigwag': '1' }, body: JSON.stringify({ key }) };
+    const answer = await fetch('/v1/session', enter);
+    if (!answer.ok) throw new Error(reason(await answer.json().catch(() => undefined)) ?? 'The sandbox does not answer. Try again in a minute.');
+    location.href = `/dashboard/n/${device}/inbox${last && !last.to.endsWith('463') ? `/${last.to}@s.whatsapp.net` : ''}`;
+  } catch (e) {
+    told.textContent = (e as Error).message;
+  }
+  door.disabled = false;
+};

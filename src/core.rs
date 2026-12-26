@@ -79,6 +79,8 @@ pub struct Settings {
     pub proxy: Option<String>,
     /// How many visitors a `--demo` server takes at once. None means that it is no playground.
     pub guests: usize,
+    /// No message leaves, and the people of `PEOPLE` answer.
+    pub demo: bool,
     pub keep: crate::keep::Keep,
     /// In front of every address, such as `/whatsapp`, for a server behind a proxy that shares its name. Empty for none.
     pub base_path: String,

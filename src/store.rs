@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS messages (
     UNIQUE (device_id, id, chat)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS messages_queue ON messages (device_id, not_before, seq) WHERE from_me = 1 AND state IN (0, 1);
+CREATE INDEX IF NOT EXISTS messages_failed ON messages (device_id, seq) WHERE state = -1;
 CREATE INDEX IF NOT EXISTS messages_chat ON messages (device_id, chat, seq DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS messages_key ON messages (device_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS chats (
@@ -291,9 +292,10 @@ impl Store {
         let conn = connect(path).with_context(|| format!("open {}", path.display()))?;
         // One transaction, because each statement alone would wait for the disk: 35 waits instead of one.
         conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {SCHEMA} {} {} COMMIT;",
+            "BEGIN IMMEDIATE; {SCHEMA} {} {} {} COMMIT;",
             crate::story::SCHEMA,
-            crate::limits::SCHEMA
+            crate::limits::SCHEMA,
+            crate::session::SCHEMA
         ))?;
         let (writer, jobs) = mpsc::channel();
         std::thread::Builder::new().name("store-writer".into()).spawn(move || write_loop(&conn, &jobs))?;

@@ -13,9 +13,10 @@ use sha2::{Digest, Sha256};
 use crate::core::{ApiError, now};
 use crate::limits::{self, Bound, Limits};
 use crate::ops::{Caller, Scope};
+use crate::session::Sessions;
 use crate::store::Store;
 
-type Hash = [u8; 32];
+pub(crate) type Hash = [u8; 32];
 
 struct Known {
     id: Option<String>,
@@ -25,7 +26,11 @@ struct Known {
 
 /// Holds hashes only. Looking up a hash does not leak the secret through timing.
 #[derive(Default)]
-pub struct Access(RwLock<HashMap<Hash, Known>>);
+pub struct Access {
+    known: RwLock<HashMap<Hash, Known>>,
+    /// Browsers that signed in, see `session.rs`.
+    pub(crate) sessions: Sessions,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Key {
@@ -48,7 +53,7 @@ pub struct NewKey {
     pub secret: String,
 }
 
-fn hash(secret: &str) -> Hash {
+pub(crate) fn hash(secret: &str) -> Hash {
     Sha256::digest(secret).into()
 }
 
@@ -71,14 +76,15 @@ const KEY: &str = "hash, id, name, scopes, devices, created_at, expires_at";
 
 impl Access {
     pub async fn open(store: &Store, owner: &[String]) -> anyhow::Result<Self> {
-        let access = Self::default();
+        let mut access = Self::default();
         for secret in owner {
             let known = Known { id: None, caller: Caller::owner(), expires_at: None };
-            access.0.write().unwrap().insert(hash(secret), known);
+            access.known.write().unwrap().insert(hash(secret), known);
         }
         for (hash, key) in Self::rows(store).await? {
             access.learn(hash, &key);
         }
+        access.sessions.open(store).await?;
         Ok(access)
     }
 
@@ -106,13 +112,18 @@ impl Access {
             bound: key.limits.clone().map(bound),
         };
         let known = Known { id: Some(key.id.clone()), caller, expires_at: key.expires_at };
-        self.0.write().unwrap().insert(hash, known);
+        self.known.write().unwrap().insert(hash, known);
     }
 
     fn find(&self, secret: &str) -> Option<Caller> {
-        let known = self.0.read().unwrap();
-        let found = known.get(&hash(secret))?;
-        found.expires_at.is_none_or(|end| end > now()).then(|| found.caller.clone())
+        self.behind(&hash(secret)).map(|(caller, _)| caller)
+    }
+
+    /// Who has the secret with this hash, and until when.
+    pub(crate) fn behind(&self, hash: &Hash) -> Option<(Caller, Option<i64>)> {
+        let known = self.known.read().unwrap();
+        let found = known.get(hash)?;
+        found.expires_at.is_none_or(|end| end > now()).then(|| (found.caller.clone(), found.expires_at))
     }
 
     /// Takes `Bearer key`, or Basic with `user:password` as configured, or any user with an API key as password.
@@ -173,7 +184,7 @@ impl Access {
                 c.query_row("DELETE FROM keys WHERE id = ?1 RETURNING id", [row], |r| r.get::<_, String>(0)).optional()
             })
             .await?;
-        self.0.write().unwrap().retain(|_, known| known.id.as_deref() != Some(&id));
+        self.known.write().unwrap().retain(|_, known| known.id.as_deref() != Some(&id));
         gone.map(drop).ok_or_else(|| ApiError::new(404, "KEY_NOT_FOUND", format!("There is no API key \"{id}\".")))
     }
 }
