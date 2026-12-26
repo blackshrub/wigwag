@@ -257,7 +257,7 @@ actions! {
         "contacts.block" Post "/contacts/{contact}/block" Privacy ContactBlock { contact: Address } -> Done;
         /// Unblock a person.
         "contacts.unblock" Delete "/contacts/{contact}/block" Privacy ContactUnblock { contact: Address } -> Done;
-        /// Follow when a person is online. The changes arrive as `presence` events.
+        /// Follow when a person is online, told as `presence` events while your number shows as online too.
         "contacts.watch" Post "/contacts/{contact}/watch" Read ContactWatch { contact: Address } -> Done;
         /// Stop following when a person is online.
         "contacts.unwatch" Delete "/contacts/{contact}/watch" Read ContactUnwatch { contact: Address } -> Done;
@@ -285,7 +285,7 @@ actions! {
         "profile.set_picture" Put "/profile/picture" Privacy ProfileSetPicture { picture: Media } -> Done;
         /// Remove the profile picture.
         "profile.remove_picture" Delete "/profile/picture" Privacy ProfileRemovePicture {} -> Done;
-        /// Show this number as online or offline.
+        /// Show this number as online or offline. While it is online, its phone stays silent for new messages.
         "profile.presence" Put "/profile/presence" Privacy ProfilePresence { presence: Presence } -> Done;
 
         // Privacy
