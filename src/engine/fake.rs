@@ -63,6 +63,8 @@ pub struct Fake {
     pub seen: Arc<Mutex<HashMap<String, u32>>>,
     /// When set, messages reach WhatsApp but its answer is lost, like a crash or a dead socket.
     pub lose_answers: Arc<AtomicBool>,
+    /// The name each phone lists for its linked device.
+    pub shown: Arc<Mutex<HashMap<String, String>>>,
     pub world: Arc<Mutex<World>>,
     /// Everything "WhatsApp" accepted, in order.
     pub sent: Arc<Mutex<Vec<Outgoing>>>,
@@ -210,6 +212,7 @@ impl Engine for Fake {
         device: &str,
         session: i32,
         _proxy: Option<&Proxy>,
+        shown: &str,
         sink: Arc<dyn Sink>,
     ) -> Result<Arc<dyn Link>> {
         let known = self.moved.lock().unwrap().get(&session).cloned();
@@ -232,6 +235,7 @@ impl Engine for Fake {
             peers: self.peers.clone(),
         });
         self.sinks.lock().unwrap().insert(device.into(), sink.clone());
+        self.shown.lock().unwrap().insert(device.into(), shown.into());
         let device = device.to_owned();
         let outdated = self.outdated.load(Ordering::Relaxed);
         tokio::spawn(async move {

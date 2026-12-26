@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -86,6 +86,8 @@ pub struct Settings {
     pub proxy: Option<String>,
     /// How many visitors a `--demo` server takes at once. None means that it is no playground.
     pub guests: usize,
+    /// What phones show under Linked devices, for devices without a name of their own.
+    pub name_on_phone: Option<String>,
     /// No message leaves, and the people of `PEOPLE` answer.
     pub demo: bool,
     pub keep: crate::keep::Keep,
@@ -159,7 +161,7 @@ pub(crate) struct Line {
     session: i32,
     pub(crate) link: tokio::sync::Mutex<Option<Arc<dyn Link>>>,
     pub(crate) online: AtomicBool,
-    qr: Mutex<Option<Qr>>,
+    pub(crate) qr: Mutex<Option<Qr>>,
     /// The call this device is in, or was in last.
     pub(crate) talk: Mutex<Option<Arc<Live>>>,
     passkey: Mutex<PasskeyStep>,
@@ -220,6 +222,7 @@ pub struct Core {
     pub mirror: Option<Arc<crate::mirror::Mirror>>,
     pub access: Access,
     proxy: Option<Proxy>,
+    name_on_phone: String,
     engine: Arc<dyn Engine>,
     lines: RwLock<HashMap<String, Arc<Line>>>,
     notices: broadcast::Sender<Arc<Notice>>,
@@ -259,6 +262,7 @@ impl Core {
         let media = MediaStore::open(files, settings.media_hosts.clone(), bucket)?;
         let mirror = crate::mirror::Mirror::open(settings.postgres.clone(), &store).await?;
         let proxy = settings.proxy.as_deref().map(Proxy::parse).transpose()?;
+        let name_on_phone = settings.name_on_phone.clone().unwrap_or_else(|| "Wigwag".into());
         let wanted = settings.clone();
         let webhooks = Arc::new(store.read(move |c| Webhooks::open(c, &wanted)).await?);
         let core = Arc::new_cyclic(|me| Self {
@@ -273,6 +277,7 @@ impl Core {
             live_due: Arc::default(),
             health: Health::default(),
             proxy,
+            name_on_phone,
             engine,
             lines: RwLock::default(),
             notices: broadcast::channel(4096).0,
@@ -409,7 +414,8 @@ impl Core {
             let turn = line.turn.fetch_add(1, Ordering::Relaxed) + 1;
             let ear = Ear { core: self.arc(), line: Arc::downgrade(line), turn };
             let proxy = self.proxy(id)?;
-            *link = Some(self.engine.open(id, line.session, proxy.as_ref(), Arc::new(ear)).await?);
+            let shown = self.device_settings(id)?.name_on_phone.unwrap_or_else(|| self.name_on_phone.clone());
+            *link = Some(self.engine.open(id, line.session, proxy.as_ref(), &shown, Arc::new(ear)).await?);
         }
         Ok(())
     }
@@ -679,8 +685,31 @@ impl Core {
                 let sql = "UPDATE devices SET business = ?2 WHERE id = ?1";
                 self.store.write(move |c| c.execute(sql, params![row, business])).await?;
             }
+            LinkEvent::LinkFailed { reason, message, todo } => {
+                let data = json!({ "reason": reason, "message": message, "todo": todo });
+                self.device_event(device, "device.link_failed", data).await?;
+            }
             LinkEvent::Online { jid, name } => {
                 let row = device.to_owned();
+                let sql = "SELECT jid FROM device_numbers WHERE device_id = ?1 AND jid <> ?2";
+                let other =
+                    self.store.read_now(|c| c.query_row(sql, [device, &jid], |r| r.get::<_, String>(0)).optional())?;
+                if other.is_some() && !self.device_settings(device)?.allow_other_number {
+                    let data = json!({
+                        "reason": "other_number",
+                        "message": "This device holds the chats of another number, so the new one was unlinked again.",
+                        "todo": "Make a new device for this number. To hand this device over with its chats, set allow_other_number first.",
+                    });
+                    self.device_event(device, "device.link_failed", data).await?;
+                    // Not in here: the connection waits for this event before it hears the answer to the goodbye.
+                    let (core, device) = (self.arc(), device.to_owned());
+                    tokio::spawn(async move {
+                        if let Err(e) = core.logout(&device).await {
+                            tracing::warn!(device, error = e.message, "could not unlink the other number");
+                        }
+                    });
+                    return Ok(());
+                }
                 let (jid_, name_) = (jid.clone(), name.clone());
                 self.store
                     .write(move |c| {
@@ -689,6 +718,7 @@ impl Core {
                                 jid = ?2, name = coalesce(nullif(?3, ''), name) WHERE id = ?1",
                             params![row, jid_, name_, now()],
                         )?;
+                        c.execute("INSERT OR REPLACE INTO device_numbers (device_id, jid) VALUES (?1, ?2)", [&row, &jid_])?;
                         // Handed over before the connection dropped, never answered: send the same id again now.
                         c.execute(
                             "UPDATE messages SET updated_at = 0 WHERE device_id = ?1 AND from_me = 1 AND state = 1",

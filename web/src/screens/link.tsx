@@ -12,6 +12,7 @@ export const Link = () => {
   const [code, setCode] = createSignal('');
   const [way, setWay] = createSignal<'scan' | 'type'>('scan');
   const [error, setError] = createSignal('');
+  const [failed, setFailed] = createSignal<{ message: string; todo: string }>();
   let name!: HTMLInputElement;
   let number!: HTMLInputElement;
   let next: ReturnType<typeof setTimeout> | undefined;
@@ -40,6 +41,7 @@ export const Link = () => {
     listen((e) => {
       if (e.device !== device()) return;
       if (e.event === 'device.qr') scan();
+      if (e.event === 'device.link_failed') setFailed(e.data as { message: string; todo: string });
       if (e.event === 'device.connected') done().catch(wrong);
     }),
   );
@@ -86,6 +88,13 @@ export const Link = () => {
           </form>
         }
       >
+        <Show when={failed()}>
+          {(f) => (
+            <Note kind="bad">
+              {f().message} {f().todo}
+            </Note>
+          )}
+        </Show>
         <Show
           when={way() === 'scan'}
           fallback={

@@ -51,6 +51,11 @@ pub struct DeviceSettings {
     /// Every so many hours the number sends a message to itself, which deletes itself again. When WhatsApp does not
     /// answer it, the connection is opened anew. 0 means never.
     pub self_test_hours: u32,
+    /// The name your phone shows for Wigwag under Linked devices. It counts the next time the number is linked.
+    pub name_on_phone: Option<String>,
+    /// Let another number take over this device with its chats and history. Without it, Wigwag unlinks the other number again,
+    /// so the chats of two numbers never mix.
+    pub allow_other_number: bool,
 }
 
 impl Default for DeviceSettings {
@@ -68,6 +73,8 @@ impl Default for DeviceSettings {
             new_chats_per_minute: None,
             new_chats_per_day: None,
             self_test_hours: 0,
+            name_on_phone: None,
+            allow_other_number: false,
         }
     }
 }
@@ -287,11 +294,19 @@ impl Core {
     }
 
     pub async fn set_device_settings(&self, device: &str, new: DeviceSettings) -> Result<DeviceSettings, ApiError> {
-        self.line(device)?;
+        let line = self.line(device)?;
+        if new.name_on_phone.as_ref().is_some_and(|n| n.trim().is_empty() || n.chars().count() > 40) {
+            return Err(ApiError::new(400, "VALIDATION_ERROR", "name_on_phone: 1 to 40 characters."));
+        }
+        let renamed = self.device_settings(device)?.name_on_phone != new.name_on_phone;
         let text = serde_json::to_string(&new).map_err(anyhow::Error::from)?;
         let row = device.to_owned();
         self.store.write(move |c| c.execute("UPDATE devices SET settings = ?2 WHERE id = ?1", [row, text])).await?;
-        self.line(device)?.wake.notify_one();
+        line.wake.notify_one();
+        // A code that waits for its scan carries the old name.
+        if renamed && line.qr.lock().unwrap().is_some() {
+            self.reconnect(device).await?;
+        }
         Ok(new)
     }
 

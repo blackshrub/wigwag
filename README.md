@@ -341,6 +341,7 @@ Everything has a default that is safe. Set these in the environment or in `setti
 | `WIGWAG_NEW_CHATS_PER_DAY` | by age of the link | A fixed limit instead |
 | `WIGWAG_MEDIA_HOSTS` | none | Hosts in your own network that files may come from |
 | `WIGWAG_GUESTS` | `0` | With `--demo`: how many visitors may each get a device and key of their own for an hour, from `POST /v1/guests` |
+| `WIGWAG_DEVICE_NAME` | `Wigwag` | The name phones show under Linked devices. A device can have its own, `name_on_phone` in its settings |
 | `WIGWAG_PROXY` | none | A proxy for the connection to WhatsApp |
 | `WIGWAG_KEEP_EVENTS_DAYS` | `30` | How long events and finished webhook deliveries stay. `0` means forever, here and below |
 | `WIGWAG_KEEP_MESSAGES_DAYS` | `0` | How long messages stay. One that still has to go out is never removed |

@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS self_tests (
     reconnected INTEGER NOT NULL,
     error TEXT
 ) STRICT, WITHOUT ROWID;
+-- The number whose chats a device holds, also while no phone is linked.
+CREATE TABLE IF NOT EXISTS device_numbers (
+    device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    jid TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+INSERT OR IGNORE INTO device_numbers (device_id, jid) SELECT id, jid FROM devices WHERE jid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS events_device ON events (device_id, seq) WHERE event GLOB 'device.*';
 ";
 

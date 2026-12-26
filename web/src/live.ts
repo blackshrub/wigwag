@@ -25,6 +25,7 @@ const NAMES = [
   'device.connected',
   'device.disconnected',
   'device.logged_out',
+  'device.link_failed',
   'device.outdated',
   'device.passkey',
   'device.qr',

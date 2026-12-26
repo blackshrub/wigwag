@@ -55,6 +55,15 @@ export const Settings = (p: { device: string; may: boolean }) => {
             set={(on) => save({ ignore_groups: on })}
           />
           <Switch label="Keep status updates out" on={!!s().ignore_statuses} set={(on) => save({ ignore_statuses: on })} />
+          <Field label="Name on the phone" hint="What WhatsApp shows under Linked devices. It counts the next time you link the number.">
+            <input
+              class="in"
+              maxlength="40"
+              placeholder="Wigwag"
+              value={s().name_on_phone ?? ''}
+              onChange={(e) => save({ name_on_phone: e.currentTarget.value.trim() || null })}
+            />
+          </Field>
           <h2>Safety</h2>
           <div class="two">
             <Field label="New people each day" hint="Empty takes the limit of the server. 0 means no limit.">

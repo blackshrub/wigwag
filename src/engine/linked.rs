@@ -18,8 +18,10 @@ use whatsapp_rust::types::events::{Event, EventKind, InboundMessage};
 use whatsapp_rust::types::message::{EditAttribute, MessageSource};
 use whatsapp_rust::types::presence::ReceiptType;
 use whatsapp_rust::version::fetch_latest_app_version;
+use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::wacore::version::WA_WEB_VERSION_STR;
 use whatsapp_rust::waproto::whatsapp as wa;
+use whatsapp_rust::waproto::whatsapp::device_props::PlatformType;
 use whatsapp_rust::{InboundDurabilityHook, Jid};
 use whatsapp_rust_tokio_transport::TokioWebSocketTransportFactory;
 
@@ -31,7 +33,7 @@ use super::moved::{Adopted, Keys};
 use super::voice::{self, Offers};
 use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Proxy, Sealed, SendFailure, Sink, Talk, Wires};
 
-const WATCHED: [EventKind; 33] = [
+const WATCHED: [EventKind; 35] = [
     EventKind::PairingQrCode,
     EventKind::PairingQrCodesExhausted,
     EventKind::Connected,
@@ -59,6 +61,8 @@ const WATCHED: [EventKind; 33] = [
     EventKind::DeleteChatUpdate,
     EventKind::DeleteMessageForMeUpdate,
     EventKind::PairSuccess,
+    EventKind::PairError,
+    EventKind::QrScannedWithoutMultidevice,
     EventKind::PairPasskeyRequest,
     EventKind::PairPasskeyConfirmation,
     EventKind::PairPasskeyError,
@@ -126,7 +130,7 @@ pub async fn check(folder: &Path, wait: Duration) -> Result<Check> {
     }
     let started = Instant::now();
     let (tx, mut events) = mpsc::unbounded_channel();
-    let link = engine.open("check", engine.create().await?, None, Arc::new(Probe(tx))).await?;
+    let link = engine.open("check", engine.create().await?, None, "Wigwag", Arc::new(Probe(tx))).await?;
     let answer = tokio::time::timeout(wait, events.recv()).await;
     link.stop().await;
     match answer {
@@ -251,6 +255,16 @@ fn translate(event: &Event, client: &Client) -> Option<LinkEvent> {
             // The phone says `smba` or `smbi` for WhatsApp Business.
             LinkEvent::Paired { business: !p.business_name.is_empty() || p.platform.starts_with("smb") }
         }
+        Event::PairError(e) => LinkEvent::LinkFailed {
+            reason: "refused",
+            message: format!("The phone scanned the code, and linking stopped: {}", e.error),
+            todo: "Scan the new code. When it fails again, open WhatsApp on the phone, update it, and look under Linked devices whether four devices are linked already.",
+        },
+        Event::QrScannedWithoutMultidevice(_) => LinkEvent::LinkFailed {
+            reason: "old_whatsapp",
+            message: "The WhatsApp on this phone is too old to link devices.".into(),
+            todo: "Update WhatsApp on the phone, then scan the new code.",
+        },
         Event::Connected(_) => {
             LinkEvent::Online { jid: client.pn()?.to_non_ad().to_string(), name: client.push_name() }
         }
@@ -308,6 +322,7 @@ impl Engine for Linked {
         device: &str,
         session: i32,
         proxy: Option<&Proxy>,
+        shown: &str,
         sink: Arc<dyn Sink>,
     ) -> Result<Arc<dyn Link>> {
         let durable = Durable { device: device.into(), sink: sink.clone() };
@@ -328,6 +343,8 @@ impl Engine for Linked {
             .with_http_client_arc(http)
             .with_backend(self.db.store(session))
             .with_inbound_durability_hook(durable)
+            // WhatsApp Web speaks as a browser, and an iPhone files a kind it does not know under "other devices".
+            .with_device_props(DevicePropsOverride::new().with_os(shown).with_platform_type(PlatformType::CHROME))
             .on_event_for(&WATCHED, move |event, client| {
                 let (device, sink) = (device.clone(), sink.clone());
                 ringing.note(&event);

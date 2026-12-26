@@ -146,3 +146,57 @@ async fn the_timer_tests_and_a_queue_without_answers_gets_a_new_connection() {
     api.core.look_after().await.unwrap();
     assert_eq!(lost(&mut api).await, 1, "one new connection is enough");
 }
+
+/// The last thing told under this name.
+async fn told(api: &mut Api, event: &str) -> Value {
+    let log = api.call("events.list", json!({ "after": 0, "limit": 500 })).await;
+    log.as_array().unwrap().iter().rev().find(|e| e["event"] == event).map(|e| e["data"].clone()).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn another_number_does_not_take_over_the_chats_of_a_device() {
+    let mut api = Api::linked().await;
+    let own = api.call("devices.get", json!({})).await["jid"].clone();
+    let other = || LinkEvent::Online { jid: "6289999999999@s.whatsapp.net".into(), name: "Somebody else".into() };
+    let out = LinkEvent::LoggedOut { reason: "logged out".into(), code: 401, on_connect: false };
+    api.whatsapp.tell("shop", out).await;
+
+    // The same number may come back as often as it likes.
+    let again = LinkEvent::Online { jid: own.as_str().unwrap().into(), name: "Demo".into() };
+    api.whatsapp.tell("shop", again).await;
+    assert_eq!(api.call("devices.get", json!({})).await["jid"], own);
+
+    api.whatsapp.tell("shop", other()).await;
+    let failed = told(&mut api, "device.link_failed").await;
+    assert_eq!(failed["reason"], "other_number", "{failed}");
+    assert!(failed["todo"].as_str().unwrap().contains("allow_other_number"));
+    assert_ne!(api.call("devices.get", json!({})).await["jid"], "6289999999999@s.whatsapp.net");
+
+    // Unless the owner of the device wants it.
+    api.call("devices.change_settings", json!({ "allow_other_number": true })).await;
+    api.whatsapp.tell("shop", other()).await;
+    assert_eq!(api.call("devices.get", json!({})).await["jid"], "6289999999999@s.whatsapp.net");
+}
+
+#[tokio::test]
+async fn a_link_that_fails_says_why() {
+    let mut api = Api::linked().await;
+    let failed = LinkEvent::LinkFailed { reason: "old_whatsapp", message: "Too old.".into(), todo: "Update it." };
+    api.whatsapp.tell("shop", failed).await;
+    let failed = told(&mut api, "device.link_failed").await;
+    assert_eq!(failed, json!({ "reason": "old_whatsapp", "message": "Too old.", "todo": "Update it." }));
+}
+
+#[tokio::test]
+async fn phones_list_the_name_that_was_chosen() {
+    let mut api = Api::set(Arc::default(), |s| s.name_on_phone = Some("Our office".into())).await;
+    let shown = |api: &Api, device: &str| api.whatsapp.shown.lock().unwrap()[device].clone();
+    api.call("devices.create", json!({ "id": "shop" })).await;
+    api.call("devices.qr", json!({})).await;
+    assert_eq!(shown(&api, "shop"), "Our office");
+    api.call("devices.change_settings", json!({ "name_on_phone": "Front desk" })).await;
+    api.call("devices.reconnect", json!({})).await;
+    assert_eq!(shown(&api, "shop"), "Front desk");
+    let (status, _) = api.ask("owner", "PATCH", "/v1/devices/shop/settings", json!({ "name_on_phone": "  " })).await;
+    assert_eq!(status, 400);
+}

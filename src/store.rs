@@ -291,6 +291,25 @@ fn reader(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// Two programs on one folder would both send what waits in it, and WhatsApp would throw one of them out again and again.
+/// The folder is free again when the returned file is closed, also after a crash.
+pub fn alone(folder: &Path) -> Result<std::fs::File> {
+    let path = folder.join("wigwag.lock");
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&path)?;
+    match file.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
+            "Another Wigwag works with the data folder {}. Stop that one, or give this one its own folder with WIGWAG_DATA.",
+            folder.display()
+        ),
+        // Some network disks know no locks. Then nobody can tell, and it starts as before.
+        Err(std::fs::TryLockError::Error(e)) => {
+            tracing::warn!(error = %e, "this disk cannot keep a second Wigwag away")
+        }
+        Ok(()) => {}
+    }
+    Ok(file)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = connect(path).with_context(|| format!("open {}", path.display()))?;
@@ -404,6 +423,16 @@ fn write_loop(conn: &Connection, jobs: &mpsc::Receiver<Job>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_program_is_kept_off_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = alone(dir.path()).unwrap();
+        let refused = alone(dir.path()).unwrap_err().to_string();
+        assert!(refused.starts_with("Another Wigwag works with the data folder"), "{refused}");
+        drop(first);
+        alone(dir.path()).unwrap();
+    }
 
     #[tokio::test]
     async fn a_failed_write_does_not_undo_its_neighbours() {

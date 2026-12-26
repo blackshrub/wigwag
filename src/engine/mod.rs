@@ -42,6 +42,12 @@ pub enum LinkEvent {
     Paired {
         business: bool,
     },
+    /// The phone scanned the code and no link came of it. `reason` is a word for programs, `todo` a sentence for people.
+    LinkFailed {
+        reason: &'static str,
+        message: String,
+        todo: &'static str,
+    },
     Online {
         jid: String,
         name: String,
@@ -378,11 +384,13 @@ pub trait Engine: Send + Sync {
     async fn create(&self) -> Result<i32>;
     /// Makes a session from the keys of another gateway.
     async fn adopt(&self, keys: &moved::Keys) -> Result<moved::Adopted>;
+    /// `shown` is the name the phone lists under Linked devices. It counts when a number is linked.
     async fn open(
         &self,
         device: &str,
         session: i32,
         proxy: Option<&Proxy>,
+        shown: &str,
         sink: Arc<dyn Sink>,
     ) -> Result<Arc<dyn Link>>;
     async fn remove(&self, session: i32) -> Result<()>;

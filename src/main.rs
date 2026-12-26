@@ -150,11 +150,13 @@ async fn run() -> Result<()> {
         bucket: wigwag::settings::bucket(),
         postgres: wigwag::settings::postgres()?,
         proxy: env(&["WIGWAG_PROXY", "WHATSAPP_PROXY"]),
+        name_on_phone: env(&["WIGWAG_DEVICE_NAME", "APP_OS"]),
     };
     let Some(opened) = opened else {
         let args: Vec<String> = std::env::args().skip(2).filter(|a| a != "--demo").collect();
         return wigwag::cli::moving(&args, &data, engine, settings).await;
     };
+    let _alone = wigwag::store::alone(&data)?;
     let core = Core::start(opened.await??, engine, settings).await?;
 
     for name in wigwag::settings::unknown() {

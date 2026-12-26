@@ -120,7 +120,8 @@ async fn a_file_moves_to_the_bucket_and_comes_back() {
     let bucket = api.core.media.bucket.clone().unwrap();
     until("the file is in the bucket", async || bucket.has(&id).await.unwrap()).await;
     assert_eq!(server.files.lock().unwrap()[&id], text.as_bytes());
-    assert_eq!(serde_json::to_value(bucket.metrics()).unwrap(), json!({ "waiting": 0 }));
+    // The bucket has the file a moment before its answer is here.
+    until("nothing waits", async || serde_json::to_value(bucket.metrics()).unwrap() == json!({ "waiting": 0 })).await;
 
     // The copy on the disk is gone. Reading it and sending it bring it back.
     let path = api.core.media.path(&id).unwrap();

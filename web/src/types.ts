@@ -40,7 +40,7 @@ export type Current = { call?: LiveCall | null };
 export type Delivery = { attempts: number; body: unknown; created_at: number; device: string; error?: string | null; event: string; id: number; name?: string | null; next_at?: number | null; request_id: string; state: string; status?: number | null; took_ms?: number | null; url: string; webhook: string };
 export type Device = { created_at: number; id: string; is_business: boolean; jid?: string | null; name?: string | null; restricted_reason?: string | null; restricted_until?: number | null; state: string; waiting: number };
 export type DeviceMetrics = { failed: number; id: string; linked: boolean; online: boolean; received: number; restricted: boolean; sent: number; waiting: number };
-export type DeviceSettings = { ignore_channels?: boolean; ignore_groups?: boolean; ignore_statuses?: boolean; mark_read?: boolean; new_chats_per_day?: number | null; new_chats_per_minute?: number | null; opt_in_words?: Array<string>; opt_out_reply?: string | null; opt_out_words?: Array<string>; reject_call_reply?: string | null; reject_calls?: boolean; self_test_hours?: number };
+export type DeviceSettings = { allow_other_number?: boolean; ignore_channels?: boolean; ignore_groups?: boolean; ignore_statuses?: boolean; mark_read?: boolean; name_on_phone?: string | null; new_chats_per_day?: number | null; new_chats_per_minute?: number | null; opt_in_words?: Array<string>; opt_out_reply?: string | null; opt_out_words?: Array<string>; reject_call_reply?: string | null; reject_calls?: boolean; self_test_hours?: number };
 export type Directory = { channels: Array<Channel>; next?: string | null };
 export type Done = { ok: boolean };
 export type Dossier = { calls: Array<Call>; contact?: Contact | null; messages: Array<Message>; next?: number | null; opted_out: boolean; reactions: Array<Mark>; votes: Array<Mark> };
@@ -397,7 +397,7 @@ export type Operations = {
   'POST /devices/{device}/schedules/{id}/pause': { in: { device: string; id: string }; out: Schedule };
   'POST /devices/{device}/schedules/{id}/resume': { in: { device: string; id: string }; out: Schedule };
   'GET /devices/{device}/settings': { in: { device: string }; out: DeviceSettings };
-  'PATCH /devices/{device}/settings': { in: { device: string } & { ignore_channels?: boolean; ignore_groups?: boolean; ignore_statuses?: boolean; mark_read?: boolean; new_chats_per_day?: number | null; new_chats_per_minute?: number | null; opt_in_words?: Array<string>; opt_out_reply?: string | null; opt_out_words?: Array<string>; reject_call_reply?: string | null; reject_calls?: boolean; self_test_hours?: number }; out: DeviceSettings };
+  'PATCH /devices/{device}/settings': { in: { device: string } & { allow_other_number?: boolean; ignore_channels?: boolean; ignore_groups?: boolean; ignore_statuses?: boolean; mark_read?: boolean; name_on_phone?: string | null; new_chats_per_day?: number | null; new_chats_per_minute?: number | null; opt_in_words?: Array<string>; opt_out_reply?: string | null; opt_out_words?: Array<string>; reject_call_reply?: string | null; reject_calls?: boolean; self_test_hours?: number }; out: DeviceSettings };
   'GET /devices/{device}/status': { in: { device: string; contact?: string | null }; out: Array<Message> };
   'POST /devices/{device}/status/image': { in: { device: string } & StatusFile; out: Message };
   'POST /devices/{device}/status/text': { in: { device: string } & StatusText; out: Message };
