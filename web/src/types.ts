@@ -26,6 +26,7 @@ export type Collection = { id?: string | null; name?: string | null; products: A
 export type Collections = { collections: Array<Collection>; next?: string | null };
 export type CommunityCreate = { approve_members?: boolean; description?: string | null; members_can_add_groups?: boolean; name: string };
 export type Condition = { facts: Array<Fact>; next?: string | null; state: Mood; summary: string };
+export type Connection = { account_id?: number; api_messages?: boolean; created_at?: number | null; device: string; from_environment: boolean; gateway?: string | null; has_secret: boolean; has_token: boolean; inbox_id?: number | null; inbox_name?: string | null; keep_deleted?: boolean; last?: Last | null; new_conversation?: boolean; paused?: boolean; pending?: boolean; secret?: string | null; sign?: boolean; skip_chats?: Array<Address>; skip_groups?: boolean; take_over?: boolean; token?: string | null; updated_at?: number | null; url?: string; webhook_url?: string | null };
 export type Contact = { id: string; lid?: string | null; name?: string | null; note?: string | null; own_name?: string | null; saved_name?: string | null; username?: string | null };
 export type ContactCard = { email?: string | null; name: string; organization?: string | null; phone?: string | null; url?: string | null; vcard?: string | null };
 export type ContactCheck = { phones: Array<Address> };
@@ -56,6 +57,7 @@ export type GroupCreate = { community?: Address | null; description?: string | n
 export type GroupJoin = { invite: string };
 export type GroupJoinPrivate = { admin: Address; code: string; expires_at: number; group: Address };
 export type GroupState = { approve_members: boolean; disappearing_seconds?: number | null; members_can_add?: boolean | null; only_admins_edit: boolean; only_admins_send: boolean };
+export type History = { days?: number | null; skip_files?: boolean; skip_groups?: boolean };
 export type Hits = { messages: Array<Message>; names: Record<string, string>; next_before?: number | null };
 export type Hours = { days?: Array<number>; from: string; outside?: boolean; timezone: string; until: string };
 export type Invite = { link: string };
@@ -107,6 +109,7 @@ export type ProfileSetAbout = { about?: string };
 export type ProfileSetName = { name: string };
 export type ProfileSetNote = { emoji?: string | null; ends_after_seconds?: number | null; text: string };
 export type ProfileSetPicture = { picture: Media };
+export type Progress = { chats: number; chats_done: number; chats_failed: number; current_chat?: string | null; ended_at?: number | null; error?: string | null; messages: number; messages_done: number; messages_failed: number; started_at?: number | null; state: string };
 export type ProxyInfo = { in_use?: string | null; proxy?: string | null; reconnected: boolean };
 export type Reaction = { at: number; emoji: string; sender: string };
 export type Recipient = { error?: string | null; message_id?: string | null; n: number; sent_at?: number | null; status: string; to: string; variables: Record<string, string> };
@@ -173,6 +176,7 @@ export type Wish2 = { chats?: Where; cooldown_seconds?: number | null; first_onl
 /** Every operation, by its verb and path below /v1. */
 export type Operations = {
   'GET /approvals': { in: {  }; out: Array<Waiting> };
+  'GET /chatwoot': { in: {  }; out: Array<Connection> };
   'POST /deliveries/{id}/resend': { in: { id: number }; out: Resent };
   'GET /devices': { in: {  }; out: Array<Device> };
   'POST /devices': { in: {  } & CreateDevice; out: Device };
@@ -246,6 +250,11 @@ export type Operations = {
   'POST /devices/{device}/chats/{chat}/typing': { in: { device: string; chat: string } & { state: "typing" | "recording" | "stopped" }; out: Done };
   'DELETE /devices/{device}/chats/{chat}/unread': { in: { device: string; chat: string }; out: Done };
   'POST /devices/{device}/chats/{chat}/unread': { in: { device: string; chat: string }; out: Done };
+  'DELETE /devices/{device}/chatwoot': { in: { device: string }; out: Done };
+  'GET /devices/{device}/chatwoot': { in: { device: string }; out: Connection };
+  'PATCH /devices/{device}/chatwoot': { in: { device: string } & { account_id?: number; api_messages?: boolean; gateway?: string | null; inbox_id?: number | null; inbox_name?: string | null; keep_deleted?: boolean; new_conversation?: boolean; paused?: boolean; pending?: boolean; secret?: string | null; sign?: boolean; skip_chats?: Array<Address>; skip_groups?: boolean; take_over?: boolean; token?: string | null; url?: string }; out: Connection };
+  'GET /devices/{device}/chatwoot/history': { in: { device: string }; out: Progress };
+  'POST /devices/{device}/chatwoot/history': { in: { device: string } & History; out: Progress };
   'GET /devices/{device}/communities': { in: { device: string }; out: Array<Group> };
   'POST /devices/{device}/communities': { in: { device: string } & CommunityCreate; out: Group };
   'DELETE /devices/{device}/communities/{community}': { in: { device: string; community: string }; out: Done };

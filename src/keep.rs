@@ -101,7 +101,8 @@ fn needed(c: &Connection) -> rusqlite::Result<HashSet<String>> {
     let mut sql = c.prepare_cached(
         "SELECT content FROM templates UNION ALL SELECT plan FROM schedules UNION ALL SELECT config FROM rules
          UNION ALL SELECT content FROM blasts UNION ALL SELECT settings FROM devices
-         UNION ALL SELECT content FROM messages WHERE from_me = 1 AND state IN (0, 1) AND content IS NOT NULL",
+         UNION ALL SELECT content FROM messages WHERE from_me = 1 AND state IN (0, 1) AND content IS NOT NULL
+         UNION ALL SELECT body FROM deliveries WHERE next_at IS NOT NULL AND webhook_id = 'chatwoot'",
     )?;
     let mut rows = sql.query([])?;
     while let Some(row) = rows.next()? {
@@ -203,6 +204,11 @@ impl Core {
             let sql = "DELETE FROM messages WHERE seq IN (SELECT seq FROM messages WHERE created_at < ?1
                 AND NOT (from_me = 1 AND state IN (0, 1)) ORDER BY created_at LIMIT ?2)";
             swept.messages = repeat(self, sql, at - time).await?;
+            if swept.messages > 0 {
+                let sql = "DELETE FROM chatwoot_messages AS there WHERE id NOT LIKE '%:%' AND NOT EXISTS
+                    (SELECT 1 FROM messages WHERE device_id = there.device_id AND id = there.id)";
+                self.store.write(move |c| c.execute(sql, [])).await?;
+            }
         }
         if keep.no_content {
             let sql = "UPDATE messages SET body = NULL, content = NULL, raw = NULL, extras = NULL WHERE seq IN (
@@ -331,6 +337,9 @@ impl Core {
                             let content: Option<Option<String>> =
                                 c.prepare_cached(sql)?.query_row([seq], |r| r.get(0)).optional()?;
                             files_in(content.flatten().as_deref().unwrap_or_default(), &mut found);
+                            let sql = "DELETE FROM chatwoot_messages WHERE (device_id, id) IN
+                                (SELECT device_id, id FROM messages WHERE seq = ?1)";
+                            c.prepare_cached(sql)?.execute([seq])?;
                         }
                         c.prepare_cached(&format!("DELETE FROM {table} WHERE seq = ?1"))?.execute([seq])?;
                     }
@@ -351,6 +360,11 @@ impl Core {
                 gone("DELETE FROM schedules WHERE device_id = ?1 AND json_extract(plan, '$.to') IN (?2, ?3, ?4)")?;
                 gone("DELETE FROM rule_uses WHERE rule_id IN (SELECT id FROM rules WHERE device_id = ?1) AND chat IN (?2, ?3, ?4)")?;
                 gone("DELETE FROM blast_people WHERE blast_id IN (SELECT id FROM blasts WHERE device_id = ?1) AND chat IN (?2, ?3, ?4)")?;
+                for table in ["chatwoot_messages", "chatwoot_jobs"] {
+                    gone(&format!("DELETE FROM {table} WHERE device_id = ?1 AND conversation IN
+                        (SELECT conversation FROM chatwoot_chats WHERE device_id = ?1 AND chat IN (?2, ?3, ?4))"))?;
+                }
+                gone("DELETE FROM chatwoot_chats WHERE device_id = ?1 AND chat IN (?2, ?3, ?4)")?;
                 Ok((reactions, votes, calls))
             })
             .await?;

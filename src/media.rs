@@ -348,12 +348,28 @@ impl MediaStore {
         // A file in use counts as new, so the cleaning lets it stay.
         let _ = std::fs::File::open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
         if media.mime.is_none() {
-            media.mime = Some(self.kind(&path).await?.unwrap_or("application/octet-stream").into());
+            let named = || media.name.as_deref().and_then(by_name);
+            media.mime = Some(self.kind(&path).await?.or_else(named).unwrap_or("application/octet-stream").into());
         }
         media.id = Some(id);
         media.file = Some(path);
         Ok(())
     }
+}
+
+/// Text says nothing about its kind inside, so its name decides.
+fn by_name(name: &str) -> Option<&'static str> {
+    Some(match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "txt" | "log" => "text/plain",
+        "csv" => "text/csv",
+        "md" => "text/markdown",
+        "html" | "htm" => "text/html",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "vcf" => "text/vcard",
+        "ics" => "text/calendar",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -388,6 +404,10 @@ mod tests {
         let mut first = Media { base64: Some("data:image/png;base64,iVBORw0KGgo=".into()), ..Media::default() };
         store.fill(&mut first).await.unwrap();
         assert_eq!(first.mime.as_deref(), Some("image/png"));
+        let name = Some("Prices.CSV".into());
+        let mut text = Media { base64: Some("YSxiCg==".into()), name, ..Media::default() };
+        store.fill(&mut text).await.unwrap();
+        assert_eq!(text.mime.as_deref(), Some("text/csv"));
         let mut again = Media { id: first.id.clone(), ..Media::default() };
         store.fill(&mut again).await.unwrap();
         assert_eq!(again.file, first.file);

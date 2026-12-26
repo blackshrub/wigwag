@@ -350,6 +350,15 @@ async fn a_person_becomes_a_conversation_with_all_they_write() {
 
     let kept = api.call("chatwoot.get", json!({})).await;
     assert_eq!(kept["last"]["state"], "delivered");
+
+    // Whoever is forgotten here leaves no link to Chatwoot behind.
+    let links = async |api: &Api| -> i64 {
+        let sql = "SELECT (SELECT count(*) FROM chatwoot_chats) + (SELECT count(*) FROM chatwoot_messages)";
+        api.core.store.read(move |c| c.query_row(sql, [], |r| r.get(0))).await.unwrap()
+    };
+    assert!(links(&api).await > 0);
+    api.call("contacts.erase", json!({ "contact": FRIEND })).await;
+    assert_eq!(links(&api).await, 0);
 }
 
 #[tokio::test]
@@ -437,6 +446,9 @@ async fn an_agent_answers_and_sees_what_became_of_it() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(api.core.message("shop", &first.id).await.unwrap().deleted_at.is_some());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let notes = there.said().iter().filter(|m| m["content"] == "This message was deleted on WhatsApp.").count();
+    assert_eq!(notes, 0, "the agent knows, because they did it");
 }
 
 #[tokio::test]
@@ -462,6 +474,33 @@ async fn nothing_of_an_agent_gets_lost_without_a_word() {
     assert_eq!(knock(&api, DOOR, &again).await, 200);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(sent(&api).len(), before + 1);
+
+    // One that never arrived, because the gateway was away. Chatwoot clears the reason when somebody presses "retry".
+    let mut lost = begin(8, "+6281200000009");
+    lost["event"] = "message_updated".into();
+    assert_eq!(knock(&api, DOOR, &lost).await, 200);
+    lost["content_attributes"] = json!({ "external_error": null });
+    assert_eq!(knock(&api, DOOR, &lost).await, 200);
+    wait_sent(&api, before + 2).await;
+    // Another time the person has it already. Nothing is sent again, and the ticks come back.
+    let id = api.whatsapp.sent.lock().unwrap().last().unwrap().id.clone();
+    let read = LinkEvent::Receipt {
+        ids: vec![id],
+        chat: "6281200000009@s.whatsapp.net".into(),
+        from: "6281200000009@s.whatsapp.net".into(),
+        lid: None,
+        read: true,
+        at: now(),
+    };
+    api.whatsapp.tell("shop", read).await;
+    let ticks = |t: &Chatwoot| t.statuses(8).iter().filter(|s| s["status"] == "read").count();
+    there.wait("the ticks", |t| ticks(t) == 1).await;
+    assert_eq!(knock(&api, DOOR, &lost).await, 200);
+    there.wait("the ticks once more", |t| ticks(t) == 2).await;
+    // After a stop as well.
+    api.core.show_again(None).await;
+    assert!(ticks(&there) >= 3, "{:?}", there.statuses(8));
+    assert_eq!(sent(&api).len(), before + 2);
 
     // An older Chatwoot cannot show a failure at the message, so it becomes a note.
     there.has.lock().unwrap().old = true;

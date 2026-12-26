@@ -96,6 +96,12 @@ impl Core {
                 self.remark(there, device, chat, text("original_message_id"), words, payload, false).await
             }
             "message.revoked" => {
+                let (row, mark) = (device.to_owned(), super::from::removed(text("revoked_message_id")));
+                let sql = "SELECT 1 FROM chatwoot_messages WHERE device_id = ?1 AND id = ?2";
+                let by_agent = self.store.read(move |c| c.query_row(sql, [row, mark], |_| Ok(())).optional()).await?;
+                if by_agent.is_some() {
+                    return Ok(());
+                }
                 let words = "This message was deleted on WhatsApp.".to_owned();
                 self.remark(there, device, chat, text("revoked_message_id"), words, payload, true).await
             }
@@ -139,7 +145,7 @@ impl Core {
     }
 
     /// Shows an agent how far the answer came.
-    async fn show_progress(
+    pub(super) async fn show_progress(
         &self,
         there: &Chatwoot<'_>,
         conversation: i64,

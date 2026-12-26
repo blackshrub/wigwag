@@ -91,7 +91,8 @@ export const Chatwoot = (p: { device: string }) => {
       (e) => (wrong(e), mutate({ ...now()! })),
     );
   const leave = async () => {
-    const text = 'New messages no longer go to Chatwoot, and answers from there are not sent. The inbox and its conversations stay in Chatwoot.';
+    const text =
+      'New messages no longer go to Chatwoot, and answers from there are not sent. The inbox and its conversations stay in Chatwoot.';
     if (!(await sure('Disconnect Chatwoot?', text, 'Disconnect'))) return;
     await ask('DELETE /devices/{device}/chatwoot', { device: p.device });
     mutate(null);
@@ -141,11 +142,7 @@ export const Chatwoot = (p: { device: string }) => {
               >
                 <Switch label="Send messages to Chatwoot" on={!c().paused} set={(on) => save({ paused: !on })} />
                 <Switch label="Also bring groups" on={!c().skip_groups} set={(on) => save({ skip_groups: !on })} />
-                <Switch
-                  label="Write the name of the agent above each answer"
-                  on={!!c().sign}
-                  set={(on) => save({ sign: on })}
-                />
+                <Switch label="Write the name of the agent above each answer" on={!!c().sign} set={(on) => save({ sign: on })} />
                 <Switch
                   label="Start a new conversation after one is resolved"
                   hint="Otherwise the old one opens again."

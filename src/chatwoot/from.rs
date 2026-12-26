@@ -16,13 +16,14 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tokio::task::JoinSet;
 
+use super::client::Chatwoot;
 use super::{RECEIVER, SOURCE, Wish, words};
 use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, address, now};
 use crate::engine::Change;
 use crate::ops::types::{Key, Media};
 use crate::ops::whatsapp::Revoke;
-use crate::outbox::NewMessage;
+use crate::outbox::{DELIVERED, NewMessage, READ};
 
 /// After trouble that may pass. Then the agent is told.
 const WAITS: [i64; 4] = [3, 15, 60, 300];
@@ -111,8 +112,13 @@ pub async fn knock(
     }
     let (message, conversation) = (number(&body["id"]), number(&body["conversation"]["id"]));
     let (row, text) = (device.clone(), body.to_string());
+    // Only a message that was marked as failed has this field.
+    let was_failed = body["content_attributes"].get("external_error").is_some();
     let taken = core.store.write(move |c| {
-        if matches!(wanted, Wanted::Again) && !clear_failure(c, &row, message)? {
+        if matches!(wanted, Wanted::Again)
+            && !clear_failure(c, &row, message)?
+            && (!was_failed || is_known(c, &row, message)?)
+        {
             return Ok(false);
         }
         c.execute(
@@ -123,6 +129,10 @@ pub async fn knock(
         Ok(true)
     });
     if !taken.await? {
+        // The person has it already, so the agent gets the ticks back.
+        if was_failed {
+            tokio::spawn(async move { core.show_again(Some((device, message))).await });
+        }
         return done("Nothing to do");
     }
     core.bridges().due.notify_one();
@@ -132,6 +142,11 @@ pub async fn knock(
 /// Name of the row that remembers that a message never left.
 fn refused(message: i64) -> String {
     format!("refused:{message}")
+}
+
+/// An agent deleted it, so nobody has to tell them.
+pub(super) fn removed(id: &str) -> String {
+    format!("removed:{id}")
 }
 
 /// An agent pressed "retry". Says whether the message had failed, and makes it possible to send it again.
@@ -152,6 +167,13 @@ fn clear_failure(c: &Connection, device: &str, message: i64) -> rusqlite::Result
         )?;
     }
     Ok(never + failed > 0)
+}
+
+/// Whether a message of an agent arrived here before.
+fn is_known(c: &Connection, device: &str, message: i64) -> rusqlite::Result<bool> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM chatwoot_messages WHERE device_id = ?1 AND message = ?2)
+        OR EXISTS (SELECT 1 FROM chatwoot_jobs WHERE device_id = ?1 AND message = ?2 AND remove = 0)";
+    c.query_row(sql, params![device, message], |r| r.get(0))
 }
 
 /// Settings without an inbox ask for one to be made. The device may come later than they do.
@@ -209,6 +231,8 @@ fn due(c: &Connection) -> rusqlite::Result<BTreeMap<Lane, Vec<Job>>> {
 /// Sends what the agents wrote. The messages of one conversation stay in order, and a large file holds up only its own.
 pub async fn serve(core: Arc<Core>) {
     tokio::spawn(from_environment(core.clone()));
+    let again = core.clone();
+    tokio::spawn(async move { again.show_again(None).await });
     let mut busy: HashSet<Lane> = HashSet::new();
     let mut working: JoinSet<Lane> = JoinSet::new();
     loop {
@@ -279,6 +303,35 @@ impl Core {
         saved.is_ok()
     }
 
+    /// Shows the ticks of a message once more, or of what changed just before the last stop. Chatwoot tells us about
+    /// each tick that we give it, and marks the message as failed when nobody listens, though the person has it.
+    pub async fn show_again(&self, one: Option<(String, i64)>) {
+        let found = self.store.read(move |c| {
+            let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+            let sql = "SELECT m.device_id, t.conversation, t.message, m.state FROM messages m
+                JOIN chatwoot_messages t ON t.device_id = m.device_id AND t.id = m.id
+                WHERE m.from_me = 1 AND m.state >= ?1 AND m.metadata ->> '$.chatwoot.message' IS NOT NULL";
+            if let Some((device, message)) = one {
+                let sql = format!("{sql} AND t.device_id = ?2 AND t.message = ?3");
+                return c.prepare(&sql)?.query_map(params![DELIVERED, device, message], row)?.collect();
+            }
+            let sql = format!(
+                "{sql} AND m.seq > (SELECT max(seq) FROM messages) - 1000
+                    AND m.updated_at > (SELECT max(updated_at) FROM (SELECT updated_at FROM messages ORDER BY seq DESC LIMIT 1000)) - 120"
+            );
+            c.prepare(&sql)?.query_map([DELIVERED], row)?.collect()
+        });
+        let found: Vec<(String, i64, i64, i64)> = found.await.unwrap_or_default();
+        for (device, conversation, message, state) in found {
+            let Some(wish) = self.bridges().wish(&device).filter(|w| !w.paused) else { continue };
+            let there = Chatwoot { http: self.bridges().http(), wish: &wish };
+            let status = if state >= READ { "read" } else { "delivered" };
+            if let Err(e) = self.show_progress(&there, conversation, message, status, None).await {
+                tracing::warn!(device, error = e.text, "could not show Chatwoot what became of a message");
+            }
+        }
+    }
+
     async fn take_back(&self, job: &Job) -> Result<(), ApiError> {
         let (row, message) = (job.device.clone(), job.message);
         let sent: Vec<String> = self
@@ -289,7 +342,8 @@ impl Core {
                     "DELETE FROM chatwoot_jobs WHERE device_id = ?1 AND message = ?2 AND remove = 0",
                     params![row, message],
                 )?;
-                let sql = "SELECT id FROM chatwoot_messages WHERE device_id = ?1 AND message = ?2 AND id NOT LIKE 'refused:%'";
+                let sql =
+                    "SELECT id FROM chatwoot_messages WHERE device_id = ?1 AND message = ?2 AND id NOT LIKE '%:%'";
                 c.prepare_cached(sql)?.query_map(params![row, message], |r| r.get(0))?.collect()
             })
             .await?;
@@ -298,6 +352,14 @@ impl Core {
             if m.deleted_at.is_some() || !m.from_me {
                 continue;
             }
+            let (row, mark) = (job.device.clone(), removed(&id));
+            self.store
+                .write(move |c| {
+                    let sql = "INSERT OR IGNORE INTO chatwoot_messages (device_id, id, conversation, message)
+                        SELECT device_id, ?2, conversation, message FROM chatwoot_messages WHERE device_id = ?1 AND id = ?3";
+                    c.execute(sql, params![row, mark, mark.trim_start_matches("removed:")])
+                })
+                .await?;
             let key = Key { chat: m.chat.clone(), id: id.clone(), sender: None, from_me: true };
             let done = self.act(&job.device, Revoke { key }).await?;
             self.note_change(&job.device, done.id, &m.chat, Change::Revoke { target: id, by_admin: false }).await?;
@@ -385,7 +447,7 @@ impl Core {
     /// The WhatsApp message that belongs to one in Chatwoot.
     async fn here(&self, device: &str, message: i64) -> Result<Option<String>, ApiError> {
         let row = device.to_owned();
-        let sql = "SELECT id FROM chatwoot_messages WHERE device_id = ?1 AND message = ?2 AND id NOT LIKE 'refused:%'";
+        let sql = "SELECT id FROM chatwoot_messages WHERE device_id = ?1 AND message = ?2 AND id NOT LIKE '%:%'";
         let found = self.store.read(move |c| {
             let mut found = c.prepare_cached(sql)?;
             let ids =
