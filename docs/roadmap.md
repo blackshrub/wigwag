@@ -20,7 +20,7 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 - [x] `wigwag move` stops and says so when the old gateway is newer than what we tested, or a key cannot be read
 - [x] Folders of old GOWA versions: the 32 different storages since 3.9.0, each kept as a test
 - [x] A watch on new GOWA releases: each one is started, filled with test keys and moved here
-- [ ] Export of everything to one file, at any time
+- [x] Export of everything to one file, at any time
 
 ## Building faster
 
@@ -40,7 +40,7 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 - [ ] Usernames in place of phone numbers
 - [ ] Old media of a chat fetched and kept before WhatsApp deletes it
 - [ ] Important messages through the official Cloud API while a number is restricted
-- [ ] One encrypted backup file, restored elsewhere without a QR code
+- [x] One encrypted backup file, restored elsewhere without a QR code
 - [ ] An update that goes back by itself when the new version is not healthy
 - [ ] A second server that takes over
 - [x] Rules for how long messages, events and files stay

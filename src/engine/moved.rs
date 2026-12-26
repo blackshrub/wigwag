@@ -1,6 +1,7 @@
 //! Puts the session of another gateway into our own store, so a number keeps its link when it moves here. It reads and
 //! writes records and makes no keys of its own.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -315,9 +316,48 @@ pub(super) async fn store(keys: &Keys, to: &dyn Backend) -> Result<(usize, usize
     Ok((sessions.len(), unreadable))
 }
 
+/// Prepares the sessions of a backup. The old server may have used its keys after the backup was made, and a message
+/// under a key that was used before counts as a repeat: the phone drops it and nobody sees it. So every conversation
+/// starts sending with new keys. What others sealed with the old ones still opens.
+pub async fn renew(file: &Path) -> Result<()> {
+    let engine = super::linked::Linked::open(file).await?;
+    let mut c = rusqlite::Connection::open(file)?;
+    c.busy_timeout(std::time::Duration::from_secs(10))?;
+    let numbers: Vec<i32> =
+        c.prepare("SELECT id FROM device")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut own = Vec::new();
+    for number in numbers {
+        let store = engine.db.store(number);
+        let store: &dyn Backend = &store;
+        store.clear_all_sender_key_devices().await?;
+        if let Some(device) = store.load().await? {
+            let ids = [device.pn, device.lid];
+            own.extend(ids.into_iter().flatten().map(|jid| (number, jid.to_protocol_address_string())));
+        }
+    }
+    let all = c.transaction()?;
+    let sessions: Vec<(String, i32, Vec<u8>)> = all
+        .prepare("SELECT address, device_id, record FROM sessions")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (address, number, record) in sessions {
+        let Ok(mut record) = SessionRecord::deserialize(&record) else { continue };
+        record.archive_current_state()?;
+        all.execute(
+            "UPDATE sessions SET record = ?3 WHERE address = ?1 AND device_id = ?2",
+            rusqlite::params![address, number, record.serialize()?],
+        )?;
+    }
+    for (number, writer) in own {
+        // The name of a group key is the group, a colon and the writer.
+        let sql = "DELETE FROM sender_keys WHERE device_id = ?1 AND substr(address, -length(?2)) = ?2";
+        all.execute(sql, rusqlite::params![number, format!(":{writer}")])?;
+    }
+    Ok(all.commit()?)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
 
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
@@ -411,6 +451,64 @@ mod tests {
             let back = message_encrypt(b"got it", &ids(0).to_protocol_address(), sessions, people).await.unwrap();
             assert_eq!(open(&mut shop, &ids(1), "msg", back.serialize()).await, b"got it");
         }
+    }
+
+    /// The danger of a backup that is older than the last message, and what `renew` does about it.
+    #[tokio::test]
+    async fn a_restored_number_does_not_send_under_a_used_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = crate::moves::read(&*folder(dir.path()), dir.path()).unwrap();
+        let live = dir.path().join("sessions.db");
+        let engine = Linked::open(&live).await.unwrap();
+        let mut numbers = Vec::new();
+        for number in &old.numbers[..2] {
+            numbers.push(engine.adopt(&number.keys).await.unwrap().session);
+        }
+        let ids = |n: usize| old.numbers[n].keys.lid.as_deref().unwrap().parse::<Jid>().unwrap();
+        let group: Jid = "120363000000000001@g.us".parse().unwrap();
+        let writers = [ids(0), ids(1)].map(|id| make_sender_key_name_for_jid(&group, &id));
+        let direct = rusqlite::Connection::open(&live).unwrap();
+        for writer in &writers {
+            let sql = "INSERT OR REPLACE INTO sender_keys (address, device_id, record) VALUES (?1, ?2, x'00')";
+            direct.execute(sql, rusqlite::params![writer.cache_key(), numbers[0]]).unwrap();
+        }
+        let backups = ["as-it-was.db", "renewed.db"].map(|name| dir.path().join(name));
+        for backup in &backups {
+            direct.execute("VACUUM INTO ?1", [backup.to_str().unwrap()]).unwrap();
+        }
+        renew(&backups[1]).await.unwrap();
+
+        async fn seal(from: &mut SignalProtocolStoreAdapter, to: &Jid, text: &[u8]) -> Option<Vec<u8>> {
+            let (sessions, people) = (&mut from.session_store, &mut from.identity_store);
+            let sealed = message_encrypt(text, &to.to_protocol_address(), sessions, people).await;
+            sealed.ok().map(|m| m.serialize().to_vec())
+        }
+        let mut office = hands(engine.db.store(numbers[1])).await;
+        let mut shop = hands(engine.db.store(numbers[0])).await;
+        let last = seal(&mut shop, &ids(1), b"after the backup").await.unwrap();
+        assert_eq!(open(&mut office, &ids(0), "msg", &last).await, b"after the backup");
+
+        // The backup as it was seals its next message under the key of the last one, and the phone drops it.
+        let stale = Linked::open(&backups[0]).await.unwrap();
+        let lost = seal(&mut hands(stale.db.store(numbers[0])).await, &ids(1), b"lost").await.unwrap();
+        let (who, mut random) = (ids(0).to_protocol_address(), rand::rng());
+        let (sessions, people) = (&mut office.session_store, &mut office.identity_store);
+        let (once, signed) = (&mut office.pre_key_store, &office.signed_pre_key_store);
+        let message = CiphertextMessage::SignalMessage(SignalMessage::try_from(&*lost).unwrap());
+        let opened =
+            message_decrypt(&message, &who, sessions, people, once, signed, &mut random, UsePQRatchet::No).await;
+        let refused = opened.err().map(|e| format!("{e:?}")).unwrap_or_default();
+        assert!(refused.contains("duplicate"), "{refused}");
+
+        // The renewed one has no key to send with, so the library asks WhatsApp for new ones. It still reads.
+        let renewed = Linked::open(&backups[1]).await.unwrap();
+        let mut shop = hands(renewed.db.store(numbers[0])).await;
+        assert!(seal(&mut shop, &ids(1), b"needs new keys").await.is_none());
+        open_all(&mut shop, |hidden| hidden.into()).await;
+        let left = rusqlite::Connection::open(&backups[1]).unwrap();
+        let mut left = left.prepare("SELECT address FROM sender_keys WHERE record = x'00'").unwrap();
+        let left: Vec<String> = left.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(left, [writers[1].cache_key()], "only the own key of the group goes");
     }
 
     /// The folder of an old release: its own tables, with what they can hold of the made-up rows.

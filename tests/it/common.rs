@@ -38,13 +38,17 @@ impl Api {
             ..Default::default()
         };
         wish(&mut settings);
-        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let store = Store::open(&dir.path().join("wigwag.db")).unwrap();
         let core = Core::start(store, whatsapp.clone(), settings).await.unwrap();
         let shared = core.clone();
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", socket.local_addr().unwrap());
         tokio::spawn(async { axum::serve(socket, router(shared)).await });
         Self { base, http: reqwest::Client::new(), called: BTreeSet::new(), whatsapp, core, _dir: dir }
+    }
+
+    pub fn folder(&self) -> &std::path::Path {
+        self._dir.path()
     }
 
     pub async fn ask(&self, key: &str, method: &str, path: &str, body: Value) -> (u16, Value) {

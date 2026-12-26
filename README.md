@@ -161,6 +161,21 @@ needs a new QR code, so begin with one number. What comes along:
 A move stops when the old gateway is newer than the versions we tested, or when keys cannot be read. The eight missing paths are for
 Chatwoot.
 
+## Everything in one file
+
+```sh
+wigwag backup /backups          # numbers, messages, settings and files, sealed with a password
+wigwag restore /backups/wigwag-2026-12-26-0400.tar.gz.age    # on a new server, without a new QR code
+wigwag export                   # messages, chats and contacts as JSON Lines, for other programs
+```
+
+The gateway keeps running while a backup is made. For one every night, set `WIGWAG_BACKUP_PASSWORD` and let cron run the first line.
+`wigwag restore <file> --look` opens a backup and checks all of it without changing anything.
+
+A backup is an [age](https://age-encryption.org) file with a `tar.gz` inside, so you can open it without Wigwag too. What was still
+waiting to go out when it was made is not sent by itself after a restore, because the old server may have sent it since. Every
+conversation starts with new keys, so no phone takes a message for a repeat and drops it.
+
 ## The numbers
 
 <p align="center"><picture><source media="(max-width: 600px)" srcset="docs/images/numbers-narrow.svg"><img src="docs/images/numbers.svg" width="100%" alt="Memory before a number is linked: Wigwag 22 MB, WuzAPI 27, waxum 31, GOWA 42, Evolution Go with PostgreSQL 90, WPPConnect Server 148, OpenWA 183, Evolution API with PostgreSQL and Redis 310, WAHA with its GOWS engine 528, WAHA as it comes 574"></picture></p>
@@ -302,6 +317,7 @@ Everything has a default that is safe. Set these in the environment or in `setti
 | `WIGWAG_KEEP_MESSAGES_DAYS` | `0` | How long messages stay. One that still has to go out is never removed |
 | `WIGWAG_KEEP_FILES_DAYS` | as messages | How long a file stays after its last use. Templates, schedules, rules and blasts keep theirs |
 | `WIGWAG_KEEP_CONTENT` | `yes` | With `no`, texts and files are erased ten minutes after a message was sent or received. Its id, chat and state stay |
+| `WIGWAG_BACKUP_PASSWORD` | asked for | The password of `wigwag backup` and `wigwag restore`. Keep it outside this server too |
 | `WIGWAG_THREADS` | up to 8 | Worker threads |
 | `WIGWAG_LOG` | `wigwag=info,warn` | How much is logged |
 

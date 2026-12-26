@@ -22,6 +22,7 @@ fn read(data: &Path) -> Result<BTreeMap<String, String>> {
 
 /// Every setting there is. A name that is not here does nothing, and `unknown` finds it.
 const KNOWN: &[&str] = &[
+    "WIGWAG_BACKUP_PASSWORD",
     "WIGWAG_BASE_PATH",
     "WIGWAG_BASIC_AUTH",
     "WIGWAG_DATA",
@@ -103,7 +104,8 @@ mod tests {
 
     #[test]
     fn every_setting_in_the_program_and_the_readme_is_known() {
-        let texts = [include_str!("main.rs"), include_str!("cli.rs"), include_str!("../README.md")];
+        let texts =
+            [include_str!("main.rs"), include_str!("../README.md"), include_str!("cli.rs"), include_str!("backup.rs")];
         let letter = |c: char| c.is_ascii_uppercase() || c == '_';
         for text in texts {
             for name in text.split(|c| !letter(c)).filter(|w| w.starts_with("WIGWAG_")) {
@@ -111,7 +113,7 @@ mod tests {
             }
         }
         for name in KNOWN {
-            assert!(texts[2].contains(name), "{name} is not in the README");
+            assert!(texts[1].contains(name), "{name} is not in the README");
         }
     }
 

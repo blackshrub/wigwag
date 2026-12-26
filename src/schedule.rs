@@ -112,7 +112,7 @@ impl Plan {
     }
 
     /// The first repeat after `after`, on the clock of its timezone.
-    fn next(&self, after: i64) -> Option<i64> {
+    pub(crate) fn next(&self, after: i64) -> Option<i64> {
         let zone = zone(self.timezone.as_deref()).ok()?;
         let first = Timestamp::from_second(self.first_at).ok()?.to_zoned_datetime(zone.clone());
         let after = Timestamp::from_second(after).ok()?.to_zoned_datetime(zone);

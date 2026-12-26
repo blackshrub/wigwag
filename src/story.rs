@@ -101,7 +101,9 @@ impl Core {
                 Some("WA_REACHOUT_TIMELOCK") => {
                     "Use another number for new people, or wait until the restriction ends. Chats that exist still work."
                 }
-                Some("NO_ANSWER") => "Look on the phone of this number whether it arrived before you send it again.",
+                Some("NO_ANSWER" | "RESTORED") => {
+                    "Look on the phone of this number whether it arrived before you send it again."
+                }
                 Some("MEDIA_NOT_FOUND") => "Upload the file again and send a new message.",
                 _ => "Correct what the error says and send a new message.",
             }

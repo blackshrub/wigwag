@@ -37,6 +37,9 @@ const HELP: &str = "Wigwag, a self-hosted WhatsApp gateway
   wigwag doctor          Look at this installation and say what to repair
   wigwag check           Connect to WhatsApp once without a number and report what happened
   wigwag move [folder]   Bring numbers here from another gateway. `wigwag move --help` says more
+  wigwag backup [file]   Everything in one file with a password. `wigwag backup --help` says more
+  wigwag restore <file>  Put a backup into an empty data folder, without a new QR code
+  wigwag export [file]   Messages, chats and contacts as JSON Lines, for other programs
 
 Settings come from the environment or from settings.env in the data folder:
   WIGWAG_LISTEN          Address and port (127.0.0.1:3000)
@@ -47,7 +50,7 @@ All settings and the documentation: https://github.com/blackshrub/wigwag";
 
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
-        None | Some("--demo" | "check" | "doctor" | "move") => {}
+        None | Some("--demo" | "backup" | "check" | "doctor" | "export" | "move" | "restore") => {}
         Some("--help" | "-h" | "help") => {
             println!("{HELP}");
             return Ok(());
@@ -72,13 +75,18 @@ async fn run() -> Result<()> {
     let moving = command.as_deref() == Some("move");
     // Somebody reads what `move` prints, and it says itself what went wrong.
     let looking = command.as_deref() == Some("doctor");
-    let usual = if moving || looking { "off" } else { "wigwag=info,warn" };
+    let filing = matches!(command.as_deref(), Some("backup" | "restore" | "export"));
+    let usual = if moving || looking || filing { "off" } else { "wigwag=info,warn" };
     tracing_subscriber::fmt().with_env_filter(env(&["WIGWAG_LOG"]).unwrap_or_else(|| usual.into())).init();
     let listen = env(&["WIGWAG_LISTEN"]).unwrap_or_else(|| "127.0.0.1:3000".into());
     if looking {
         let offline = std::env::args().any(|a| a == "--offline");
         let well = wigwag::doctor::run(&wigwag::cli::data(), &listen, offline).await;
         std::process::exit(i32::from(!well));
+    }
+    if let (true, Some(command)) = (filing, &command) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return wigwag::backup::run(command, &args, &wigwag::cli::data()).await;
     }
     if command.as_deref() == Some("check") {
         let folder = std::env::temp_dir().join(format!("check-{}", uuid::Uuid::new_v4().simple()));
@@ -163,10 +171,34 @@ async fn run() -> Result<()> {
         tracing::info!("Dashboard: http://{place}{}/dashboard/", core.settings.base_path);
     }
     // Built once here. Given as a plain router, axum copies and rebuilds every route for each new connection.
-    axum::serve(socket, router(core).with_state(()).into_make_service())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    let told = Arc::new(tokio::sync::Notify::new());
+    let stop = told.clone();
+    let serve =
+        axum::serve(socket, router(core).with_state(()).into_make_service()).with_graceful_shutdown(async move {
+            asked_to_stop().await;
+            stop.notify_one();
+        });
+    // A live stream of events never ends by itself, and Docker kills a program that takes ten seconds.
+    let patience = async {
+        told.notified().await;
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    };
+    tokio::select! {
+        ended = serve => ended?,
+        () = patience => {}
+    }
     Ok(())
+}
+
+/// Ctrl+C, or what `docker stop` and systemd send. As the first program of a container, nothing else would end it.
+async fn asked_to_stop() {
+    #[cfg(unix)]
+    if let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
