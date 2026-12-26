@@ -32,7 +32,7 @@ const Elsewhere = (p: { device: string }) => {
     await ask('DELETE /devices/{device}/link-page', { device: p.device });
     setPage();
     setAddress('');
-    tell('The link has ended.');
+    tell('The link no longer works.');
   };
   return (
     <div class="elsewhere">
@@ -40,7 +40,7 @@ const Elsewhere = (p: { device: string }) => {
         <h2>Is the phone with somebody else?</h2>
         <p class="quiet">
           <Show when={works()} fallback="Send them a link. They link the number themselves, and see nothing of this dashboard.">
-            A link works until {inText(page()!.expires_at)}, with {many(page()!.tries_left, 'code')} left.
+            A link works until {inText(page()!.expires_at)}. It can give {many(page()!.tries_left, 'more code')}.
           </Show>
         </p>
       </div>
@@ -50,7 +50,7 @@ const Elsewhere = (p: { device: string }) => {
         </button>
         <Show when={works()}>
           <Act class="plain" run={end}>
-            End the link
+            Cancel the link
           </Act>
         </Show>
       </div>
@@ -86,7 +86,7 @@ const Elsewhere = (p: { device: string }) => {
         >
           <div class="form">
             <Field label="The link" hint="It is shown only now.">
-              <textarea class="in mono" rows="4" readonly onFocus={(e) => e.currentTarget.select()}>
+              <textarea class="in mono fixed" rows="4" readonly onFocus={(e) => e.currentTarget.select()}>
                 {address()}
               </textarea>
             </Field>

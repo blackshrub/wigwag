@@ -102,20 +102,31 @@ impl Core {
         let hours = within("hours", wish.hours.unwrap_or(HOURS), 168)?;
         let tries = within("tries", wish.tries.unwrap_or(TRIES), 20)?;
         let code = crate::session::random();
-        let (row, id, at) = (device.to_owned(), hash(&code), now());
+        let at = now();
+        // The answer is what was written, also when somebody ends the link in the same moment.
+        let page = LinkPage {
+            device: device.to_owned(),
+            // Behind the # it stays in the browser, and out of the log of every server on the way.
+            path: Some(format!("{}/link#{code}", self.settings.base_path)),
+            name,
+            created_at: at,
+            expires_at: at + hours * 3600,
+            tries_left: tries,
+            linked_at: None,
+            problem: None,
+        };
+        let (row, id, name, until) = (page.device.clone(), hash(&code), page.name.clone(), page.expires_at);
         self.store
             .write(move |c| {
                 let sql =
                     "INSERT OR REPLACE INTO link_pages (device_id, hash, name, created_at, expires_at, tries_left)
                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
-                c.execute(sql, params![row, id, name, at, at + hours * 3600, tries])
+                c.execute(sql, params![row, id, name, at, until, tries])
             })
             .await?;
         // An open page of the earlier link hears that it ended.
         self.tell("device.link_page", device, vec![], json!({}));
-        let page = self.link_page(device)?;
-        // Behind the # it stays in the browser, and out of the log of every server on the way.
-        Ok(LinkPage { path: Some(format!("{}/link#{code}", self.settings.base_path)), ..page })
+        Ok(page)
     }
 
     pub fn link_page(&self, device: &str) -> Result<LinkPage, ApiError> {

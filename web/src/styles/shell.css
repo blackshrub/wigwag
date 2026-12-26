@@ -370,3 +370,6 @@ nav .rest {
   font-weight: 400;
   opacity: 0.75;
 }
+.in.fixed {
+  resize: none;
+}

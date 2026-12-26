@@ -68,7 +68,7 @@
 }
 @keyframes guest-in {
   from {
-    opacity: 0;
+    opacity: 0.4;
     transform: translateY(6px);
   }
 }

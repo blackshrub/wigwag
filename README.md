@@ -261,7 +261,7 @@ were told, and what you can do now.
 
 **A customer links their own number.** `POST /v1/devices/{device}/link-page` gives you a link to send them. The page shows a QR code on a
 computer and a code to type on a phone, and says so the moment the number is linked. It needs no key and shows nothing of your gateway. The
-link works once, for a day and five tries, or for as long and as many as you choose.
+link works once, for a day and up to five codes, or for as long and as many as you choose.
 
 **A customer asks for their data, or to be forgotten.** `contacts.export` hands over everything stored about one person. `contacts.erase`
 removes it from the messages, the search index, the event log and the files.

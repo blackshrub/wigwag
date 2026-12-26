@@ -71,6 +71,7 @@
 html,
 body,
 #app {
+  -webkit-tap-highlight-color: transparent;
   height: 100%;
 }
 html {

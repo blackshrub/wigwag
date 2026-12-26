@@ -41,6 +41,8 @@ async function talk<T>(what: 'now' | 'begin', more: object, signal?: AbortSignal
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ code, ...more }),
     signal,
+  }).catch((e) => {
+    throw e.name === 'AbortError' ? e : new Refusal(0, 'NO_CONNECTION', 'No connection. Try again when you are online.');
   });
   const said = await answer.json().catch(() => null);
   if (!answer.ok) throw new Refusal(answer.status, said?.code ?? 'UNKNOWN', said?.message ?? 'This did not work. Try again in a minute.');
@@ -49,7 +51,7 @@ async function talk<T>(what: 'now' | 'begin', more: object, signal?: AbortSignal
 
 const PROBLEMS: Record<string, string> = {
   other_number:
-    'Another number was linked here before, and only that one can come back. Use the phone with that number, or ask the person who sent you this link.',
+    'Another number was linked here before, and this link only accepts that one. Use the phone with that number, or ask the person who sent you this link.',
   old_whatsapp: 'The WhatsApp on that phone is too old for this. Update it, then try again.',
   refused:
     'WhatsApp stopped the linking. Try again with a new code. If that fails too, update WhatsApp, and look under Linked devices: a phone takes four of them.',
@@ -104,7 +106,7 @@ const Page = () => {
       asking = new AbortController();
       const late = setTimeout(() => asking.abort(), 40_000);
       try {
-        take(await talk<Now>('now', { mark: now()?.mark }, asking.signal));
+        take(await talk<Now>('now', { mark: away() ? undefined : now()?.mark }, asking.signal));
       } catch (e) {
         if (e instanceof Refusal && e.status === 404) setEnded(e.message);
         else if ((e as Error).name !== 'AbortError') {
@@ -134,8 +136,8 @@ const Page = () => {
   const begin = async (phone?: string) => {
     try {
       const said = await talk<{ pair_code: string | null; now: Now }>('begin', { phone });
-      take(said.now);
       setPair(said.pair_code ?? '');
+      take(said.now);
       if (said.pair_code) sessionStorage.setItem(KEPT, JSON.stringify({ code, pair: said.pair_code, typed: typed() }));
     } catch (e) {
       lost(e);
@@ -199,7 +201,7 @@ const Page = () => {
                     {who() ?? 'The service that sent you this link'} will be able to read your chats and send messages as you. Go on only if
                     you know who sent you this link.
                   </p>
-                  <Show when={n().state === 'ready'}>
+                  <Show when={n().state === 'ready' || (way() === 'type' && !pair())}>
                     <p class="quiet">WhatsApp may restrict numbers that are linked to unofficial programs like this one.</p>
                   </Show>
                 </header>
@@ -207,7 +209,7 @@ const Page = () => {
                   <Note kind="bad">{PROBLEMS[n().problem!] ?? 'That did not work. Try again with a new code.'}</Note>
                 </Show>
                 <Show when={over() && !n().problem && n().tries_left > 0}>
-                  <Note kind="ask">The last code has ended. You can get a new one.</Note>
+                  <Note kind="ask">That code has expired. You can get a new one.</Note>
                 </Show>
                 <Show when={n().state === 'codes' || n().tries_left > 0}>
                   <Show
@@ -233,7 +235,7 @@ const Page = () => {
                               />
                             </Field>
                             <Act class="go" run={type}>
-                              Get a code to type
+                              Get a code for WhatsApp
                             </Act>
                           </form>
                         }
@@ -269,12 +271,12 @@ const Page = () => {
                     </Show>
                   </Show>
                   <button type="button" class="btn plain other" onClick={() => turn(way() === 'scan' ? 'type' : 'scan')}>
-                    {way() === 'scan' ? 'Type a code instead' : 'Scan a code instead'}
+                    {way() === 'scan' ? 'Use a phone number instead' : 'Show a code for another phone to scan'}
                   </button>
                 </Show>
                 <p class="quiet small">
                   This link works until {inText(n().until)}.{' '}
-                  {n().tries_left > 0 ? `${many(n().tries_left, 'code')} left.` : 'This is its last code.'}
+                  {n().tries_left > 0 ? `You can get ${many(n().tries_left, 'more code')}.` : 'This is its last code.'}
                 </p>
               </>
             )}
