@@ -222,8 +222,8 @@ def relay(x, y, scale, delay):
 def words(x, y, size):
     return (
         text("Wigwag", x, y, size, CREAM, 800)
-        + text("Pull the plug.", x + 4, y + size * 0.47, size * 0.232, "#DCE5F8", 500)
-        + text("The message still goes out.", x + 4, y + size * 0.47 + size * 0.31, size * 0.232, "#DCE5F8", 500)
+        + text("The most reliable", x + 4, y + size * 0.47, size * 0.232, "#DCE5F8", 500)
+        + text("WhatsApp gateway.", x + 4, y + size * 0.47 + size * 0.31, size * 0.232, "#DCE5F8", 500)
     )
 
 

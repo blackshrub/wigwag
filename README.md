@@ -12,11 +12,16 @@
   <a href="CONTRIBUTING.md"><b>Help build it</b></a>
 </p>
 
-# Pull the plug. The message still goes out.
+# The most reliable WhatsApp gateway you can run yourself
 
-Wigwag is a self-hosted WhatsApp gateway with a REST API, webhooks and MCP, and the only one of nine that finishes a send after a
-crash. Your message is on disk before you get an answer. After a power cut it goes out by itself under the same id, and Wigwag
-follows it until somebody reads it. If WhatsApp refuses it, you get the reason.
+Of nine self-hosted gateways, only Wigwag finishes a send after a crash. It is also the lightest, and the first to answer after a start.
+Pull the plug in the middle of a send, and the message still goes out after the restart, under the same id.
+
+**Your gateway says OK, and your customer gets nothing?** Wigwag never says accepted before WhatsApp has answered. It follows each message
+until somebody reads it, and gives you the reason when it fails. 100% of your messages are accounted for.
+
+**You keep your numbers.** Those of GOWA, WuzAPI and Evolution Go move in without a new QR code. Your apps get REST, webhooks, live events
+and MCP from a single Rust program.
 
 We read the source of the eight other gateways and measured all nine on one machine:
 
@@ -33,8 +38,6 @@ We read the source of the eight other gateways and measured all nine on one mach
 Every value, and how to measure it yourself, is in [the comparison](docs/comparison.md).
 
 **Try it now.** [wigwag.tesarg.com](https://wigwag.tesarg.com) gives you a gateway of your own for an hour, with the whole API and [the dashboard](https://wigwag.tesarg.com/dashboard/). No account, no phone.
-
-**Bring your numbers.** `wigwag move` takes over the keys, chats and webhooks of your old gateway. Nobody has to scan again.
 
 **Plug it into what you run.** [n8n](#n8n) for workflows, [Chatwoot](#chatwoot) for a team that answers together, [PostgreSQL](#a-copy-in-postgresql) for reports, an S3 bucket for files, and [AI agents](#ai-agents) over MCP.
 
