@@ -23,6 +23,10 @@ WHEN NEW.from_me = 1 AND (NEW.state <> OLD.state OR (NEW.error IS NOT NULL AND N
 BEGIN
     INSERT INTO steps VALUES (NEW.seq, NEW.state, NEW.error, CAST(unixepoch('subsec') * 1000 AS INTEGER));
 END;
+CREATE TRIGGER IF NOT EXISTS message_first_step AFTER INSERT ON messages WHEN NEW.from_me = 1 AND NEW.state = 0
+BEGIN
+    INSERT INTO steps VALUES (NEW.seq, 0, NEW.error, CAST(unixepoch('subsec') * 1000 AS INTEGER));
+END;
 ";
 
 /// Rows looked through for the deliveries of one message. A receiver that is far behind has its own list.
@@ -67,11 +71,12 @@ impl Core {
             })
             .await?;
         let mut steps = Vec::new();
-        if message.from_me {
+        let first = taken.first().filter(|(state, _, at)| *state == QUEUED && at / 1000 - message.created_at <= 1);
+        // A message of an earlier version, or from another gateway, has its first moment only in seconds.
+        let start = first.map_or(message.created_at * 1000, |(_, _, at)| *at);
+        if message.from_me && first.is_none() {
             steps.push(Step { state: state_name(QUEUED), why: None, at: message.created_at, after_ms: 0 });
         }
-        // The first moment is only known in seconds, so a step can look a little older than the start.
-        let start = message.created_at * 1000;
         steps.extend(taken.into_iter().map(|(state, why, at)| Step {
             state: state_name(state),
             why,
@@ -91,6 +96,7 @@ impl Core {
         let text = if is(FAILED) {
             match m.error_code.as_deref() {
                 Some("CANCELLED") => "Nothing. Somebody cancelled it.",
+                Some("REFUSED") => "Nothing. A person decided that it is not sent.",
                 Some("NOT_ON_WHATSAPP") => "Check the number and its country code. Nobody uses WhatsApp with this one.",
                 Some("WA_REACHOUT_TIMELOCK") => {
                     "Use another number for new people, or wait until the restriction ends. Chats that exist still work."
@@ -99,6 +105,8 @@ impl Core {
                 Some("MEDIA_NOT_FOUND") => "Upload the file again and send a new message.",
                 _ => "Correct what the error says and send a new message.",
             }
+        } else if is(QUEUED) && m.error_code.as_deref() == Some(crate::limits::WAITS) {
+            "A person has to look at it: messages.approve sends it, messages.refuse ends it."
         } else if (is(QUEUED) || is(SENDING)) && !online {
             "Connect this number again. The message goes out by itself after that."
         } else if is(QUEUED) && m.send_at.is_some_and(|at| at > now()) {

@@ -34,6 +34,10 @@ async fn every_step_of_a_message_is_told_with_its_time() {
     assert_eq!(states(&read), ["queued", "sending", "accepted", "delivered", "read"]);
     let times: Vec<_> = read["steps"].as_array().unwrap().iter().map(|s| s["after_ms"].as_i64().unwrap()).collect();
     assert!(times.is_sorted() && times[4] < 60_000, "{times:?}");
+    // Counted from the moment it was stored, not from the start of that second.
+    let sql = "SELECT max(at_ms) - min(at_ms) FROM steps";
+    let whole: i64 = api.core.store.read(|c| c.query_row(sql, [], |r| r.get(0))).await.unwrap();
+    assert_eq!((times[0], times[4]), (0, whole));
     let told = read["webhooks"].as_array().unwrap();
     assert!(!told.is_empty() && told.iter().all(|d| d["event"] == "message.ack"), "{told:?}");
     assert_eq!(read["next"], "Nothing. They opened it.");
