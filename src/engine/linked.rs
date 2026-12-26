@@ -38,7 +38,9 @@ use super::moved::{Adopted, Keys};
 use super::voice::{self, Offers};
 use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Proxy, Sealed, SendFailure, Sink, Talk, Wires};
 
-const WATCHED: [EventKind; 43] = [
+const WATCHED: [EventKind; 45] = [
+    EventKind::NoteEditUpdate,
+    EventKind::FavoritesUpdate,
     EventKind::StreamReplaced,
     EventKind::ConnectFailure,
     EventKind::SelfPushNameUpdated,
@@ -461,8 +463,13 @@ impl Linked {
                         }
                         return;
                     }
+                    let connected = matches!(&*event, Event::Connected(_));
                     if let Ok(Some(event)) = guard::work(|| translate(&event, &client)) {
                         sink.event(&device, event).await;
+                    }
+                    if connected && let (Some(own), Some(lid)) = (client.pn(), client.lid()) {
+                        let (id, lid) = (own.to_non_ad().to_string(), Some(lid.to_non_ad().to_string()));
+                        sink.event(&device, LinkEvent::People(vec![super::Known { id, lid, ..super::Known::default() }])).await;
                     }
                 }
             })

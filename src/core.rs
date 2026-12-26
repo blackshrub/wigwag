@@ -1,7 +1,7 @@
 //! Devices and number health.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, oneshot};
+use tokio::task::AbortHandle;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::access::Access;
@@ -23,7 +24,7 @@ use crate::guard;
 use crate::health::{Counts, Health};
 use crate::media::MediaStore;
 use crate::ops::types::{NewChatLimit, Presence};
-use crate::ops::whatsapp::{Act, Action, DeviceNewChatLimit};
+use crate::ops::whatsapp::{Act, Action, ContactBlocked, DeviceNewChatLimit};
 use crate::outbox::{ACCEPTED, DELIVERED, READ, run_queue};
 pub use crate::outbox::{Message, NewMessage};
 use crate::people::{self, Echo};
@@ -104,6 +105,8 @@ pub struct Settings {
 pub struct Device {
     pub id: String,
     pub jid: Option<String>,
+    /// WhatsApp's hidden id of this number. Others may mention it by this one.
+    pub lid: Option<String>,
     pub name: Option<String>,
     /// The number uses WhatsApp Business.
     pub is_business: bool,
@@ -193,6 +196,10 @@ pub(crate) struct Line {
     pub(crate) testing: Arc<tokio::sync::Mutex<()>>,
     /// What WhatsApp last said about new chats, and when it was asked.
     pub(crate) new_chats: Mutex<(i64, Option<NewChatLimit>)>,
+    /// Chats that show "typing" before their next message.
+    pub(crate) typers: AtomicUsize,
+    /// Chats in which somebody asked to keep "typing" on.
+    pub(crate) typing: Mutex<HashMap<String, AbortHandle>>,
 }
 
 impl Line {
@@ -267,7 +274,14 @@ pub fn address(phone: &str) -> Result<String, ApiError> {
     let phone = phone.trim();
     let bad = || ApiError::new(400, "INVALID_JID", format!("\"{phone}\" is not a phone number or a WhatsApp address."));
     if let Some((user, server)) = phone.split_once('@') {
-        let known = ["s.whatsapp.net", "g.us", "lid", "newsletter", "broadcast"].contains(&server);
+        // Other gateways write `c.us` for a person, and an id can name one device of theirs, as in `62812:7@…`.
+        let server = if server == "c.us" { "s.whatsapp.net" } else { server };
+        if ["s.whatsapp.net", "lid"].contains(&server) {
+            let digits = user.split(['.', ':']).next().unwrap_or_default().trim_start_matches('+');
+            let fits = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+            return if fits { Ok(format!("{digits}@{server}")) } else { Err(bad()) };
+        }
+        let known = ["g.us", "newsletter", "broadcast"].contains(&server);
         return if user.is_empty() || !known { Err(bad()) } else { Ok(phone.into()) };
     }
     let digits: String = phone.chars().filter(|c| !matches!(c, '+' | ' ' | '-' | '(' | ')' | '.')).collect();
@@ -282,6 +296,17 @@ pub fn address(phone: &str) -> Result<String, ApiError> {
         ));
     }
     Ok(format!("{digits}@{}", if digits.len() <= 15 { "s.whatsapp.net" } else { "g.us" }))
+}
+
+/// The same for a message, which can also go to a username. WhatsApp says later who that is.
+pub fn recipient(text: &str) -> Result<String, ApiError> {
+    let text = text.trim();
+    let Some(name) = text.strip_prefix('@') else { return address(text) };
+    let fits = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_');
+    if !(3..=35).contains(&name.len()) || !name.bytes().all(fits) {
+        return Err(ApiError::new(400, "INVALID_JID", format!("\"{text}\" is not a WhatsApp username.")));
+    }
+    Ok(text.to_ascii_lowercase())
 }
 
 impl Core {
@@ -389,6 +414,8 @@ impl Core {
             test: Mutex::default(),
             testing: Arc::default(),
             new_chats: Mutex::default(),
+            typers: AtomicUsize::new(0),
+            typing: Mutex::default(),
         });
         self.lines.write().insert(id.into(), line.clone());
         guard::lasting((self.me.clone(), id.to_owned(), Arc::downgrade(&line)), run_queue);
@@ -444,6 +471,19 @@ impl Core {
             Action::ProfilePresence(p) => Some(matches!(p.presence, Presence::Online)),
             _ => None,
         };
+        let typing = match &action {
+            Action::ChatTyping(t) if t.seconds.is_some_and(|s| s > crate::typing::LONGEST) => {
+                let text = format!("seconds: at most {}.", crate::typing::LONGEST);
+                return Err(ApiError::new(400, "VALIDATION_ERROR", text));
+            }
+            Action::ChatTyping(t) => Some(t.clone()),
+            _ => None,
+        };
+        let block = match &action {
+            Action::ContactBlock(b) => Some((b.contact.0.clone(), true)),
+            Action::ContactUnblock(b) => Some((b.contact.0.clone(), false)),
+            _ => None,
+        };
         let echo = people::echo(&action);
         let answer = timeout(Duration::from_secs(60), link.act(action))
             .await
@@ -456,6 +496,15 @@ impl Core {
             if own.show_online != show_online {
                 self.keep_settings(device, &DeviceSettings { show_online, ..own }).await?;
             }
+        }
+        if let Some(typing) = typing {
+            self.keep_typing(device, typing);
+        }
+        if let Some((contact, on)) = block {
+            self.note_block(device, contact, on).await?;
+        }
+        if name == "contacts.blocked" {
+            self.note_blocked(device, serde_json::from_value(answer.clone()).map_err(anyhow::Error::from)?).await?;
         }
         if name == "devices.new_chat_limit" {
             self.heard_limit(device, serde_json::from_value(answer.clone()).map_err(anyhow::Error::from)?).await?;
@@ -620,7 +669,7 @@ impl Core {
                 c.prepare_cached(
                     "SELECT id, jid, name, restricted_until, restricted_reason, created_at,
                         (SELECT count(*) FROM messages m WHERE m.device_id = d.id AND m.from_me = 1 AND m.state IN (0, 1)),
-                        business
+                        business, (SELECT lid FROM people p WHERE p.device_id = d.id AND p.id = d.jid)
                      FROM devices d ORDER BY created_at, id",
                 )?
                 .query_map([], |r| {
@@ -634,6 +683,7 @@ impl Core {
                         created_at: r.get(5)?,
                         waiting: r.get(6)?,
                         is_business: r.get(7)?,
+                        lid: r.get(8)?,
                     })
                 })?
                 .collect()
@@ -885,6 +935,9 @@ impl Core {
                 line.wake.notify_one();
                 self.renew_live(device).await?;
                 self.say_when_linked(device);
+                // Somebody may have blocked people on the phone in the meantime.
+                let (core, row) = (self.arc(), device.to_owned());
+                tokio::spawn(async move { core.act(&row, ContactBlocked {}).await });
                 if self.device_settings(device)?.show_online {
                     let (core, device) = (self.arc(), device.to_owned());
                     tokio::spawn(async move { core.appear(&device, true).await });
@@ -996,6 +1049,7 @@ impl Core {
                 }
                 self.device_event(device, "presence", data).await?;
             }
+            LinkEvent::Typing { .. } if self.device_settings(device)?.only_send => {}
             LinkEvent::Typing { chat, who, lid, state } => {
                 let name = self.shown(device, &who);
                 let media = if state == "recording" { "audio" } else { "" };
@@ -1016,9 +1070,11 @@ impl Core {
                 }
                 self.device_event(device, event, data).await?;
             }
-            LinkEvent::Channel { event, data }
-            | LinkEvent::Person { event, data }
-            | LinkEvent::Label { event, data } => {
+            LinkEvent::Person { event, mut data } => {
+                self.note_from_phone(device, event, &mut data).await?;
+                self.device_event(device, event, data).await?;
+            }
+            LinkEvent::Channel { event, data } | LinkEvent::Label { event, data } => {
                 self.device_event(device, event, data).await?;
             }
             LinkEvent::Passkey(news) => {
@@ -1088,5 +1144,36 @@ impl Sink for Core {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_and_ids_are_read_as_people_write_them() {
+        let read = |text: &str| address(text).map_err(|e| e.message);
+        for same in [
+            "+62 812-3456 (7890)",
+            "6281234567890",
+            "6281234567890@c.us",
+            "+6281234567890@s.whatsapp.net",
+            "6281234567890:12@s.whatsapp.net",
+            "6281234567890.0:3@s.whatsapp.net",
+        ] {
+            assert_eq!(read(same).unwrap(), "6281234567890@s.whatsapp.net", "{same}");
+        }
+        // Wigwag has no list of lengths. WhatsApp decides which short number exists.
+        assert_eq!(read("62811234").unwrap(), "62811234@s.whatsapp.net");
+        assert_eq!(read("12345678901234@lid").unwrap(), "12345678901234@lid", "also one of 14 digits");
+        assert_eq!(read("12345678901234:5@lid").unwrap(), "12345678901234@lid");
+        assert_eq!(read("120363000000000000@g.us").unwrap(), read("120363000000000000").unwrap());
+        for wrong in ["", "Ana", "Ana@c.us", "@s.whatsapp.net", "6281234567890@c.us@c.us", "6281234567890@example.com"]
+        {
+            assert!(read(wrong).unwrap_err().contains("is not a phone number"), "{wrong}");
+        }
+        assert!(read("081234567890").unwrap_err().contains("country code"));
+        assert_eq!(recipient(" @Demo.Shop ").unwrap(), "@demo.shop");
     }
 }

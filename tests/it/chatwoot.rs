@@ -416,11 +416,14 @@ async fn groups_status_updates_and_programs() {
 
 #[tokio::test]
 async fn an_agent_answers_and_sees_what_became_of_it() {
-    let (api, there) = connected().await;
+    let (mut api, there) = connected().await;
     api.whatsapp.deliver("shop", received("A1", words("Hello"), None)).await.unwrap();
     there.wait("the question", |t| t.said().len() == 1).await;
     let conversation = there.said()[0]["conversation"].as_i64().unwrap();
 
+    // A person at Chatwoot writes at any time, also when the sending hours are over.
+    let over = json!({ "timezone": "UTC", "from": "00:00", "until": "00:00", "outside": true });
+    api.call("devices.change_settings", json!({ "send_hours": over })).await;
     let mut answer = there.answer(900, conversation, "**Hi Ana**, see [our page](https://a.id/x)");
     answer["content_attributes"] = json!({ "in_reply_to_external_id": "WAID:A1" });
     // Twice, as Chatwoot does when the first answer was lost.

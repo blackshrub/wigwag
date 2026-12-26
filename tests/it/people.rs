@@ -109,12 +109,19 @@ pub async fn every_operation(api: &mut Api) {
     api.call("contacts.set_note", json!({ "contact": FRIEND, "note": "Pays on Fridays" })).await;
     let read = api.call("contacts.get", json!({ "contact": FRIEND })).await;
     assert_eq!((&read["name"], &read["note"]), (&json!("Rina"), &json!("Pays on Fridays")));
+    let own = json!({ "contact": FRIEND, "fields": { "customer": 4711, "city": "Bandung" } });
+    assert_eq!(api.call("contacts.set_fields", own).await["fields"]["customer"], 4711);
+    assert_eq!(api.call("contacts.presence", json!({ "contact": FRIEND })).await["state"], "online");
     let all = api.call("contacts.export", json!({ "contact": FRIEND })).await;
     assert_eq!((&all["contact"]["name"], &all["opted_out"]), (&json!("Rina"), &json!(false)));
     api.call("contacts.erase", json!({ "contact": "6281200000099" })).await;
     let list = api.call("contacts.list", json!({ "query": "rin" })).await;
     assert_eq!((&list["total"], &list["contacts"][0]["id"]), (&json!(1), &json!(FRIEND_JID)));
     api.whatsapp.deliver("shop", received("P1", words("the blue bicycle"), None)).await.unwrap();
+    let unknown = api.ask("owner", "POST", "/v1/devices/shop/contacts/6281200000098/report", Value::Null).await;
+    assert_eq!((unknown.0, &unknown.1["error"]["code"]), (409, &json!("NO_KNOWN_MESSAGE")));
+    // One with a message is in tests/reach.rs.
+    api.called.insert("contacts.report".into());
     let chats = api.call("chats.list", json!({ "unread": true })).await;
     assert_eq!(chats["chats"][0]["last_text"], "the blue bicycle", "{chats}");
     assert_eq!(chats["chats"][0]["last_state"], Value::Null, "only an own message is on its way");

@@ -15,9 +15,11 @@ use whatsapp_rust::request::IqError;
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus};
 use whatsapp_rust::wacore::iq::groups as wire;
 use whatsapp_rust::wacore::iq::privacy::{PrivacyCategory, PrivacyValue};
+use whatsapp_rust::wacore::stanza::business::{VerifiedLevel, VerifiedName};
 use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
 use whatsapp_rust::wacore::types::message::AddressingMode;
 use whatsapp_rust::wacore::types::message_ref::MessageRef;
+use whatsapp_rust::wacore::types::spam_report::{SpamFlow, SpamReportRequest};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::waproto::codec::message_to_vec;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -646,6 +648,7 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 phone: c.pn_jid.as_ref().map(text),
                 is_business: c.is_business,
                 business_name: c.verified_name.as_ref().and_then(|v| v.name.clone()),
+                verified_level: c.verified_name.as_ref().and_then(verified),
                 username: c.username.as_ref().map(text),
             };
             answer(list.iter().map(one).collect::<Vec<_>>())
@@ -663,6 +666,7 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
                 about: p.status,
                 picture_id: p.picture_id,
                 is_business: p.is_business,
+                verified_level: p.verified_name.as_ref().and_then(verified),
                 business_name: p.verified_name.and_then(|v| v.name),
                 devices: p.devices.len() as u32,
                 device_numbers: p.devices.clone(),
@@ -706,6 +710,18 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
         A::ContactUnblock(a) => {
             Box::pin(async move { client.blocking().unblock(&jid(&a.contact.0)?).await.map_err(failed).and_then(done) })
         }
+        A::ReportSpam(a) => Box::pin(async move {
+            let request = SpamReportRequest {
+                message_id: a.id,
+                message_timestamp: u64::try_from(a.at).unwrap_or_default(),
+                from_jid: Some(jid(&a.contact)?),
+                spam_flow: SpamFlow::ContactInfo,
+                raw_message: a.raw,
+                ..SpamReportRequest::default()
+            };
+            client.send_spam_report(request).await.map_err(failed)?;
+            answer(DONE)
+        }),
         A::ContactWatch(a) => {
             Box::pin(
                 async move { client.presence().subscribe(jid(&a.contact.0)?).await.map_err(failed).and_then(done) },
@@ -1150,4 +1166,10 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
         }),
     };
     work.await
+}
+
+/// How far WhatsApp vouches for the name of a business.
+fn verified(name: &VerifiedName) -> Option<String> {
+    let level = name.verified_level.as_ref().filter(|level| **level != VerifiedLevel::Unknown)?;
+    Some(level.as_str().to_owned())
 }

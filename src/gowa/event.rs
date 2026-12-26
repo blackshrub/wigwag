@@ -77,7 +77,7 @@ pub fn parts(device: &str, m: &Inbound) -> Map<String, Value> {
         Content::Audio { file: f } => put("audio", file(f, None)),
         Content::Document { file: f, caption, .. } => put("document", file(f, caption.as_ref())),
         Content::Sticker { file: f } => put("sticker", file(f, None)),
-        Content::Location { latitude, longitude, name, address, url } => put(
+        Content::Location { latitude, longitude, name, address, url, .. } => put(
             "location",
             known(
                 json!({ "latitude": latitude, "longitude": longitude, "name": name, "address": address, "url": url }),

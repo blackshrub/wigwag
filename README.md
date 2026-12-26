@@ -247,16 +247,16 @@ engines. It joins the gateway when it has passed every crash test. The trial is 
 
 ## What you can build with it
 
-262 operations. Each has a route under `/v1` and a line in the OpenAPI file, and 259 of them are tools for AI agents too.
+265 operations. Each has a route under `/v1` and a line in the OpenAPI file, and 262 of them are tools for AI agents too.
 
 | Area | What is in it |
 | --- | --- |
-| **Messages** (50) | Text, files, albums, voice notes, stickers, polls, quizzes, events, buttons, lists, carousels, live location, products. Edit, react, forward, star, pin, take back, count votes, search. Approve or refuse what a key wants to send |
-| **Blasts and schedules** (14) | A CSV with `{{name}}` in the text, a preview before sending, a result for each person, a list of people who opted out. Repeats by day, week or month in your time zone |
-| **Rules and templates** (10) | Automatic replies by words, hours and person, with a pause so two robots do not chat for ever |
+| **Messages** (50) | Text, files, albums, voice notes, stickers, polls, quizzes, events, buttons, lists, carousels, live location, products. Edit, react, forward, star, pin, take back, count votes, search. Send to a phone number or to an `@username`. A location with your own picture. Typing shown before a message, for as long as you ask. Approve or refuse what a key wants to send |
+| **Blasts and schedules** (14) | A CSV with `{{name}}` in the text, a preview before sending, a result for each person, a list of people who opted out. Repeats by day, week or month in your time zone. Sending hours for a number: first messages wait for the morning, answers go out at any time |
+| **Rules and templates** (10) | Automatic replies by words, by kind of message (a voice note gets its own answer), hours and person, with a pause so two robots do not chat for ever |
 | **Groups, communities, channels** (57) | Create, invite, approve, roles, settings. Channels with statistics and live updates |
 | **Calls** (15) | Play a file, record both sides, or connect a voice program over a WebSocket |
-| **Contacts, chats, labels** (40) | Notes on people, everything about one person in one answer or erased, older messages from the phone, disappearing messages, unread, archive |
+| **Contacts, chats, labels** (43) | Notes and your own fields on people, which come with every event. Who is blocked, who is online. One person under all their ids. Everything about one person in one answer or erased, older messages from the phone, disappearing messages, unread, archive |
 | **Webhooks and events** (10) | Signed deliveries with a log. Send them again one by one, or everything since a moment. A live stream over WebSocket or HTTP that continues where you left |
 | **Devices and keys** (23) | QR, code or passkey. A proxy per device. Health in words and a test message to the number itself. API keys limited to devices, to kinds of work, in time, to some chats, to a number of messages a day and to hours |
 

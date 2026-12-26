@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::types::{Address, Media, Sent};
 use super::whatsapp::{AskHistory, StatusRevoke};
@@ -13,13 +14,20 @@ use crate::calls::Call;
 use crate::content::{Content, Extras, Font, Style};
 use crate::core::{ApiError, Message, NewMessage, STATUS};
 use crate::engine::Change;
-use crate::people::{Chat, Contact, Wanted};
+use crate::people::{Chat, Contact, Wanted, Whom};
+use crate::typing::Seen;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListContacts {
-    /// Part of a name, a username or a number.
+    /// Part of a name, a username, a number or a hidden id.
     query: Option<String>,
+    /// Only people in the address book of the phone, or only people who are not in it.
+    saved: Option<bool>,
+    /// Only people this number blocked, or only people it did not block.
+    blocked: Option<bool>,
+    /// Only people with this own field, as `name=value`, such as `city=Bandung`.
+    field: Option<String>,
     /// 1 to 1000, 100 when left out.
     limit: Option<i64>,
     #[serde(default)]
@@ -54,6 +62,19 @@ struct Note {
     contact: Address,
     /// An empty note removes it.
     note: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetFields {
+    contact: Address,
+    /// Only the fields that change, such as `{"customer": 4711, "city": "Bandung"}`. `null` takes one away.
+    fields: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct AllFields {
+    fields: Map<String, Value>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -267,7 +288,7 @@ pub(super) async fn revoke_status(cx: &Context, id: String) -> Result<Sent, ApiE
 
 pub fn ops() -> Vec<Op> {
     use Scope::{Delete as Remove, Manage, Read, Send};
-    use Verb::{Delete, Get, Post, Put};
+    use Verb::{Delete, Get, Patch, Post, Put};
     vec![
         op(
             "contacts.list",
@@ -276,7 +297,19 @@ pub fn ops() -> Vec<Op> {
             Read,
             "List the people this device knows by name, from the phone's address book and from chats.",
             |cx, i: ListContacts| async move {
-                let (contacts, total) = cx.core.contacts(&cx.device, i.query, i.limit.unwrap_or(100), i.offset).await?;
+                let field = i.field.as_deref().map(|text| {
+                    let parts = text.split_once('=').map(|(name, value)| (name.to_owned(), value.to_owned()));
+                    parts.ok_or_else(|| ApiError::new(400, "VALIDATION_ERROR", "field: write it as name=value."))
+                });
+                let whom = Whom {
+                    query: i.query,
+                    saved: i.saved,
+                    blocked: i.blocked,
+                    field: field.transpose()?,
+                    limit: i.limit.unwrap_or(100),
+                    offset: i.offset,
+                };
+                let (contacts, total) = cx.core.contacts(&cx.device, whom).await?;
                 Ok(Contacts { contacts, total })
             },
         ),
@@ -318,6 +351,36 @@ pub fn ops() -> Vec<Op> {
             "Write a note about a person. It stays on this server.",
             |cx, i: Note| async move {
                 cx.core.set_note(&cx.device, i.contact.0, i.note).await?;
+                Ok::<Done, _>(DONE)
+            },
+        ),
+        op(
+            "contacts.set_fields",
+            Patch,
+            "/devices/{device}/contacts/{contact}/fields",
+            Manage,
+            "Keep your own fields about a person, such as a customer number. They stay on this server, come with every message of this person in your webhooks, and the list of contacts can be searched by them.",
+            |cx, i: SetFields| async move {
+                let fields = cx.core.set_fields(&cx.device, i.contact.0, i.fields).await?;
+                Ok(AllFields { fields })
+            },
+        ),
+        op(
+            "contacts.presence",
+            Get,
+            "/devices/{device}/contacts/{contact}/presence",
+            Read,
+            "Ask whether a person is online now, or when they last were. WhatsApp answers this only to a number that shows as online itself, so this number shows as online for that moment.",
+            |cx, i: OneContact| async move { cx.core.seen_online(&cx.device, i.contact).await as Result<Seen, _> },
+        ),
+        op(
+            "contacts.report",
+            Post,
+            "/devices/{device}/contacts/{contact}/report",
+            Manage,
+            "Report a person to WhatsApp as spam, with their newest message as the proof. `contacts.block` blocks them as well.",
+            |cx, i: OneContact| async move {
+                cx.core.report_person(&cx.device, i.contact.0).await?;
                 Ok::<Done, _>(DONE)
             },
         ),

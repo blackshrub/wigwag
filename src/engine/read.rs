@@ -36,6 +36,12 @@ fn encoded(bytes: Option<&Vec<u8>>) -> Option<String> {
     bytes.filter(|b| !b.is_empty()).map(|b| STANDARD.encode(b))
 }
 
+/// The small picture on a location. There is no larger one.
+fn cover(bytes: Option<&Vec<u8>>) -> Option<Media> {
+    let thumbnail = encoded(bytes)?;
+    Some(Media { facts: Some(Facts { thumbnail: Some(thumbnail), ..Facts::default() }), ..Media::default() })
+}
+
 fn address(text: Option<&String>) -> Address {
     Address(text.cloned().unwrap_or_default())
 }
@@ -194,6 +200,7 @@ pub(super) fn content(whole: &wa::Message) -> Content {
             name: l.name.clone(),
             address: l.address.clone(),
             url: l.url.clone(),
+            picture: cover(l.jpeg_thumbnail.as_ref()),
         };
     }
     if let Some(l) = m.live_location_message.as_option() {
@@ -205,6 +212,7 @@ pub(super) fn content(whole: &wa::Message) -> Content {
             speed: l.speed_in_mps,
             heading: l.degrees_clockwise_from_magnetic_north,
             sequence: l.sequence_number.unwrap_or_default(),
+            picture: cover(l.jpeg_thumbnail.as_ref()),
         };
     }
     if let Some(c) = m.contact_message.as_option() {

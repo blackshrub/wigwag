@@ -115,6 +115,11 @@ async fn a_key_writes_only_to_whom_when_and_as_much_as_it_may() {
     let open = key(&mut api, json!({ "hours": never })).await;
     assert_eq!(api.ask(&open, "POST", TEXT, to(ANA)).await.0, 202);
 
+    // Never in these hours, and they are all hours there are.
+    let always = json!({ "timezone": "Asia/Jakarta", "from": "00:00", "until": "00:00", "outside": true });
+    let closed = key(&mut api, json!({ "hours": always })).await;
+    assert_eq!(api.ask(&closed, "POST", TEXT, to(ANA)).await.0, 403);
+
     for (limits, permissions) in [
         (json!({ "messages_per_day": 0 }), json!(["send"])),
         (json!({ "hours": { "timezone": "Mars", "from": "08:00", "until": "17:00" } }), json!(["send"])),

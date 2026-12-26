@@ -549,6 +549,15 @@ pub async fn prepare(store: &MediaStore, content: &mut Content) -> Result<(), Ap
         Content::Document { .. } => Want::Document,
         Content::Sticker { .. } => Want::Sticker,
         Content::Link { .. } => Want::Preview,
+        Content::Location { picture, .. } | Content::LiveLocation { picture, .. } => {
+            // One that arrived has its small picture only, and is passed on with it.
+            if let Some(p) = picture
+                && [&p.id, &p.url, &p.base64].iter().all(|v| v.is_none())
+            {
+                p.base64 = p.facts.take().and_then(|f| f.thumbnail);
+            }
+            Want::Preview
+        }
         Content::Product { .. } => Want::Image,
         _ => Want::Either,
     };

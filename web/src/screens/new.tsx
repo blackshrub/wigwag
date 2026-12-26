@@ -35,7 +35,7 @@ export const NewMessage = (p: { text?: string; onClose: () => void }) => {
     if (!text().trim()) throw miss('text', 'Write a message first.');
     const sent = await ask(
       'POST /devices/{device}/messages/text',
-      { device: id(), to: digits(), text: text() },
+      { device: id(), to: digits(), text: text(), any_hour: true },
       { key: crypto.randomUUID?.() },
     );
     p.onClose();

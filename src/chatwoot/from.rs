@@ -401,7 +401,9 @@ impl Core {
         if chat.ends_with("@g.us") && text.contains('@') {
             (text, mentions) = words::called(&text, &self.writers(&job.device, &chat).await?);
         }
-        let mut extras = Extras { mentions: mentions.into_iter().map(Address).collect(), ..Extras::default() };
+        // A person wrote this now, so it does not wait for the sending hours.
+        let mut extras =
+            Extras { mentions: mentions.into_iter().map(Address).collect(), any_hour: true, ..Extras::default() };
         let files = body["attachments"].as_array().map_or(&[][..], Vec::as_slice);
         let files: Vec<&Value> = files.iter().filter(|a| a["data_url"].is_string()).collect();
         let mut parts: Vec<Content> = Vec::new();

@@ -106,6 +106,17 @@ pub(super) fn translate(event: &Event) -> Option<LinkEvent> {
                 ..Known::default()
             }])
         }
+        Event::NoteEditUpdate(n) => {
+            let chat = n.action.chat_jid.as_deref()?.parse::<Jid>().ok()?;
+            let gone = n.action.deleted.unwrap_or(false);
+            let note = n.action.unstructured_content.clone().filter(|_| !gone);
+            LinkEvent::Person { event: "contact.phone_note", data: json!({ "id": plain(&chat), "note": note }) }
+        }
+        Event::FavoritesUpdate(f) => {
+            let ids = f.action.favorites.iter().filter_map(|one| one.id.as_deref()?.parse::<Jid>().ok());
+            let ids: Vec<String> = ids.map(|jid| plain(&jid)).collect();
+            LinkEvent::Person { event: "contact.favorites", data: json!({ "ids": ids }) }
+        }
         Event::ContactRemoved(c) => {
             LinkEvent::People(vec![Known { id: plain(&c.jid), removed: true, ..Known::default() }])
         }

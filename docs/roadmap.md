@@ -36,8 +36,8 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 
 - [x] Number health in words, with the facts behind it
 - [x] A test message to yourself on a timer, so a session that looks connected and is dead is found and started again
-- [ ] One person, one chat: phone number and hidden id merged in history, mentions and events
-- [ ] Usernames in place of phone numbers
+- [x] One person, one chat: phone number and hidden id merged in history, mentions and events
+- [x] Usernames in place of phone numbers
 - [ ] Old media of a chat fetched and kept before WhatsApp deletes it
 - [ ] Important messages through the official Cloud API while a number is restricted
 - [x] One encrypted backup file, restored elsewhere without a QR code

@@ -10,7 +10,6 @@ use crate::core::{ApiError, Core, address, now};
 use crate::ops::types::Address;
 use crate::outbox::{MESSAGE, Message, message};
 use crate::rules::Hours;
-use crate::schedule::zone;
 use crate::webhook;
 
 /// New tables instead of new columns, so that a database of an earlier version needs no change.
@@ -73,22 +72,20 @@ impl Limits {
         if self.messages_per_day == Some(0) {
             return Err(ApiError::new(400, "VALIDATION_ERROR", "messages_per_day: at least 1."));
         }
-        if let Some(hours) = &self.hours {
-            hours.open(zone(Some(&hours.timezone))?, now())?;
-        }
-        Ok(())
+        self.hours.as_ref().map_or(Ok(()), Hours::check)
     }
 }
 
 impl Bound {
     /// What can be said before anything is stored.
-    pub fn allows(&self, chat: &str, at: i64) -> Result<(), ApiError> {
+    /// `chat` holds every way to name the same person.
+    pub fn allows(&self, chat: &[&str], at: i64) -> Result<(), ApiError> {
         let Limits { only_to, hours, .. } = &self.limits;
-        if !only_to.is_empty() && !only_to.iter().any(|one| one.0 == chat) {
+        if !only_to.is_empty() && !only_to.iter().any(|one| chat.contains(&one.0.as_str())) {
             return Err(ApiError::new(403, "CHAT_NOT_ALLOWED", "This API key may not write to this chat."));
         }
         if let Some(h) = hours
-            && !h.open(zone(Some(&h.timezone))?, at)?
+            && !h.allow(at)?
         {
             let when = if h.outside { "outside" } else { "between" };
             let text = format!("This API key may only send {when} {} and {}, {} time.", h.from, h.until, h.timezone);

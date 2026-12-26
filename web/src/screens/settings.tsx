@@ -1,9 +1,10 @@
 // What a number does by itself. Each change is saved at once.
-import { createResource, Show } from 'solid-js';
+import { createResource, For, Show } from 'solid-js';
 import { createStore, reconcile, unwrap } from 'solid-js/store';
 import { ask } from '../api';
 import type { DeviceSettings } from '../types';
 import { Field, Switch, tell, wrong } from '../ui/parts';
+import { Days, here } from './schedules';
 
 export const Settings = (p: { device: string; may: boolean }) => {
   const [s, set] = createStore({} as DeviceSettings);
@@ -27,6 +28,8 @@ export const Settings = (p: { device: string; may: boolean }) => {
       .split(',')
       .map((w) => w.trim())
       .filter(Boolean);
+  const hours = (change: Partial<NonNullable<DeviceSettings['send_hours']>>) =>
+    s.send_hours && save({ send_hours: { ...unwrap(s.send_hours), ...change } });
   const limit = (e: Event) =>
     (e.currentTarget as HTMLInputElement).value === '' ? null : Number((e.currentTarget as HTMLInputElement).value);
   return (
@@ -68,6 +71,12 @@ export const Settings = (p: { device: string; may: boolean }) => {
           set={(on) => save({ ignore_groups: on })}
         />
         <Switch label="Keep status updates out" on={!!s.ignore_statuses} set={(on) => save({ ignore_statuses: on })} />
+        <Switch
+          label="Only send from this number"
+          hint="What people write to it stays on the phone. It is not stored here, not told to your programs, and no reply goes out by itself."
+          on={!!s.only_send}
+          set={(on) => save({ only_send: on })}
+        />
         <Field label="Name on the phone" hint="What WhatsApp shows under Linked devices. It counts the next time you link the number.">
           <input
             class="in"
@@ -77,6 +86,41 @@ export const Settings = (p: { device: string; may: boolean }) => {
             onChange={(e) => save({ name_on_phone: e.currentTarget.value.trim() || null })}
           />
         </Field>
+        <h2>Sending hours</h2>
+        <Switch
+          label="Write to people only at certain hours"
+          hint="Outside of them a message waits for the next opening. Answers to somebody who wrote in the last 24 hours go out at any time."
+          on={!!s.send_hours}
+          set={(on) => save({ send_hours: on ? { days: [], from: '08:00', until: '20:00', timezone: here, outside: false } : null })}
+        />
+        {/* Read from the settings and not from an argument, which is gone the moment the switch goes off. */}
+        <Show when={s.send_hours}>
+          <div class="two">
+            <For
+              each={
+                [
+                  ['from', 'From'],
+                  ['until', 'Until'],
+                ] as const
+              }
+            >
+              {([name, word]) => (
+                <Field label={word} hint={name === 'until' ? s.send_hours?.timezone : undefined}>
+                  <input
+                    class="in num"
+                    type="time"
+                    value={s.send_hours?.[name]}
+                    onChange={(e) => e.currentTarget.value && hours({ [name]: e.currentTarget.value })}
+                  />
+                </Field>
+              )}
+            </For>
+          </div>
+          <Days
+            on={s.send_hours?.days?.length ? s.send_hours.days : [1, 2, 3, 4, 5, 6, 7]}
+            set={(days) => days.length && hours({ days })}
+          />
+        </Show>
         <h2>Safety</h2>
         <Switch
           label="Let another number take over this device"

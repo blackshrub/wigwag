@@ -1,5 +1,5 @@
 // Who the other side is, and what your people should know about them.
-import { createResource, For, Show } from 'solid-js';
+import { createResource, createSignal, For, Show } from 'solid-js';
 import { ask } from '../api';
 import { id, may } from '../state';
 import type { Chat } from '../types';
@@ -22,17 +22,36 @@ export const Person = (p: { chat: Chat; onClose: () => void }) => {
     async (it) =>
       (await ask('GET /devices/{device}/opt-outs', { device: id() }, { quiet: true }).catch(() => [])).some((o) => o.chat === it),
   );
+  // Apart from the rest, so that blocking somebody does not draw the form again and lose what was typed.
+  const [blocked, setBlocked] = createSignal<boolean>();
   let note!: HTMLTextAreaElement;
+  let own!: HTMLTextAreaElement;
   let name!: HTMLInputElement;
   const block = async () => {
     if (!(await sure(`Block ${titleOf(p.chat)}?`, 'They can no longer write to this number or call it.', 'Block'))) return;
     await ask('POST /devices/{device}/contacts/{contact}/block', at);
+    setBlocked(true);
     tell('Blocked.', {
       act: {
         word: 'Undo',
-        run: () => ask('DELETE /devices/{device}/contacts/{contact}/block', at).then(() => tell('No longer blocked.'), wrong),
+        run: () => unblock().catch(wrong),
       },
     });
+  };
+  const unblock = async () => {
+    await ask('DELETE /devices/{device}/contacts/{contact}/block', at);
+    setBlocked(false);
+    tell('No longer blocked.');
+  };
+  /** Only what changed: a new value, or null for a line that is gone. */
+  const changed = (before: Record<string, unknown>) => {
+    const lines = own.value.split('\n').filter((line) => line.trim());
+    const pairs = lines.map((line) => [line.split('=')[0].trim(), line.split('=').slice(1).join('=').trim()]);
+    if (pairs.some(([name, value]) => !name || !value)) throw new Error('Write each field as name = value.');
+    const now = Object.fromEntries(pairs);
+    const gone = Object.keys(before).filter((name) => !(name in now));
+    const fresh = pairs.filter(([name, value]) => String(before[name]) !== value);
+    return Object.fromEntries([...gone.map((name) => [name, null]), ...fresh]);
   };
   return (
     <Sheet title={group ? 'About this group' : 'About this person'} onClose={p.onClose}>
@@ -57,6 +76,18 @@ export const Person = (p: { chat: Chat; onClose: () => void }) => {
                   {c.note ?? ''}
                 </textarea>
               </Field>
+              <Show when={c.phone_note}>
+                <p class="quiet small" dir="auto">
+                  From the WhatsApp Business app: {c.phone_note}
+                </p>
+              </Show>
+              <Field label="Your own fields" hint="One on each line. Your programs get them with every message of this person.">
+                <textarea class="in" ref={own} placeholder={'customer = 4711\ncity = Bandung'}>
+                  {Object.entries(c.fields ?? {})
+                    .map(([name, value]) => `${name} = ${value}`)
+                    .join('\n')}
+                </textarea>
+              </Field>
               <div class="row">
                 <Act
                   class="go"
@@ -65,6 +96,8 @@ export const Person = (p: { chat: Chat; onClose: () => void }) => {
                       await ask('PUT /devices/{device}/contacts/{contact}', { ...at, name: name.value.trim() });
                     if (note.value !== (c.note ?? ''))
                       await ask('PUT /devices/{device}/contacts/{contact}/note', { ...at, note: note.value });
+                    const fields = changed(c.fields ?? {});
+                    if (Object.keys(fields).length) await ask('PATCH /devices/{device}/contacts/{contact}/fields', { ...at, fields });
                     await refetch();
                     tell('Saved.');
                   }}
@@ -94,9 +127,16 @@ export const Person = (p: { chat: Chat; onClose: () => void }) => {
                 </label>
               </div>
               <div class="row">
-                <Act icon="block" class="no" run={block}>
-                  Block
-                </Act>
+                <Show
+                  when={blocked() ?? c.blocked}
+                  fallback={
+                    <Act icon="block" class="no" run={block}>
+                      Block
+                    </Act>
+                  }
+                >
+                  <Act run={unblock}>Unblock</Act>
+                </Show>
               </div>
             </Show>
           )}

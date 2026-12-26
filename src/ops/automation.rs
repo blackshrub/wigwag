@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::patch::{ForDevice, Id, Patch};
-use super::types::Address;
+use super::types::{Address, Destination};
 use super::{Context, DONE, Nothing, Op, Scope, Verb, op};
 use crate::blast::{Blast, NewBlast, OptOut, Recipient};
 use crate::content::{Content, Extras};
@@ -87,7 +87,7 @@ struct SaveTemplate {
 #[serde(deny_unknown_fields)]
 struct SendTemplate {
     template: String,
-    to: Address,
+    to: Destination,
     #[serde(default)]
     variables: Variables,
     /// Unix time in seconds. Sent now when left out.

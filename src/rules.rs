@@ -1,18 +1,16 @@
 //! What a device does by itself: its settings, and answers to messages that match a rule.
 
-use std::time::Duration;
-
 use jiff::civil::Time;
 use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::content::{Content, Extras};
+use crate::content::{Content, Extras, KINDS};
 use crate::core::{ApiError, Core, NewMessage, now};
 use crate::engine::Inbound;
-use crate::ops::types::{Address, Key, Typing};
-use crate::ops::whatsapp::{ChatTyping, LabelAdd, MarkRead, React};
+use crate::ops::types::{Address, Key};
+use crate::ops::whatsapp::{LabelAdd, MarkRead, React};
 use crate::schedule::zone;
 use crate::template::{self, Variables};
 
@@ -61,6 +59,12 @@ pub struct DeviceSettings {
     /// Let another number take over this device with its chats and history. Without it, Wigwag unlinks the other number again,
     /// so the chats of two numbers never mix.
     pub allow_other_number: bool,
+    /// The hours in which this number writes to people who did not write in the last 24 hours. Outside of them such a
+    /// message waits for the next opening. Answers go out at any time, and so does a message with `any_hour`.
+    pub send_hours: Option<Hours>,
+    /// This number only sends. What people write to it stays on the phone: it is not stored here, not told to your programs
+    /// and sets off no rule. Receipts still come, and the words that end the blasts still work.
+    pub only_send: bool,
 }
 
 impl Default for DeviceSettings {
@@ -82,6 +86,8 @@ impl Default for DeviceSettings {
             tell_offline_after: 0,
             name_on_phone: None,
             allow_other_number: false,
+            send_hours: None,
+            only_send: false,
         }
     }
 }
@@ -130,12 +136,12 @@ pub enum Where {
 }
 
 /// Opening hours on the clock of a place.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Hours {
     /// Such as `Asia/Jakarta`.
     pub timezone: String,
-    /// 0 is Sunday, 6 is Saturday. Every day when left out.
+    /// 0 or 7 is Sunday, 6 is Saturday. Every day when left out.
     #[serde(default)]
     pub days: Vec<i8>,
     /// Such as `09:00`.
@@ -158,6 +164,8 @@ pub struct Wish {
     #[serde(rename = "match")]
     pub how: Match,
     pub chats: Where,
+    /// Only messages of these kinds, such as `voice` or `image`. Every kind when left out.
+    pub kinds: Vec<String>,
     /// Only messages from these people.
     pub from: Vec<Address>,
     /// Only the first message a person ever sends, for a welcome.
@@ -209,7 +217,54 @@ impl Hours {
         // Two in the morning still belongs to the evening before.
         let day = if early { (day + 6) % 7 } else { day };
         let within = if overnight { time >= from || early } else { time >= from && time < until };
-        Ok(within && (self.days.is_empty() || self.days.contains(&day)))
+        Ok(within && (self.days.is_empty() || self.days.iter().any(|d| d % 7 == day)))
+    }
+
+    pub fn check(&self) -> Result<(), ApiError> {
+        if self.days.iter().any(|d| !(0..=7).contains(d)) {
+            return Err(bad("hours.days: use 0 to 7. Both 0 and 7 are Sunday."));
+        }
+        self.allow(now()).map(drop)
+    }
+
+    /// Whether this is a time to do it, with `outside` taken into account.
+    pub fn allow(&self, at: i64) -> Result<bool, ApiError> {
+        Ok(self.open(zone(Some(&self.timezone))?, at)? != self.outside)
+    }
+
+    /// The next moment that is a time to do it.
+    pub fn next(&self, at: i64) -> Result<Option<i64>, ApiError> {
+        let zone = zone(Some(&self.timezone))?;
+        let today = Timestamp::from_second(at).map_err(anyhow::Error::from)?.to_zoned_datetime(zone.clone()).date();
+        // It can only begin where the hours begin or end, or where a day begins.
+        let turns = [Time::midnight(), clock(&self.from)?, clock(&self.until)?];
+        let mut all = Vec::new();
+        for days in 0..=8 {
+            let day = today.checked_add(jiff::Span::new().days(days)).map_err(anyhow::Error::from)?;
+            for turn in turns {
+                let moment = day.to_datetime(turn).to_zoned_datetime(zone.clone()).map_err(anyhow::Error::from)?;
+                all.push(moment.timestamp().as_second());
+            }
+        }
+        all.sort_unstable();
+        for moment in all.into_iter().filter(|moment| *moment > at) {
+            if self.allow(moment)? {
+                return Ok(Some(moment));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl DeviceSettings {
+    /// When the sending hours begin, if this is not the time for them.
+    pub fn opens(&self, at: i64) -> Option<i64> {
+        let hours = self.send_hours.as_ref()?;
+        if hours.allow(at).unwrap_or(true) {
+            return None;
+        }
+        // Hours that never come are looked at again tomorrow, when somebody may have changed them.
+        Some(hours.next(at).ok().flatten().unwrap_or(at + 86_400))
     }
 }
 
@@ -228,9 +283,10 @@ impl Wish {
                 regex::Regex::new(word).map_err(|e| bad(format!("words: {e}")))?;
             }
         }
-        if let Some(hours) = &self.hours {
-            hours.open(zone(Some(&hours.timezone))?, now())?;
+        if let Some(kind) = self.kinds.iter().find(|k| !KINDS.contains(&k.as_str())) {
+            return Err(bad(format!("kinds: \"{kind}\" is none of {}.", KINDS.join(", "))));
         }
+        self.hours.as_ref().map_or(Ok(()), Hours::check)?;
         if self.typing_seconds > 30 {
             return Err(bad("typing_seconds: at most 30."));
         }
@@ -244,14 +300,12 @@ impl Wish {
             Where::Groups => group,
             Where::Everywhere => true,
         };
-        if self.paused || !place || !(self.from.is_empty() || self.from.iter().any(|f| f.0 == m.sender)) {
+        let kind = self.kinds.is_empty() || self.kinds.iter().any(|k| k == m.content.kind());
+        if self.paused || !place || !kind || !(self.from.is_empty() || self.from.iter().any(|f| f.0 == m.sender)) {
             return false;
         }
-        if let Some(hours) = &self.hours {
-            let open = zone(Some(&hours.timezone)).and_then(|z| hours.open(z, at)).unwrap_or(hours.outside);
-            if open == hours.outside {
-                return false;
-            }
+        if self.hours.as_ref().is_some_and(|hours| !hours.allow(at).unwrap_or(false)) {
+            return false;
         }
         let text = m.content.text().unwrap_or_default();
         let low = text.trim().to_lowercase();
@@ -312,9 +366,15 @@ impl Core {
                 return Err(ApiError::new(400, "VALIDATION_ERROR", format!("{name}: 0 or more. 0 means no limit.")));
             }
         }
+        new.send_hours.as_ref().map_or(Ok(()), Hours::check)?;
         let old = self.device_settings(device)?;
         let renamed = old.name_on_phone != new.name_on_phone;
         self.keep_settings(device, &new).await?;
+        if old.send_hours != new.send_hours {
+            let row = device.to_owned();
+            self.store.write(move |c| crate::outbox::open_hours(c, &row, None)).await?;
+            self.clock.notify_one();
+        }
         line.wake.notify_one();
         if old.show_online != new.show_online && self.is_online(device) {
             self.appear(device, new.show_online).await?;
@@ -448,7 +508,8 @@ impl Core {
             device: device.into(),
             chat: to.into(),
             content,
-            extras: Extras::default(),
+            // Whoever set the rule wants to hear of it now, at night too.
+            extras: Extras { any_hour: true, ..Extras::default() },
             reply_to: None,
             idempotency_key: Some(format!("{what}:{}:{}", rule.id, m.id)),
             send_at: None,
@@ -473,12 +534,8 @@ impl Core {
                 ("phone".into(), phone),
                 ("text".into(), m.content.text().unwrap_or_default().to_owned()),
             ]);
-            if wish.typing_seconds > 0 {
-                let typing = |state| ChatTyping { chat: Address(m.chat.clone()), state };
-                self.act(device, typing(Typing::Typing)).await?;
-                tokio::time::sleep(Duration::from_secs(wish.typing_seconds)).await;
-            }
             let mut answer = new(&m.chat, template::fill(reply, &with)?, "rule");
+            answer.extras.typing_seconds = u32::try_from(wish.typing_seconds).ok().filter(|s| *s > 0);
             answer.reply_to = wish.quote.then(|| m.id.clone());
             self.send(answer).await?;
         }
@@ -504,9 +561,42 @@ mod tests {
         let open = |h: &Hours, text: &str| h.open(TimeZone::UTC, at(text)).unwrap();
         let day = hours("09:00", "17:00", &[4]);
         assert!(open(&day, "2026-01-01T09:00") && !open(&day, "2026-01-01T17:00") && !open(&day, "2026-01-02T10:00"));
+        // 4 January 2026 was a Sunday, which has two numbers.
+        for sunday in [0, 7] {
+            let sunday = hours("09:00", "17:00", &[sunday]);
+            assert!(open(&sunday, "2026-01-04T10:00") && !open(&sunday, "2026-01-05T10:00"));
+        }
         let night = hours("22:00", "02:00", &[4]);
         assert!(open(&night, "2026-01-01T23:00") && open(&night, "2026-01-02T01:00"));
         assert!(!open(&night, "2026-01-01T01:00") && !open(&night, "2026-01-02T23:00"));
+    }
+
+    #[test]
+    fn a_closed_number_knows_when_it_opens() {
+        let at = |text: &str| crate::schedule::moment(text, None).unwrap();
+        let own = |from: &str, until: &str, days: &[i8], outside: bool| DeviceSettings {
+            send_hours: Some(Hours {
+                timezone: "Asia/Jakarta".into(),
+                days: days.into(),
+                from: from.into(),
+                until: until.into(),
+                outside,
+            }),
+            ..DeviceSettings::default()
+        };
+        // Monday to Friday, eight to eight. 2 January 2026 was a Friday, and Jakarta is seven hours ahead.
+        let work = own("08:00", "20:00", &[1, 2, 3, 4, 5], false);
+        assert_eq!(work.opens(at("2026-01-02T03:00Z")), None, "ten in the morning");
+        assert_eq!(work.opens(at("2026-01-02T00:30Z")), Some(at("2026-01-02T01:00Z")), "half past seven");
+        assert_eq!(work.opens(at("2026-01-02T14:00Z")), Some(at("2026-01-05T01:00Z")), "over the weekend");
+        // The other way round: never at night, from ten to six.
+        let night = own("22:00", "06:00", &[], true);
+        assert_eq!(night.opens(at("2026-01-02T16:00Z")), Some(at("2026-01-02T23:00Z")));
+        assert_eq!(night.opens(at("2026-01-02T23:00Z")), None);
+        // Hours that never come do not lose the message.
+        let never = own("00:00", "00:00", &[], true);
+        assert_eq!(never.opens(at("2026-01-02T00:00Z")), Some(at("2026-01-03T00:00Z")));
+        assert_eq!(DeviceSettings::default().opens(0), None);
     }
 
     #[test]

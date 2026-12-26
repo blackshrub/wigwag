@@ -133,7 +133,8 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
     ]);
     box.scrollTop = 0;
     try {
-      const to = { device, to: p.chat, reply_to: answer };
+      // Whoever writes here does it now, so it does not wait for the sending hours.
+      const to = { device, to: p.chat, reply_to: answer, any_hour: true };
       if (!chosen.length) await ask('POST /devices/{device}/messages/text', { ...to, text }, { key });
       for (const [n, file] of chosen.entries()) {
         const kept = await upload(file);

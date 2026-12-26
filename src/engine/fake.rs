@@ -448,6 +448,15 @@ impl Link for FakeLink {
             let past = Past { chats: vec![chat], messages: vec![earlier], ..Past::default() };
             tokio::spawn(async move { sink.event(&device, LinkEvent::Past(past)).await });
         }
+        if let Action::ContactWatch(watch) = &action
+            && habit(&watch.contact.0) != Habit::LeavesUnread
+        {
+            // Whose phone is off was last seen an hour ago, and who leaves messages unread hides it.
+            let last_seen = (habit(&watch.contact.0) == Habit::IsOff).then(|| crate::core::now() - 3600);
+            let news = LinkEvent::Presence { who: watch.contact.0.clone(), online: last_seen.is_none(), last_seen };
+            let (sink, device) = (self.sink.clone(), self.device.clone());
+            tokio::spawn(async move { sink.event(&device, news).await });
+        }
         self.world.lock().act(&self.jid, action)
     }
 

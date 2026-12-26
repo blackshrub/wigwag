@@ -15,6 +15,14 @@ const HOW: [Match, string][] = [
   ['exact', 'is exactly'],
   ['pattern', 'fits this pattern (regular expression)'],
 ];
+// What people send besides words, in the words of the phone.
+const KINDS: [string, string[], string][] = [
+  ['any', [], 'any kind'],
+  ['voice', ['voice', 'audio'], 'a voice note or other sound'],
+  ['image', ['image', 'album', 'video', 'video_note', 'gif'], 'a photo or a video'],
+  ['document', ['document'], 'a document'],
+  ['location', ['location', 'live_location'], 'a location'],
+];
 const textOf = (r: { reply?: Rule['reply'] }) =>
   (r.reply && 'text' in r.reply && r.reply.text) || (r.reply && 'caption' in r.reply && r.reply.caption) || '';
 
@@ -40,6 +48,7 @@ const RuleSheet = (p: { rule?: Rule; onClose: () => void; done: () => void }) =>
       words,
       match: (value('match') || 'contains') as Match,
       chats: (value('chats') || 'direct') as 'direct',
+      kinds: every() ? (KINDS.find(([name]) => name === value('kind'))?.[1] ?? r?.kinds ?? []) : [],
       reply: r?.reply && !('text' in r.reply) ? r.reply : { type: 'text' as const, text: value('text') },
       first_only: first(),
       cooldown_seconds: Number(value('cool')) * 60 || undefined,
@@ -82,6 +91,24 @@ const RuleSheet = (p: { rule?: Rule; onClose: () => void; done: () => void }) =>
           </select>
         </Field>
         <Tick on={every()} set={setEvery} label="Every message" />
+        <Show when={every()}>
+          <Field label="And it is">
+            <select class="in" name="kind">
+              <For each={KINDS}>
+                {([name, kinds, word]) => (
+                  <option value={name} selected={kinds.join() === (r?.kinds ?? []).join()}>
+                    {word}
+                  </option>
+                )}
+              </For>
+              <Show when={r?.kinds?.length && !KINDS.some(([, kinds]) => kinds.join() === r.kinds?.join())}>
+                <option value="own" selected>
+                  {r?.kinds?.join(', ')}
+                </option>
+              </Show>
+            </select>
+          </Field>
+        </Show>
         <Show when={!every()}>
           <Field label="And the message">
             <select class="in" name="match">

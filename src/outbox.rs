@@ -16,7 +16,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
 use crate::content::{Content, Extras};
-use crate::core::{ApiError, Core, Line, STATUS, Settings, address, now};
+use crate::core::{ApiError, Core, Line, STATUS, Settings, now, recipient};
 use crate::engine::{Link, Outgoing, Quote, SendFailure};
 use crate::guard;
 use crate::health::Counts;
@@ -37,6 +37,13 @@ const BATCH: i64 = 64;
 const MAX_ATTEMPTS: i64 = 6;
 /// Chats that are served at the same moment. One slow upload then holds up its own chat only.
 const CHATS_AT_ONCE: usize = 16;
+/// Chats that show "typing" for a while need nothing else, so more of them fit.
+const CHATS_TYPING: usize = 200;
+const MOST_TYPING: u32 = 60;
+/// An answer goes out at any hour: to someone who wrote within this time.
+const TALKING: i64 = 86_400;
+/// Why a message waits for the morning.
+const CLOSED: &str = "OUTSIDE_SEND_HOURS";
 const YEAR: i64 = 366 * 86_400;
 
 pub fn state_name(state: i64) -> &'static str {
@@ -55,6 +62,9 @@ pub struct Message {
     pub id: String,
     pub device_id: String,
     pub chat: String,
+    /// WhatsApp's hidden id of the person in this chat, when it is known. Only on one message at a time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_lid: Option<String>,
     pub sender: Option<String>,
     pub from_me: bool,
     /// The type of `content`, such as `text`, `image` or `poll`.
@@ -108,6 +118,7 @@ pub fn message(r: &Row) -> rusqlite::Result<Message> {
         id: r.get(0)?,
         device_id: r.get(1)?,
         chat: r.get(2)?,
+        chat_lid: None,
         sender: r.get(3)?,
         from_me: r.get(4)?,
         kind: r.get(5)?,
@@ -284,12 +295,17 @@ impl Core {
     /// The same for a caller, within the limits of its key.
     pub async fn send_by(&self, by: Option<Arc<Bound>>, mut new: NewMessage) -> Result<Message, ApiError> {
         let line = self.line(&new.device)?;
-        let named = address(&new.chat)?;
+        let asked_for = recipient(&new.chat)?;
+        let named = self.person_behind(&new.device, &asked_for).await?;
         let chat = self.true_number(&new.device, named.clone()).await;
         new.content.check()?;
         let group = chat.ends_with("@g.us");
         if new.extras.mention_all && !group {
             return Err(ApiError::new(400, "VALIDATION_ERROR", "mention_all: only a group has everyone to mention."));
+        }
+        if new.extras.typing_seconds.is_some_and(|s| s > MOST_TYPING) {
+            let text = format!("typing_seconds: at most {MOST_TYPING}.");
+            return Err(ApiError::new(400, "VALIDATION_ERROR", text));
         }
         if chat == STATUS && !new.content.fits_status() {
             let text = "A status update is a text, a link, an image, a video or a voice note.";
@@ -307,7 +323,7 @@ impl Core {
             return Ok(earlier);
         }
         if let Some(by) = &by {
-            by.allows(&named, new.send_at.unwrap_or_else(now))?;
+            by.allows(&[&asked_for, &named], new.send_at.unwrap_or_else(now))?;
         }
         if chat == STATUS && new.extras.audience.is_empty() {
             new.extras.audience = self.audience(&new.device).await?;
@@ -409,6 +425,7 @@ impl Core {
             return self.sent_before(&device, &key, &asked)?.ok_or_else(reused);
         }
         line.wake.notify_one();
+        saved.chat_lid = self.lid_of(&device, &saved.chat)?;
         Ok(saved)
     }
 
@@ -427,7 +444,10 @@ impl Core {
     pub async fn message(&self, device: &str, id: &str) -> Result<Message, ApiError> {
         let sql = format!("SELECT {MESSAGE} FROM messages WHERE device_id = ?1 AND id = ?2");
         let found = self.store.read_now(|c| c.prepare_cached(&sql)?.query_row([device, id], message).optional())?;
-        found.ok_or_else(|| ApiError::new(404, "MESSAGE_NOT_FOUND", format!("There is no message \"{id}\".")))
+        let mut found =
+            found.ok_or_else(|| ApiError::new(404, "MESSAGE_NOT_FOUND", format!("There is no message \"{id}\".")))?;
+        found.chat_lid = self.lid_of(device, &found.chat)?;
+        Ok(found)
     }
 
     /// WhatsApp's own form of a message, when it is kept.
@@ -454,7 +474,7 @@ impl Core {
             fits.push_str(&condition.replace('?', &format!("?{}", values.len())));
         };
         if let Some(chat) = which.chat {
-            and("chat = ?", chat.into());
+            and("chat = ?", self.known_as(device, chat)?.into());
         }
         if let Some(mine) = which.from_me {
             and("from_me = ?", i64::from(mine).into());
@@ -498,12 +518,7 @@ impl Core {
             Ok((rows, total, names))
         };
         let (mut rows, total, names) = self.store.read(read).await?;
-        for file in rows.iter_mut().filter_map(|m| m.content.as_mut()).flat_map(Content::files) {
-            // Previews are a few kilobytes each. One message at a time still has them.
-            if let Some(facts) = &mut file.facts {
-                (facts.thumbnail, facts.waveform) = (None, None);
-            }
-        }
+        rows.iter_mut().filter_map(|m| m.content.as_mut()).for_each(Content::lighten);
         let next_before = (rows.len() as i64 == limit).then(|| rows.last().map(|m| m.seq)).flatten();
         Ok(Found { messages: rows, next_before, total, names })
     }
@@ -689,12 +704,22 @@ impl Core {
     }
 }
 
-/// A short text into the queue, inside a transaction that is already open.
+/// Lets go what waits for the sending hours, in one chat or in all.
+pub(crate) fn open_hours(c: &Connection, device: &str, chat: Option<&str>) -> rusqlite::Result<usize> {
+    c.prepare_cached(
+        "UPDATE messages SET not_before = coalesce(send_at, 0), error_code = NULL, error = NULL
+         WHERE device_id = ?1 AND from_me = 1 AND state IN (0, 1) AND not_before > 0 AND error_code = ?3
+            AND (?2 IS NULL OR chat = ?2)",
+    )?
+    .execute(params![device, chat, CLOSED])
+}
+
+/// A short answer into the queue, inside a transaction that is already open.
 pub(crate) fn quick_text(c: &Connection, device: &str, chat: &str, text: &str) -> rusqlite::Result<()> {
     let content = json!({ "type": "text", "text": text }).to_string();
     c.prepare_cached(
-        "INSERT INTO messages (device_id, id, chat, from_me, kind, body, content, state, created_at, updated_at)
-         VALUES (?1, ?2, ?3, 1, 'text', ?4, ?5, 0, ?6, ?6)",
+        "INSERT INTO messages (device_id, id, chat, from_me, kind, body, content, extras, state, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 1, 'text', ?4, ?5, '{\"any_hour\":true}', 0, ?6, ?6)",
     )?
     .execute(params![device, new_message_id(), chat, text, content, now()])?;
     Ok(())
@@ -723,6 +748,7 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
         .prepare_cached("SELECT coalesce(restricted_until, 0) > ?2, linked_at FROM devices WHERE id = ?1")?
         .query_row(params![device, at], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let own = rules::settings(c, device)?;
+    let opens = own.opens(at);
     let per_minute = Some(own.new_chats_per_minute.unwrap_or(settings.new_chats_per_minute)).filter(|n| *n > 0);
     let per_day = rules::daily_limit(own.new_chats_per_day.or(settings.new_chats_per_day), linked_at, at);
     let (mut new_chats, mut today): (i64, i64) = c
@@ -731,13 +757,14 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
              WHERE device_id = ?1 AND first_out_at > ?3 AND coalesce(last_in_at, 0) = 0",
         )?
         .query_row(params![device, at - 60, at - 86_400], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    let rows: Vec<(Due, bool)> = c
+    let rows: Vec<(Due, bool, i64)> = c
         .prepare_cached(
             "SELECT m.id, m.chat, m.content, m.extras, m.reply_to, m.attempts, m.seq, m.raw,
                 coalesce(q.sender, q.chat), q.raw, q.body,
-                m.chat NOT LIKE '%@g.us' AND m.chat NOT LIKE '%@broadcast' AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.device_id = m.device_id AND k.chat = m.chat),
-                (SELECT nullif(disappearing, 0) FROM chats k WHERE k.device_id = m.device_id AND k.chat = m.chat)
-             FROM messages m LEFT JOIN messages q ON m.reply_to IS NOT NULL
+                m.chat NOT LIKE '%@g.us' AND m.chat NOT LIKE '%@broadcast' AND k.chat IS NULL,
+                nullif(k.disappearing, 0), coalesce(k.last_in_at, 0)
+             FROM messages m LEFT JOIN chats k ON k.device_id = m.device_id AND k.chat = m.chat
+             LEFT JOIN messages q ON m.reply_to IS NOT NULL
                 AND q.seq = (SELECT seq FROM messages WHERE device_id = m.device_id AND id = m.reply_to LIMIT 1)
              WHERE m.device_id = ?1 AND m.from_me = 1 AND m.state IN (0, 1) AND m.not_before <= ?2
                 AND (m.state = 0 OR m.updated_at <= ?3) AND m.chat NOT IN (SELECT value FROM json_each(?5))
@@ -758,15 +785,31 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
                 reply: reply_to.zip(author).map(|(id, author)| Quote { id, author, raw, text }),
                 raw: r.get(7)?,
             };
-            Ok((Due { out, attempts: r.get(5)?, seq: r.get(6)?, claimed_at: at }, r.get(11)?))
+            Ok((Due { out, attempts: r.get(5)?, seq: r.get(6)?, claimed_at: at }, r.get(11)?, r.get(13)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut order: Vec<(String, Vec<Plan>)> = Vec::new();
     let mut place: HashMap<String, usize> = HashMap::new();
-    for (due, is_new) in rows {
+    for (due, is_new, heard_at) in rows {
         let chat = due.out.chat.clone();
+        let wait = |until: i64, code: &str, why: &str| {
+            c.prepare_cached("UPDATE messages SET not_before = ?2, error_code = ?3, error = ?4 WHERE seq = ?1")?
+                .execute(params![due.seq, until, code, why])
+        };
         let plan = if due.attempts >= MAX_ATTEMPTS {
             Plan::GiveUp(due.out.id)
+        } else if let Some(opens) = opens
+            && due.attempts == 0
+            && !due.out.extras.any_hour
+            && heard_at <= at - TALKING
+            && chat != STATUS
+        {
+            let why = format!(
+                "It waits for the sending hours of this number, which begin at {}. An answer or a message with any_hour goes out at once.",
+                webhook::rfc3339(opens)
+            );
+            wait(opens, CLOSED, &why)?;
+            continue;
         } else if is_new && blocked {
             Plan::Refuse(due.out.id)
         } else if is_new
@@ -774,15 +817,14 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
             && (per_minute.is_some_and(|most| new_chats >= most) || per_day.is_some_and(|most| today >= most))
         {
             // The caller sees why it waits.
-            let (wait, code, why) = if per_day.is_some_and(|most| today >= most) {
+            let (pause, code, why) = if per_day.is_some_and(|most| today >= most) {
                 let why = "This number has started as many new chats today as its age allows. The message goes out later. \
                     The device setting new_chats_per_day changes this.";
                 (600, "NEW_CHATS_TODAY", why)
             } else {
                 (15, "NEW_CHATS_PACED", "New chats go out slowly, to keep WhatsApp from restricting this number.")
             };
-            c.prepare_cached("UPDATE messages SET not_before = ?2, error_code = ?3, error = ?4 WHERE seq = ?1")?
-                .execute(params![due.seq, at + wait, code, why])?;
+            wait(at + pause, code, why)?;
             continue;
         } else {
             let counts = i64::from(is_new && due.attempts == 0);
@@ -816,7 +858,9 @@ pub(crate) async fn run_queue((core, device, line): (Weak<Core>, String, Weak<Li
         let (Some(core), Some(line)) = (core.upgrade(), line.upgrade()) else { return };
         let mut pause = Duration::from_secs(30);
         let link = line.link.lock().await.clone();
-        if let Some(link) = link.filter(|_| line.online.load(Ordering::Relaxed) && working.len() < CHATS_AT_ONCE) {
+        let typing = line.typers.load(Ordering::Relaxed);
+        let free = working.len() < CHATS_TYPING && working.len().saturating_sub(typing) < CHATS_AT_ONCE;
+        if let Some(link) = link.filter(|_| line.online.load(Ordering::Relaxed) && free) {
             let (row, settings) = (device.clone(), core.settings.clone());
             let taken = serde_json::to_string(&busy).unwrap_or_else(|_| "[]".into());
             match core.store.write(move |c| claim(c, &row, &settings, &taken)).await {
@@ -858,6 +902,7 @@ pub(crate) async fn run_queue((core, device, line): (Weak<Core>, String, Weak<Li
 impl Core {
     /// The messages of one chat, one after the other.
     async fn serve(&self, device: &str, link: &dyn Link, plans: Vec<Plan>) -> Result<()> {
+        let Ok(line) = self.line(device) else { return Ok(()) };
         for plan in plans {
             let mut due = match plan {
                 Plan::GiveUp(id) => {
@@ -873,6 +918,10 @@ impl Core {
                 Plan::Send(due) => due,
             };
             self.tell("message.state", device, vec![due.out.id.clone()], json!({ "state": state_name(SENDING) }));
+            line.typing.lock().remove(&due.out.chat).inspect(tokio::task::AbortHandle::abort);
+            if let Some(seconds) = due.out.extras.typing_seconds.filter(|_| due.attempts == 0) {
+                line.type_first(link, &due.out, seconds.min(MOST_TYPING)).await;
+            }
             let handed = guard::task(self.hand_over(link, &mut due))
                 .await
                 .unwrap_or_else(|broken| Ok(Err(SendFailure::Permanent { code: "FAULT", reason: broken.to_string() })));

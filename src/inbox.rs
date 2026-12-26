@@ -40,14 +40,10 @@ fn text_of(value: &impl Serialize) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-/// A preview is a few kilobytes of base64. Receivers can ask for the file instead.
+/// Receivers can ask for the file instead.
 pub(crate) fn light(content: &Content) -> Value {
     let mut content = content.clone();
-    for file in content.files() {
-        if let Some(facts) = &mut file.facts {
-            (facts.thumbnail, facts.waveform) = (None, None);
-        }
-    }
+    content.lighten();
     serde_json::to_value(content).unwrap_or_default()
 }
 
@@ -107,8 +103,8 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
     let sql = "SELECT NOT EXISTS (SELECT 1 FROM chats WHERE device_id = ?1 AND chat = ?2 AND last_at IS NOT NULL)";
     let first: bool = c.prepare_cached(sql)?.query_row([device, &m.chat], |r| r.get(0))?;
     // In a group the name belongs to the writer, not to the chat.
-    let own = !m.from_me && !m.chat.ends_with("@g.us") && !m.name.is_empty();
-    let name = own.then_some(&m.name);
+    let named = !m.from_me && !m.chat.ends_with("@g.us") && !m.name.is_empty();
+    let name = named.then_some(&m.name);
     c.prepare_cached(
         "INSERT INTO chats (device_id, chat, name, last_in_at, last_out_at, first_out_at, last_at, unread)
          VALUES (?1, ?2, ?3, iif(?5, NULL, ?4), iif(?5, ?4, NULL), iif(?5, ?4, NULL), ?4, NOT ?5)
@@ -130,6 +126,7 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
         payload.insert("reason".into(), json!(reason));
         return Ok(Some(("message.unreadable", m.id.clone(), payload.into())));
     }
+    let own = if m.mentions.is_empty() { Vec::new() } else { crate::person::own_ids(c, device)? };
     let hidden: Vec<&str> = m.mentions.iter().map(|a| a.0.as_str()).filter(|a| a.ends_with("@lid")).collect();
     let mut payload = about(c, device, m)?;
     let more = json!({
@@ -148,6 +145,9 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
     }
     if !m.mentions.is_empty() {
         payload.insert("mentioned_jids".into(), json!(m.mentions));
+        if m.mentions.iter().any(|a| own.contains(&a.0)) {
+            payload.insert("mentions_me".into(), true.into());
+        }
     }
     payload.extend(gowa::event::parts(device, m));
     Ok(Some(("message", m.id.clone(), payload.into())))
@@ -158,6 +158,7 @@ fn about(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Map<Stri
     let sql = "SELECT coalesce(saved_name, own_name) FROM people WHERE device_id = ?1 AND id = ?2";
     let known: Option<Option<String>> =
         c.prepare_cached(sql)?.query_row([device, &m.sender], |r| r.get(0)).optional()?;
+    let fields = crate::person::fields(c, device, &m.sender)?;
     let own = Some(&m.name).filter(|n| !n.is_empty()).cloned();
     let mut out = Map::new();
     let mut put = |name: &str, value: Value| out.insert(name.into(), value);
@@ -170,6 +171,9 @@ fn about(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Map<Stri
     put("timestamp", webhook::rfc3339(m.at).into());
     if let Some(lid) = &m.sender_lid {
         put("from_lid", json!(lid));
+    }
+    if !fields.is_empty() {
+        put("contact_fields", fields.into());
     }
     Ok(out)
 }
@@ -349,18 +353,47 @@ fn store_one(
     };
     if let Some((event, _, payload)) = &told {
         webhook::enqueue(c, hooks, device, event, payload)?;
-        if *event == "message"
-            && let Some(event) = rules::heard(c, device, m, settings)?
-        {
-            webhook::enqueue(c, hooks, device, event, &json!({ "chat_id": m.chat }))?;
-            if event == "contact.opted_out"
-                && let Some(reply) = &settings.opt_out_reply
-            {
-                outbox::quick_text(c, device, &m.chat, reply)?;
-            }
+        if *event == "message" {
+            wishes(c, hooks, device, m, settings)?;
         }
     }
     Ok(told)
+}
+
+/// What a message changes for the messages that go to this chat: a word that ends the blasts or starts them again, and
+/// the end of a wait for the sending hours, because now they are answers.
+fn wishes(
+    c: &Connection,
+    hooks: &Webhooks,
+    device: &str,
+    m: &Inbound,
+    settings: &DeviceSettings,
+) -> rusqlite::Result<()> {
+    if settings.send_hours.is_some() && !m.from_me {
+        outbox::open_hours(c, device, Some(&m.chat))?;
+    }
+    if let Some(event) = rules::heard(c, device, m, settings)? {
+        webhook::enqueue(c, hooks, device, event, &json!({ "chat_id": m.chat }))?;
+        if event == "contact.opted_out"
+            && let Some(reply) = &settings.opt_out_reply
+        {
+            outbox::quick_text(c, device, &m.chat, reply)?;
+        }
+    }
+    Ok(())
+}
+
+/// A message to a number that only sends leaves nothing but its time, which the limits for new chats need.
+fn only_noted(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<()> {
+    c.prepare_cached(
+        "INSERT INTO chats (device_id, chat, last_in_at, last_out_at, first_out_at)
+         VALUES (?1, ?2, iif(?4, NULL, ?3), iif(?4, ?3, NULL), iif(?4, ?3, NULL))
+         ON CONFLICT DO UPDATE SET last_in_at = coalesce(excluded.last_in_at, last_in_at),
+            last_out_at = coalesce(excluded.last_out_at, last_out_at),
+            first_out_at = coalesce(first_out_at, excluded.first_out_at)",
+    )?
+    .execute(params![device, m.chat, m.at, m.from_me])
+    .map(drop)
 }
 
 impl Core {
@@ -467,6 +500,14 @@ impl Core {
                         || (settings.ignore_channels && m.chat.ends_with("@newsletter"))
                         || (settings.ignore_statuses && m.chat == STATUS);
                     if ignored {
+                        continue;
+                    }
+                    // What this number itself changes through an operation still counts.
+                    if settings.only_send && !(m.from_me && m.change.is_some()) {
+                        if m.change.is_none() && m.chat != STATUS {
+                            only_noted(c, &row, m)?;
+                            wishes(c, &hooks, &row, m, &settings)?;
+                        }
                         continue;
                     }
                     let sealed = matches!(m.change, Some(Change::Vote { .. } | Change::Answer { .. }));

@@ -14,7 +14,7 @@ use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 use wigwag::content::Content;
 use wigwag::engine::{Change, Inbound};
-use wigwag::ops::types::Media;
+use wigwag::ops::types::{Facts, Media};
 
 const FRIEND: &str = "6281234567890";
 const FRIEND_JID: &str = "6281234567890@s.whatsapp.net";
@@ -202,7 +202,7 @@ async fn every_other_kind_arrives() {
     let card = json!({ "file": base64("photo.jpg"), "text": "One", "buttons": [open] });
     for (kind, body) in [
         ("text", json!({ "text": "Hi @6281234567890", "mentions": [FRIEND], "disappearing_seconds": 86400 })),
-        ("location", json!({ "latitude": -6.2, "longitude": 106.8, "name": "Monas" })),
+        ("location", json!({ "latitude": -6.2, "longitude": 106.8, "name": "Monas", "picture": base64("photo.jpg") })),
         ("live_location", json!({ "latitude": -6.2, "longitude": 106.8, "caption": "On my way" })),
         (
             "contacts",
@@ -236,6 +236,35 @@ async fn every_other_kind_arrives() {
         let (status, refused) = api.ask("owner", "POST", text, body).await;
         assert!(status == 400 && refused["error"]["message"].as_str().unwrap().contains(says), "{says}: {refused}");
     }
+}
+
+#[tokio::test]
+async fn a_location_shows_your_own_picture() {
+    let mut api = Api::linked().await;
+    let small = |content: &Content| {
+        let (Content::Location { picture: Some(p), .. } | Content::LiveLocation { picture: Some(p), .. }) = content
+        else {
+            panic!("no picture on {content:?}");
+        };
+        STANDARD.decode(p.facts.as_ref().unwrap().thumbnail.as_ref().unwrap()).unwrap()
+    };
+    let place = |name: &str| json!({ "latitude": -6.2, "longitude": 106.8, "picture": base64(name) });
+    for (kind, name) in [("location", "photo.jpg"), ("location", "photo.png"), ("live_location", "photo.webp")] {
+        let jpeg = small(&send(&mut api, kind, place(name)).await.1);
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]) && jpeg.len() < 60_000, "{name} became {} bytes", jpeg.len());
+        std::fs::write(api.folder().join("small.jpg"), jpeg).unwrap();
+        assert!(probe(&api.folder().join("small.jpg")).starts_with("mjpeg,300,200"));
+    }
+    // One that came in with a picture keeps it when it goes on to somebody else, and lists stay small.
+    let facts = Facts { thumbnail: Some(STANDARD.encode(sample("photo.jpg"))), ..Facts::default() };
+    let picture = Some(Media { facts: Some(facts), ..Media::default() });
+    let content = Content::Location { latitude: 1.0, longitude: 2.0, name: None, address: None, url: None, picture };
+    api.whatsapp.deliver("shop", received("L1", content, None)).await.unwrap();
+    let list = api.call("messages.list", json!({ "chat": FRIEND })).await.to_string();
+    assert!(!list.contains("thumbnail"), "{list}");
+    let sent = api.call("messages.forward", json!({ "id": "L1", "to": "6281200000002", "wait_seconds": 20 })).await;
+    let all = api.whatsapp.sent.lock();
+    assert!(!small(&all.iter().find(|m| sent["id"] == m.id.as_str()).unwrap().content).is_empty());
 }
 
 #[tokio::test]

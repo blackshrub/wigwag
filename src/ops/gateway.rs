@@ -5,7 +5,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::types::{Address, Going, Key as MessageKey, Media, Question, Sent};
+use super::types::{Address, Destination, Going, Key as MessageKey, Media, Question, Sent};
 use super::whatsapp::{AnswerEvent, DeleteForMe, Edit, MarkRead, PinMessage, React, Revoke, Star, Vote};
 use super::{Context, DONE, Done, Nothing, Op, Scope, Verb, op};
 use crate::access::{Key, NewKey};
@@ -56,10 +56,13 @@ struct PairCode {
 #[serde(deny_unknown_fields)]
 struct Forward {
     id: String,
-    /// Phone number with country code, or the address of a group or channel.
-    to: Address,
+    /// Phone number with country code, a username such as `@demo`, or the address of a group or channel.
+    to: Destination,
     /// Your own data about the new message.
     metadata: Option<serde_json::Value>,
+    /// Do not wait for the sending hours of the device.
+    #[serde(default)]
+    any_hour: bool,
     /// Wait up to this many seconds for WhatsApp's answer.
     #[serde(default)]
     wait_seconds: u64,
@@ -280,7 +283,7 @@ async fn forward(cx: &Context, i: Forward) -> Result<Message, ApiError> {
         device: cx.device.clone(),
         chat: i.to.0,
         content,
-        extras: Extras { forwarded: true, ..Extras::default() },
+        extras: Extras { forwarded: true, any_hour: i.any_hour, ..Extras::default() },
         reply_to: None,
         idempotency_key: cx.idempotency_key.clone(),
         send_at: None,

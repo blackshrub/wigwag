@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, NewMessage, now};
-use crate::ops::types::Address;
+use crate::ops::types::Destination;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -32,7 +32,7 @@ pub struct Plan {
     /// Your own name for it.
     #[serde(default)]
     pub name: Option<String>,
-    pub to: Address,
+    pub to: Destination,
     pub content: Content,
     #[serde(default)]
     pub extras: Extras,
@@ -43,7 +43,7 @@ pub struct Plan {
     /// The clock the repeats follow, such as `Asia/Jakarta`. Summer time is taken into account. UTC when left out.
     #[serde(default)]
     pub timezone: Option<String>,
-    /// For a weekly repeat: 0 is Sunday, 6 is Saturday. The day of `first_at` when left out.
+    /// For a weekly repeat: 0 or 7 is Sunday, 6 is Saturday. The day of `first_at` when left out.
     #[serde(default)]
     pub weekdays: Vec<i8>,
     /// For a monthly repeat, 1 to 31. A shorter month uses its last day.
@@ -96,8 +96,8 @@ pub fn moment(text: &str, timezone: Option<&str>) -> Result<i64, ApiError> {
 impl Plan {
     fn check(&self) -> Result<(), ApiError> {
         zone(self.timezone.as_deref())?;
-        if self.weekdays.iter().any(|d| !(0..=6).contains(d)) {
-            return Err(bad("weekdays: use 0 for Sunday to 6 for Saturday."));
+        if self.weekdays.iter().any(|d| !(0..=7).contains(d)) {
+            return Err(bad("weekdays: use 0 to 7. Both 0 and 7 are Sunday."));
         }
         if self.day_of_month.is_some_and(|d| !(1..=31).contains(&d)) {
             return Err(bad("day_of_month: use 1 to 31."));
@@ -132,7 +132,7 @@ impl Plan {
             Repeat::Weekly => {
                 let own = [first.weekday().to_sunday_zero_offset()];
                 let wanted = if self.weekdays.is_empty() { &own[..] } else { &self.weekdays };
-                days(&after, time, |day| wanted.contains(&day.weekday().to_sunday_zero_offset()))
+                days(&after, time, |day| wanted.iter().any(|d| d % 7 == day.weekday().to_sunday_zero_offset()))
             }
             Repeat::Monthly => {
                 let wanted = self.day_of_month.unwrap_or(first.day());
@@ -199,6 +199,8 @@ impl Core {
             return Err(bad("first_at: this moment has passed."));
         }
         let first = plan.start().ok_or_else(|| bad("There is no moment that fits before ends_at."))?;
+        // A username can change hands before the last run, so the plan keeps the person who has it now.
+        plan.to.0 = self.person_behind(device, &plan.to.0).await?;
         self.keep_files(&mut plan.content).await?;
         let text = serde_json::to_string(&plan).map_err(anyhow::Error::from)?;
         let (id, row) = (uuid::Uuid::new_v4().to_string(), device.to_owned());

@@ -464,15 +464,17 @@ pub(super) async fn compose(
             sticker.context_info = with.context();
             out.sticker_message = MessageField::some(sticker);
         }
-        Content::Location { latitude, longitude, name, address, url } => {
+        Content::Location { latitude, longitude, name, address, url, picture } => {
             let mut place = part::LocationMessage::default();
+            place.jpeg_thumbnail = picture.as_ref().and_then(|p| decoded(facts(p).thumbnail));
             (place.degrees_latitude, place.degrees_longitude) = (Some(*latitude), Some(*longitude));
             (place.name, place.address, place.url) = (name.clone(), address.clone(), url.clone());
             place.context_info = with.context();
             out.location_message = MessageField::some(place);
         }
-        Content::LiveLocation { latitude, longitude, caption, accuracy_meters, speed, heading, sequence } => {
+        Content::LiveLocation { latitude, longitude, caption, accuracy_meters, speed, heading, sequence, picture } => {
             let mut place = part::LiveLocationMessage::default();
+            place.jpeg_thumbnail = picture.as_ref().and_then(|p| decoded(facts(p).thumbnail));
             (place.degrees_latitude, place.degrees_longitude) = (Some(*latitude), Some(*longitude));
             (place.caption, place.accuracy_in_meters) = (caption.clone(), *accuracy_meters);
             (place.speed_in_mps, place.degrees_clockwise_from_magnetic_north) = (*speed, *heading);

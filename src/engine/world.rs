@@ -13,6 +13,10 @@ use crate::ops::{DONE, Done};
 
 #[derive(Default)]
 pub struct World {
+    /// What other people saw this number type, and in which chat.
+    pub typing: Vec<(String, Typing)>,
+    /// The people this number reported, each with the message that was the proof.
+    pub reported: Vec<(String, String)>,
     /// Every time a number showed itself as online or offline.
     pub presence: Vec<(String, bool)>,
     next: u64,
@@ -309,6 +313,7 @@ impl World {
                         lid: None,
                         is_business: false,
                         business_name: None,
+                        verified_level: None,
                         username: None,
                     }
                 };
@@ -324,15 +329,18 @@ impl World {
                     picture_id: Some("1".into()),
                     is_business: true,
                     business_name: Some("Demo Bakery".into()),
+                    verified_level: Some("high".into()),
                     devices: 1,
                     device_numbers: vec![0],
                 });
             }
             A::ContactPicture(a) => return self.picture(&a.contact.0),
             A::ContactByUsername(a) => {
-                let found = a.username.trim_start_matches('@') == "demo";
+                let name = a.username.trim_start_matches('@');
+                let needs_key = name == "guarded" && a.key.is_none();
+                let found = name == "demo" || (name == "guarded" && !needs_key);
                 let id = found.then(|| "628123450002@s.whatsapp.net".to_owned());
-                return answer(Found { found, needs_key: false, phone: id.clone(), id, is_business: false });
+                return answer(Found { found, needs_key, phone: id.clone(), id, is_business: false });
             }
             A::ContactBlocked(_) => {
                 let one = |(id, at): (&String, &u64)| Blocked { id: id.clone(), blocked_at: Some(*at) };
@@ -563,6 +571,14 @@ impl World {
             A::AnswerEvent(a) => return answer(Sent { id: format!("A{}", a.question.key.id) }),
             A::React(a) => return answer(Sent { id: format!("R{}", a.key.id) }),
             A::PinMessage(a) => return answer(Sent { id: format!("P{}", a.key.id) }),
+            A::ChatTyping(a) => {
+                self.typing.push((a.chat.0, a.state));
+                Ok(DONE)
+            }
+            A::ReportSpam(a) => {
+                self.reported.push((a.contact, a.id));
+                Ok(DONE)
+            }
             _ => Ok(DONE),
         };
         answer(done?)

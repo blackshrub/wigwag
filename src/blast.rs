@@ -487,6 +487,11 @@ impl Core {
         {
             return self.stop_blast(device, id, limited(until)).await;
         }
+        // A whole list that waited for the morning would go out in one burst, so the blast itself rests.
+        if let Some(opens) = self.device_settings(device).ok().and_then(|own| own.opens(now())) {
+            later(opens - now()).await?;
+            return Ok(());
+        }
         type Next = (i64, String, String, String, i64, bool);
         let (row, key) = (id.to_owned(), device.to_owned());
         let (next, failures): (Option<Next>, i64) = self

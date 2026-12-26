@@ -6,7 +6,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::content::Extras;
 use crate::core::{ApiError, Core, Message, STATUS, now};
@@ -30,6 +30,30 @@ pub struct Contact {
     pub username: Option<String>,
     /// Your own note. WhatsApp never sees it.
     pub note: Option<String>,
+    /// Your own fields, such as a customer number. WhatsApp never sees them.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub fields: Map<String, Value>,
+    /// In the address book of the phone.
+    pub saved: bool,
+    /// This number blocked the person.
+    pub blocked: bool,
+    /// A favourite in the app on the phone.
+    pub favorite: bool,
+    /// The note somebody wrote in the WhatsApp Business app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_note: Option<String>,
+}
+
+/// Which people to list.
+#[derive(Debug, Clone, Default)]
+pub struct Whom {
+    pub query: Option<String>,
+    pub saved: Option<bool>,
+    pub blocked: Option<bool>,
+    /// The name of an own field and its value.
+    pub field: Option<(String, String)>,
+    pub limit: i64,
+    pub offset: i64,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -79,10 +103,15 @@ fn contact(r: &Row) -> rusqlite::Result<Contact> {
         id: r.get(0)?,
         lid: r.get(1)?,
         name: saved_name.clone().or_else(|| own_name.clone()),
+        saved: saved_name.is_some(),
         saved_name,
         own_name,
         username: r.get(4)?,
         note: r.get(5)?,
+        fields: r.get::<_, Option<String>>(6)?.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+        blocked: r.get::<_, Option<i64>>(7)?.is_some(),
+        phone_note: r.get(8)?,
+        favorite: r.get::<_, Option<bool>>(9)?.unwrap_or_default(),
     })
 }
 
@@ -105,7 +134,9 @@ fn chat(r: &Row) -> rusqlite::Result<Chat> {
     })
 }
 
-const CONTACT: &str = "id, lid, saved_name, own_name, username, note";
+const CONTACT: &str =
+    "p.id, p.lid, p.saved_name, p.own_name, p.username, p.note, x.fields, x.blocked_at, x.phone_note, x.favorite";
+const PEOPLE: &str = "people p LEFT JOIN people_more x ON x.device_id = p.device_id AND x.id = p.id";
 const CHAT: &str = "c.chat, coalesce(p.saved_name, c.name, p.own_name), c.last_at, c.unread, c.archived, c.pinned_at,
     c.muted_until, c.disappearing, m.kind, substr(m.body, 1, 200), m.from_me,
     iif(m.from_me, m.state, NULL)
@@ -132,7 +163,7 @@ pub(crate) fn learn(c: &Connection, device: &str, known: &Known) -> rusqlite::Re
         known.removed,
         now()
     ])?;
-    Ok(())
+    known.lid.as_ref().map_or(Ok(()), |lid| crate::person::same_person(c, device, &known.id, lid))
 }
 
 fn set_chat(c: &Connection, device: &str, chat: &str, change: &ChatChange) -> rusqlite::Result<()> {
@@ -278,6 +309,14 @@ impl Core {
                     let own_name = now.flatten().or_else(|| known.own_name.clone());
                     learn(c, &row, &Known { own_name, ..known.clone() })?;
                 }
+                // A number that only sends keeps who wrote before, for the limits on new chats, and nothing else.
+                if crate::rules::settings(c, &row)?.only_send {
+                    for chat in &past.chats {
+                        let sql = "INSERT OR IGNORE INTO chats (device_id, chat, last_in_at) VALUES (?1, ?2, coalesce(?3, 1))";
+                        c.prepare_cached(sql)?.execute(params![row, chat.id, chat.last_at])?;
+                    }
+                    return Ok(());
+                }
                 for chat in &past.chats {
                     c.prepare_cached(
                         "INSERT INTO chats (device_id, chat, name, last_at, unread, archived, pinned_at, muted_until,
@@ -306,39 +345,53 @@ impl Core {
         self.device_event(device, "history.received", data).await
     }
 
-    pub async fn contacts(
-        &self,
-        device: &str,
-        query: Option<String>,
-        limit: i64,
-        offset: i64,
-    ) -> Result<(Vec<Contact>, i64), ApiError> {
+    pub async fn contacts(&self, device: &str, whom: Whom) -> Result<(Vec<Contact>, i64), ApiError> {
         let device = device.to_owned();
-        let like = query.filter(|q| !q.trim().is_empty()).map(|q| format!("%{}%", q.trim()));
-        let fits = "device_id = ?1 AND (saved_name IS NOT NULL OR own_name IS NOT NULL OR note IS NOT NULL)
-            AND (?2 IS NULL OR saved_name LIKE ?2 OR own_name LIKE ?2 OR username LIKE ?2 OR id LIKE ?2)";
+        let like = whom.query.filter(|q| !q.trim().is_empty()).map(|q| format!("%{}%", q.trim()));
+        let fits = "p.device_id = ?1
+            AND (coalesce(p.saved_name, p.own_name, p.note, x.fields, x.phone_note, x.blocked_at) IS NOT NULL OR x.favorite)
+            AND (?2 IS NULL OR p.saved_name LIKE ?2 OR p.own_name LIKE ?2 OR p.username LIKE ?2 OR p.id LIKE ?2 OR p.lid LIKE ?2)
+            AND (?3 IS NULL OR (p.saved_name IS NOT NULL) = ?3) AND (?4 IS NULL OR (x.blocked_at IS NOT NULL) = ?4)
+            AND (?5 IS NULL OR EXISTS (SELECT 1 FROM json_each(x.fields) f WHERE f.key = ?5
+                AND iif(f.type IN ('true', 'false'), f.type, CAST(f.value AS TEXT)) = ?6 COLLATE NOCASE))";
+        let (field, value) = whom.field.unzip();
         let read = move |c: &Connection| {
             let total = c
-                .prepare_cached(&format!("SELECT count(*) FROM people WHERE {fits}"))?
-                .query_row(params![device, like], |r| r.get(0))?;
+                .prepare_cached(&format!("SELECT count(*) FROM {PEOPLE} WHERE {fits}"))?
+                .query_row(params![device, like, whom.saved, whom.blocked, field, value], |r| r.get(0))?;
             let rows = c
                 .prepare_cached(&format!(
-                    "SELECT {CONTACT} FROM people WHERE {fits}
-                     ORDER BY coalesce(saved_name, own_name) COLLATE NOCASE, id LIMIT ?3 OFFSET ?4"
+                    "SELECT {CONTACT} FROM {PEOPLE} WHERE {fits}
+                     ORDER BY coalesce(p.saved_name, p.own_name) COLLATE NOCASE, p.id LIMIT ?7 OFFSET ?8"
                 ))?
-                .query_map(params![device, like, limit.clamp(1, 1000), offset.max(0)], contact)?
+                .query_map(
+                    params![
+                        device,
+                        like,
+                        whom.saved,
+                        whom.blocked,
+                        field,
+                        value,
+                        whom.limit.clamp(1, 1000),
+                        whom.offset.max(0)
+                    ],
+                    contact,
+                )?
                 .collect::<rusqlite::Result<_>>()?;
             Ok((rows, total))
         };
         Ok(self.store.read(read).await?)
     }
 
+    /// By phone number or by hidden id.
     pub fn contact(&self, device: &str, id: &str) -> Result<Option<Contact>, ApiError> {
-        let sql = format!("SELECT {CONTACT} FROM people WHERE device_id = ?1 AND id = ?2");
+        let id = &self.known_as(device, id.to_owned())?;
+        let sql = format!("SELECT {CONTACT} FROM {PEOPLE} WHERE p.device_id = ?1 AND p.id = ?2");
         Ok(self.store.read_now(|c| c.prepare_cached(&sql)?.query_row([device, id], contact).optional())?)
     }
 
     pub async fn set_note(&self, device: &str, id: String, note: String) -> Result<(), ApiError> {
+        let id = self.known_as(device, id)?;
         let (device, note) = (device.to_owned(), Some(note).filter(|n| !n.trim().is_empty()));
         let sql = "INSERT INTO people (device_id, id, note, updated_at) VALUES (?1, ?2, ?3, ?4)
             ON CONFLICT DO UPDATE SET note = ?3";
@@ -395,6 +448,7 @@ impl Core {
     }
 
     pub fn chat(&self, device: &str, id: &str) -> Result<Chat, ApiError> {
+        let id = &self.known_as(device, id.to_owned())?;
         let sql = format!("SELECT {CHAT} WHERE c.device_id = ?1 AND c.chat = ?2");
         let found = self.store.read_now(|c| c.prepare_cached(&sql)?.query_row([device, id], chat).optional())?;
         found.ok_or_else(|| ApiError::new(404, "CHAT_NOT_FOUND", "This device has no such chat."))
@@ -408,6 +462,7 @@ impl Core {
         before: Option<i64>,
         limit: i64,
     ) -> Result<(Vec<Message>, Option<i64>, BTreeMap<String, String>), ApiError> {
+        let chat = chat.map(|chat| self.known_as(device, chat)).transpose()?;
         let (device, find, limit) = (device.to_owned(), words(query), limit.clamp(1, 200));
         if find.is_empty() {
             return Err(ApiError::new(400, "VALIDATION_ERROR", "query: write at least one word."));

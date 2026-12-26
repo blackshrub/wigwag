@@ -26,22 +26,25 @@ const STATUS: Record<string, [string, string]> = {
   cancelled: ['Stopped', ''],
   failed: ['Failed', 'bad'],
 };
-/** Which days of the week, counted from Monday as 1. */
-export const Days = (p: { on: number[]; set: (days: number[]) => void }) => (
-  <div class="days" role="group" aria-label="Days of the week">
-    <For each={DAYS}>
-      {(word, n) => (
-        <button
-          type="button"
-          aria-pressed={p.on.includes(n() + 1)}
-          onClick={() => p.set(p.on.includes(n() + 1) ? p.on.filter((d) => d !== n() + 1) : [...p.on, n() + 1].sort())}
-        >
-          {word}
-        </button>
-      )}
-    </For>
-  </div>
-);
+/** Which days of the week, counted from Monday as 1. Sunday is 7 here, and 0 is Sunday as well. */
+export const Days = (p: { on: number[]; set: (days: number[]) => void }) => {
+  const on = () => p.on.map((d) => d || 7);
+  return (
+    <div class="days" role="group" aria-label="Days of the week">
+      <For each={DAYS}>
+        {(word, n) => (
+          <button
+            type="button"
+            aria-pressed={on().includes(n() + 1)}
+            onClick={() => p.set(on().includes(n() + 1) ? on().filter((d) => d !== n() + 1) : [...on(), n() + 1].sort())}
+          >
+            {word}
+          </button>
+        )}
+      </For>
+    </div>
+  );
+};
 export const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const NewSheet = (p: { onClose: () => void; done: () => void }) => {
@@ -133,7 +136,7 @@ export const Schedules = () => {
     await list.read();
   };
   const rule = (s: Schedule) =>
-    [EVERY.find(([r]) => r === (s.repeat ?? 'once'))?.[1], s.weekdays?.length ? s.weekdays.map((d) => DAYS[d - 1]).join(', ') : '']
+    [EVERY.find(([r]) => r === (s.repeat ?? 'once'))?.[1], s.weekdays?.length ? s.weekdays.map((d) => DAYS[(d + 6) % 7]).join(', ') : '']
       .filter(Boolean)
       .join(': ');
   return (

@@ -18,6 +18,18 @@ impl<'de> Deserialize<'de> for Address {
     }
 }
 
+/// Who gets a message: a phone number with country code, a username such as `@demo`, or the address of a group or channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(transparent)]
+pub struct Destination(pub String);
+
+impl<'de> Deserialize<'de> for Destination {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        crate::core::recipient(&text).map(Self).map_err(|e| serde::de::Error::custom(e.message))
+    }
+}
+
 impl std::fmt::Display for Address {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -252,6 +264,9 @@ pub struct Checked {
     pub phone: Option<String>,
     pub is_business: bool,
     pub business_name: Option<String>,
+    /// How far WhatsApp vouches for the name of a business: `high` or `low`. Nothing when it does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_level: Option<String>,
     pub username: Option<String>,
 }
 
@@ -265,6 +280,9 @@ pub struct Person {
     pub picture_id: Option<String>,
     pub is_business: bool,
     pub business_name: Option<String>,
+    /// How far WhatsApp vouches for the name of a business: `high` or `low`. Nothing when it does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_level: Option<String>,
     /// How many devices this account uses.
     pub devices: u32,
     /// The numbers of the linked devices. 0 is the phone.

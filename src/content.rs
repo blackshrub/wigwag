@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::ApiError;
-use crate::ops::types::{Address, Media, Origin};
+use crate::ops::types::{Address, Destination, Media, Origin};
 use crate::outbox::NewMessage;
 
 fn wrong(text: impl Into<String>) -> ApiError {
@@ -169,6 +169,12 @@ pub struct Extras {
     /// Decrypts the votes of a poll and the answers to an event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
+    /// It goes out at once, also outside the sending hours of the device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any_hour: bool,
+    /// Show "typing" for this many seconds before it goes out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typing_seconds: Option<u32>,
 }
 
 macro_rules! kinds {
@@ -209,6 +215,9 @@ macro_rules! kinds {
             },
         }
 
+        /// Every kind of message that can arrive.
+        pub const KINDS: &[&str] = &[ $( $kind, )* "choice", "order" ];
+
         impl Content {
             pub fn kind(&self) -> &str {
                 match self { $( Self::$Name { .. } => $kind, )* Self::Other { kind, .. } => kind, Self::Unreadable { .. } => "unreadable", Self::Choice { .. } => "choice", Self::Order { .. } => "order" }
@@ -220,8 +229,8 @@ macro_rules! kinds {
             #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
             #[serde(deny_unknown_fields)]
             pub struct $Send {
-                /// Phone number with country code, or the address of a group or channel.
-                pub to: Address,
+                /// Phone number with country code, a username such as `@demo`, or the address of a group or channel.
+                pub to: Destination,
                 $( $(#[$meta])* pub $field: $ty, )*
                 /// The id of the message this one answers.
                 #[serde(default)]
@@ -242,6 +251,12 @@ macro_rules! kinds {
                 /// Unix time in seconds to send the message at. It is sent at once when left out.
                 #[serde(default)]
                 pub send_at: Option<i64>,
+                /// Send it at once, also outside the sending hours of this device. For a login code, for example.
+                #[serde(default)]
+                pub any_hour: bool,
+                /// Show "typing" for this many seconds first, or "recording" before a voice note. At most 60.
+                #[serde(default)]
+                pub typing_seconds: Option<u32>,
                 /// Your own data about this message. It comes back with the message and in its webhooks.
                 #[serde(default)]
                 pub metadata: Option<Value>,
@@ -258,6 +273,8 @@ macro_rules! kinds {
                         mention_all: self.mention_all,
                         disappearing_seconds: self.disappearing_seconds,
                         forwarded: self.forwarded,
+                        any_hour: self.any_hour,
+                        typing_seconds: self.typing_seconds.filter(|s| *s > 0),
                         ..Extras::default()
                     };
                     let content = Content::$Name { $( $field: self.$field ),* };
@@ -372,6 +389,9 @@ kinds! {
         address: Option<String>,
         #[serde(default)]
         url: Option<String>,
+        /// Shown on the message in place of the map.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<Media>,
     }
     /// Send a live location.
     "live_location" "messages.send_live_location" "/devices/{device}/messages/live-location" LiveLocation SendLiveLocation {
@@ -390,6 +410,9 @@ kinds! {
         /// Counts up with every update of the same live location.
         #[serde(default)]
         sequence: i64,
+        /// Shown on the message in place of the map.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<Media>,
     }
     /// Send one or more contacts.
     "contacts" "messages.send_contacts" "/devices/{device}/messages/contacts" Contacts SendContacts {
@@ -593,11 +616,23 @@ impl Content {
             Self::Image { file, .. } | Self::Video { file, .. } | Self::Gif { file, .. } => vec![file],
             Self::VideoNote { file } | Self::Voice { file, .. } | Self::Audio { file } => vec![file],
             Self::Document { file, .. } | Self::Sticker { file } => vec![file],
-            Self::Link { picture, .. } => picture.iter_mut().collect(),
+            Self::Link { picture, .. } | Self::Location { picture, .. } | Self::LiveLocation { picture, .. } => {
+                picture.iter_mut().collect()
+            }
             Self::Buttons { file, .. } | Self::Product { file, .. } => file.iter_mut().collect(),
             Self::Carousel { cards, .. } => cards.iter_mut().map(|c| &mut c.file).collect(),
             Self::Album { items } => items.iter_mut().map(|i| &mut i.file).collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// Without the small pictures, which are a few kilobytes of base64 each. One message at a time still has them.
+    pub fn lighten(&mut self) {
+        if let Self::Location { picture, .. } | Self::LiveLocation { picture, .. } = self {
+            picture.take_if(|p| p.id.is_none());
+        }
+        for facts in self.files().into_iter().filter_map(|file| file.facts.as_mut()) {
+            (facts.thumbnail, facts.waveform) = (None, None);
         }
     }
 
@@ -644,8 +679,13 @@ impl Content {
                 between("contacts", contacts.len(), 1, 100)?;
                 contacts.iter().try_for_each(|c| {
                     required("contacts.name", &c.name, 200)?;
-                    if c.vcard.is_none() && c.phone.as_ref().is_none_or(|p| !p.bytes().any(|b| b.is_ascii_digit())) {
-                        return Err(wrong("contacts.phone: give a phone number or a complete vcard."));
+                    if c.phone.as_ref().is_some_and(|p| !p.bytes().any(|b| b.is_ascii_digit())) {
+                        return Err(wrong("contacts.phone: this is not a phone number."));
+                    }
+                    if [&c.phone, &c.email, &c.url, &c.vcard].iter().all(|v| v.is_none()) {
+                        return Err(wrong(
+                            "contacts: give a phone number, an email address, a url or a complete vcard.",
+                        ));
                     }
                     Ok(())
                 })

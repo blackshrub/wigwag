@@ -12,7 +12,7 @@ use crate::content::{Content, Extras};
 use crate::core::now;
 use crate::engine::moved::{Earlier, Keys, Peer, Signed, SyncKey, earlier};
 use crate::engine::{Known, Past, PastChat};
-use crate::ops::types::Address;
+use crate::ops::types::{Address, Destination};
 use crate::schedule::{Plan, Repeat, zone};
 use crate::settings::CHATWOOT;
 use crate::webhook::Wish;
@@ -168,7 +168,7 @@ fn plan(r: &Row) -> rusqlite::Result<Option<Plan>> {
     let limit = maybe::<i64>(r, "occurrence_limit").filter(|n| *n > 0);
     Ok(Some(Plan {
         name: Some(text("summary")).filter(|s| !s.is_empty()),
-        to,
+        to: Destination(to.0),
         content: Content::Text { text: text_of, link_preview: true },
         extras: Extras {
             mentions,

@@ -440,7 +440,14 @@ actions! {
 
         // Chats
         /// Show that this number is typing or recording in a chat.
-        "chats.typing" Post "/chats/{chat}/typing" Send ChatTyping { chat: Address, state: Typing } -> Done;
+        "chats.typing" Post "/chats/{chat}/typing" Send ChatTyping {
+            chat: Address,
+            state: Typing,
+            /// Keep showing it this long, at most 600. The next message to this chat, or `stopped`, ends it. Without this
+            /// WhatsApp takes it away after some twenty seconds.
+            #[serde(default)]
+            seconds: Option<u32>,
+        } -> Done;
         /// Archive a chat.
         "chats.archive" Post "/chats/{chat}/archive" Manage ChatArchive { chat: Address } -> Done;
         /// Take a chat out of the archive.
@@ -475,6 +482,8 @@ actions! {
         } -> Done;
     }
     parts {
+        /// Report a person to WhatsApp with a message of theirs.
+        ReportSpam { contact: String, id: String, at: i64, raw: Option<Vec<u8>> } -> Done;
         /// Change the text of a message this number sent.
         Edit { key: Key, text: String, raw: Option<Vec<u8>> } -> Sent;
         /// Delete a message for everyone.

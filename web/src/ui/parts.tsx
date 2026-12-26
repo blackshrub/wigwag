@@ -65,7 +65,8 @@ const [toasts, setToasts] = createSignal<Toast[]>([]);
 let last = 0;
 export function tell(text: string, more: Omit<Toast, 'id' | 'text'> = {}) {
   const id = ++last;
-  setToasts((all) => [...all.slice(-2), { id, text, ...more }]);
+  // The same words again take the place of the ones before, so that saving five things is not a pile of five.
+  setToasts((all) => [...all.filter((t) => t.text !== text).slice(-2), { id, text, ...more }]);
   setTimeout(() => setToasts((all) => all.filter((t) => t.id !== id)), more.bad || more.act ? 8000 : 3500);
 }
 export const wrong = (e: unknown) => {
