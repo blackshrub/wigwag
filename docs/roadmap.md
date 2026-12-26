@@ -8,7 +8,10 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 - [x] Every GOWA path answers, except the eight for Chatwoot
 - [x] `wigwag move` for GOWA with SQLite: numbers without a new QR code, history, contacts, webhooks, logins
 - [ ] The diary of a moved number in daily use, with every step and what happened
-- [ ] `wigwag move` for GOWA with PostgreSQL, WuzAPI and Evolution Go, which keep the same tables
+- [x] `wigwag move` for WuzAPI with SQLite: numbers without a new QR code, history, contacts, webhooks, tokens
+- [ ] `wigwag move` for GOWA with PostgreSQL
+- [ ] `wigwag move` for WuzAPI with PostgreSQL
+- [ ] `wigwag move` for Evolution Go
 - [ ] Baileys keys: Evolution API, OpenWA and WAHA
 - [ ] One QR code and the rest by itself, for gateways that run a browser
 - [ ] The routes most apps use of OpenWA, Evolution API, WAHA and WuzAPI, with their webhook payloads

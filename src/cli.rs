@@ -24,7 +24,7 @@ const HELP: &str = "Moves the numbers of another gateway here, without a new QR 
   --untested  Move also when the other gateway is newer than Wigwag was tested with, or when
               no key of a number can be read.
 
-The old folder is only read. It reads GOWA with SQLite today, and others follow.";
+The old folder is only read. It reads GOWA and WuzAPI with SQLite today, and others follow.";
 
 /// Finds the other gateway: the named folder, else one in Docker, else one near this folder.
 fn find(named: Option<&str>, scratch: &Path) -> Result<Old> {
@@ -46,7 +46,16 @@ fn find(named: Option<&str>, scratch: &Path) -> Result<Old> {
         old.container = Some((container.name, container.running));
         return Ok(old);
     }
-    let near = [".", "..", "gowa", "../gowa", "go-whatsapp-web-multidevice", "../go-whatsapp-web-multidevice"];
+    let near = [
+        ".",
+        "..",
+        "gowa",
+        "../gowa",
+        "go-whatsapp-web-multidevice",
+        "../go-whatsapp-web-multidevice",
+        "wuzapi",
+        "../wuzapi",
+    ];
     for folder in near {
         if let Ok(old) = moves::read(Path::new(folder), scratch) {
             return Ok(old);
@@ -84,6 +93,10 @@ fn show(old: &Old, out: &mut impl Write) -> Result<()> {
     let mut along = Vec::new();
     if let Some((_, logins)) = has("WIGWAG_BASIC_AUTH") {
         along.push(format!("{} for the API", counted(logins.split(',').count(), "login")));
+    }
+    let tokens = old.numbers.iter().filter(|n| n.token.is_some()).count();
+    if tokens > 0 {
+        along.push(format!("{}, now an API key for its own number", counted(tokens, "token")));
     }
     if webhooks > 0 {
         along.push(format!("{} of its own numbers", counted(webhooks, "webhook")));

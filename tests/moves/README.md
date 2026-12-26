@@ -8,6 +8,8 @@ Made-up numbers, so the tests can move a real folder without a phone.
   The databases are kept as text (`sqlite3 whatsapp.db .dump`), and `env` is its `.env`.
 - `gowa/tables/` holds the empty tables of older releases, one file for each different storage, named after the first
   release that has it. `node scripts/try-move.mjs <version...>` makes them.
+- `wuzapi/main.sql` is what WuzAPI 1.1.2 made of an empty folder without a network. `users.sql` adds made-up users and a
+  short history. The tests add the keys of `gowa/` to it.
 
 `src/engine/moved.rs` opens the unread messages with the keys that moved. `tests/it/moves.rs` moves the whole folder.
 A test in `src/engine/moved.rs` also fills the tables of every older release with the made-up numbers and moves them.

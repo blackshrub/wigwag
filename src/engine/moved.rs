@@ -458,6 +458,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn keys_of_wuzapi_open_messages_here() {
+        for two_files in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let old = crate::moves::read(&crate::moves::wuzapi_folder(dir.path(), two_files), dir.path()).unwrap();
+            let engine = Linked::open(&dir.path().join("sessions.db")).await.unwrap();
+            let adopted = engine.adopt(&old.numbers[0].keys).await.unwrap();
+            assert_eq!((adopted.conversations, adopted.unreadable), (1, 0));
+            open_all(&mut hands(engine.db.store(adopted.session)).await, str::to_owned).await;
+        }
+    }
+
+    #[tokio::test]
     async fn every_old_release_moves() {
         let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/moves/gowa/tables");
         let mut kept: Vec<_> = std::fs::read_dir(kept).unwrap().map(|f| f.unwrap().path()).collect();

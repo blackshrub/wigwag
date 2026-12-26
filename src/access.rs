@@ -116,7 +116,13 @@ impl Access {
     pub async fn create(&self, store: &Store, new: Key) -> Result<NewKey, ApiError> {
         let random = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()].map(|u| u.simple().to_string()).concat();
         let secret = format!("wigwag_{random}");
-        let (hash, row) = (hash(&secret), new.clone());
+        self.keep(store, new.clone(), &secret).await?;
+        Ok(NewKey { key: new, secret })
+    }
+
+    /// Stores a key under a secret that exists already, such as the token of another gateway.
+    pub async fn keep(&self, store: &Store, new: Key, secret: &str) -> Result<(), ApiError> {
+        let (hash, row) = (hash(secret), new.clone());
         store
             .write(move |c| {
                 let list = |v: serde_json::Result<String>| v.unwrap_or_else(|_| "[]".into());
@@ -135,7 +141,7 @@ impl Access {
             })
             .await?;
         self.learn(hash, &new);
-        Ok(NewKey { key: new, secret })
+        Ok(())
     }
 
     pub async fn revoke(&self, store: &Store, id: String) -> Result<(), ApiError> {
