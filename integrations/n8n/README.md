@@ -9,11 +9,12 @@ WhatsApp in [n8n](https://n8n.io), through your own [Wigwag](https://github.com/
 
 ## Install
 
-Download `n8n-nodes-wigwag-0.1.0.tgz` from the [releases](https://github.com/blackshrub/wigwag/releases), copy it to your n8n and restart:
+In n8n, open **Settings**, then **Community nodes**, choose **Install** and enter `n8n-nodes-wigwag`.
+
+Without that screen, install it in the container and restart:
 
 ```sh
-docker cp n8n-nodes-wigwag-0.1.0.tgz n8n:/tmp/
-docker exec n8n sh -c 'mkdir -p ~/.n8n/nodes && cd ~/.n8n/nodes && npm i --legacy-peer-deps /tmp/n8n-nodes-wigwag-0.1.0.tgz'
+docker exec n8n sh -c 'mkdir -p ~/.n8n/nodes && cd ~/.n8n/nodes && npm i --legacy-peer-deps n8n-nodes-wigwag'
 docker restart n8n
 ```
 

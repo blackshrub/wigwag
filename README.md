@@ -377,7 +377,8 @@ you delete here is deleted there. `wigwag doctor` tries the bucket and says what
 ### n8n
 
 [`integrations/n8n`](integrations/n8n) has two nodes for n8n: one does everything the API can, the other starts a workflow when something
-happens on WhatsApp. The release page has them as one file.
+happens on WhatsApp. In n8n, open **Settings**, then **Community nodes**, and install
+[`n8n-nodes-wigwag`](https://www.npmjs.com/package/n8n-nodes-wigwag).
 
 ### A copy in PostgreSQL
 
