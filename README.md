@@ -16,11 +16,13 @@ Wigwag is a self-hosted WhatsApp gateway with a REST API, webhooks and MCP. Your
 the message to disk, sends it, and follows it until someone reads it. If WhatsApp refuses it, you get the reason.
 
 It is a single Rust program with its data in a single folder. There is no database server, no Redis and no browser to look
-after. Before a number is linked it uses 19 MB of memory.
+after. Before a number is linked it uses 22 MB of memory.
 
 **No time to install it?** [wigwag.tesarg.com](https://wigwag.tesarg.com) gives you a gateway of your own for an hour, with the whole API to try and [the dashboard](https://wigwag.tesarg.com/dashboard/) to look around in.
 
 **Already running another gateway?** `wigwag move` is made to bring your numbers, chats and webhooks along, without asking anyone to scan again.
+
+**It fits what you run already.** [n8n](#n8n) for workflows, [Chatwoot](#chatwoot) for a team that answers together, [PostgreSQL](#a-copy-in-postgresql) for reports, an S3 bucket for files, and [AI agents](#ai-agents) over MCP.
 
 <p align="center">
 <picture>
@@ -411,13 +413,13 @@ Every line of the comparison with the other gateways is in [docs/comparison.md](
 - `wigwag move` for Evolution API, OpenWA and WAHA
 - Running beside your old gateway for a week, with a report of every difference
 - Important messages through the official Cloud API while a number is restricted
-- Approval by a person before an agent's message goes out
+- A login with your company account, for the API, the dashboard and agents
 
 The complete list with its order is in [docs/roadmap.md](docs/roadmap.md), and the situations behind it are in [docs/scenarios.md](docs/scenarios.md).
 
 ## Help build it
 
-Most gateways are hard to work on because every change needs a phone. Here the tests bring their own WhatsApp, so more than 60 tests cover
+Most gateways are hard to work on because every change needs a phone. Here the tests bring their own WhatsApp, so more than 130 tests cover
 links, messages, calls and crashes on a laptop with no number at all. [CONTRIBUTING.md](CONTRIBUTING.md) has a list of good places to
 start.
 

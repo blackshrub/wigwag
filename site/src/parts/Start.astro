@@ -5,6 +5,14 @@ const moves = [
   ['Evolution Go', 'Today', 'Tokens, webhook addresses and proxies come along. It keeps no messages, so the history starts here.'],
   ['Evolution API, OpenWA, WAHA', 'After that', 'Depends on the engine you use. A browser profile needs one new QR code per number.'],
 ];
+const repo = 'https://github.com/blackshrub/wigwag';
+const beside = [
+  ['n8n', `${repo}/tree/main/integrations/n8n`, 'One node for all 254 operations, and one that starts a workflow when a message comes in.'],
+  ['Chatwoot', `${repo}#chatwoot`, 'Your team answers there and sees the ticks of WhatsApp, or why an answer was refused.'],
+  ['PostgreSQL', `${repo}#a-copy-in-postgresql`, 'A live copy of messages, chats and contacts for your reports, about a second behind.'],
+  ['S3', `${repo}#files-in-a-bucket`, 'Pictures and files go to your bucket. If it does not answer, messages go on and the files wait.'],
+  ['AI agents', `${repo}#ai-agents`, 'They get the operations as tools over MCP. A person can approve each message before it goes out.'],
+];
 const missing = ['Program files for Windows and macOS', 'The official Cloud API behind the same routes'];
 ---
 <section class="wrap move" id="switch">
@@ -15,6 +23,13 @@ const missing = ['Program files for Windows and macOS', 'The official Cloud API 
   </p>
   <dl>
     {moves.map(([from, when, what]) => <div><dt>{from}</dt><dd class="when">{when}</dd><dd>{what}</dd></div>)}
+  </dl>
+</section>
+
+<section class="wrap move beside" id="beside">
+  <h2>It works with what you run already</h2>
+  <dl>
+    {beside.map(([name, at, what]) => <div><dt><a href={at}>{name}</a></dt><dd>{what}</dd></div>)}
   </dl>
 </section>
 
@@ -63,6 +78,7 @@ docker logs wigwag`}</code></pre></div>
   dl { margin-top: 32px; border-top: 1px solid var(--line); }
   dl > div { display: grid; grid-template-columns: 1.1fr 0.5fr 2fr; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--line); }
   dt { font-weight: 700; } .when { color: var(--yellow); font-weight: 650; }
+  .beside dl > div { grid-template-columns: 1.1fr 2.5fr; }
   .run { margin-top: 104px; padding: 72px 0; background: var(--night); }
   .run .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 40px 64px; align-items: start; }
   .run .wrap > * { min-width: 0; }
@@ -73,6 +89,7 @@ docker logs wigwag`}</code></pre></div>
   .later ul { margin-top: 12px; } .later li { padding: 4px 0; color: #dfe7f8; }
   @media (max-width: 720px) {
     .move, .run { margin-top: 0; } .move { padding: 72px 0; }
+    .beside { padding-top: 0; } .beside dl > div { grid-template-columns: 1fr; }
     dl > div { grid-template-columns: 1fr auto; gap: 4px 16px; } dl dd:last-child { grid-column: 1 / -1; color: var(--mist); }
     .run .wrap { grid-template-columns: minmax(0, 1fr); }
   }
