@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use hmac::{Hmac, KeyInit, Mac};
 use parking_lot::RwLock;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -15,7 +17,7 @@ use sha2::Sha256;
 use tokio::task::JoinSet;
 
 use crate::chatwoot::{Bridges, RECEIVER};
-use crate::core::{ApiError, Core, Settings, now};
+use crate::core::{ApiError, Core, STATUS, Settings, now};
 use crate::guard;
 use crate::health::Counts;
 use crate::ops::types::Address;
@@ -41,11 +43,21 @@ pub struct Wish {
     pub url: String,
     /// Signs every request. The server's own secret is used when you leave it out.
     pub secret: Option<String>,
-    /// Event names, or `message.*` for a group of them. Empty means every event.
+    /// Event names, or `message.*` for a group of them. Empty means every event but `message.sent`, so that a bot that
+    /// answers everything never answers itself.
     pub events: Vec<String>,
     /// Only events of these chats. Empty means every chat.
     pub chats: Vec<Address>,
     pub skip_groups: bool,
+    /// Leave out chats with one person.
+    pub skip_direct: bool,
+    pub skip_channels: bool,
+    pub skip_statuses: bool,
+    /// Only messages of these kinds, such as `text` or `image`. Empty means every kind. Other events are not affected.
+    pub kinds: Vec<String>,
+    /// Put the file of a message into its event as base64 when it is at most this many megabytes. Zero puts in none.
+    #[schemars(range(max = 50))]
+    pub embed_files_mb: u32,
     /// Leave out what this number sent itself.
     pub skip_own: bool,
     /// Extra headers for the receiver, such as an authorization.
@@ -125,9 +137,17 @@ fn matches(wish: &Wish, event: &str, payload: &Value) -> bool {
         None => event.eq_ignore_ascii_case(wanted.trim()),
     };
     !wish.paused
-        && (wish.events.is_empty() || wish.events.iter().any(named))
+        // A bot that answers whatever it hears would answer itself, so what a program sent is told only when asked for.
+        && ((wish.events.is_empty() && event != "message.sent") || wish.events.iter().any(named))
         && (wish.chats.is_empty() || wish.chats.iter().any(|c| c.0 == chat))
         && !(wish.skip_groups && chat.ends_with("@g.us"))
+        && !(wish.skip_direct && (chat.ends_with("@s.whatsapp.net") || chat.ends_with("@lid")))
+        && !(wish.skip_channels && (chat.ends_with("@newsletter") || event.starts_with("newsletter.")))
+        && !(wish.skip_statuses && chat == STATUS)
+        && (wish.kinds.is_empty()
+            || payload["type"].is_null()
+            || !matches!(event, "message" | "message.sent")
+            || wish.kinds.iter().any(|kind| payload["type"] == kind.trim()))
         && !(wish.skip_own && payload["is_from_me"] == true)
 }
 
@@ -315,7 +335,17 @@ pub(crate) fn cause(e: &reqwest::Error) -> String {
     while let Some(next) = inner.source() {
         inner = next;
     }
-    let why = inner.to_string();
+    let here = e.url().and_then(|u| u.host_str()).is_some_and(|h| matches!(h, "localhost" | "127.0.0.1" | "[::1]"));
+    let boxed = || ["/.dockerenv", "/run/.containerenv"].iter().any(|mark| std::path::Path::new(mark).exists());
+    explain(&inner.to_string(), here && boxed())
+}
+
+fn explain(why: &str, own_container: bool) -> String {
+    if own_container {
+        return "Nothing answers there. Inside a container, localhost is the container itself: use the name of the other \
+                container, or host.docker.internal for a program on the server."
+            .into();
+    }
     if why.contains("invalid peer certificate") {
         return "The certificate of the receiver is not trusted. Renew it, or allow it with accept_invalid_certificate."
             .into();
@@ -475,7 +505,7 @@ pub fn check(wish: &Wish) -> Result<(), ApiError> {
 impl Core {
     async fn serve_receiver(&self, webhook: &str, url: &str, device: &str, parcels: Vec<Parcel>) {
         for parcel in parcels {
-            let start = Instant::now();
+            let (seq, attempts, start) = (parcel.seq, parcel.attempts, Instant::now());
             let answer = if webhook == RECEIVER {
                 match self.webhooks.chatwoot.wish(device).filter(|w| w.url == url && !w.paused) {
                     Some(wish) => Some(self.tell_chatwoot(&wish, &parcel.body, parcel.attempts).await),
@@ -484,6 +514,7 @@ impl Core {
             } else {
                 match self.webhooks.wish(webhook).filter(|w| urls(&w.url).any(|u| u == url)) {
                     Some(wish) => {
+                        let parcel = self.with_file(device, wish.embed_files_mb, parcel).await;
                         let http = self.webhooks.http(wish.accept_invalid_certificate);
                         Some(post(http, url, &wish, &self.webhooks.secret, &parcel).await)
                     }
@@ -493,14 +524,14 @@ impl Core {
             let Some((status, error)) = answer else {
                 let sql = "UPDATE deliveries SET next_at = NULL, error = ?3 WHERE seq = ?1 AND url = ?2";
                 let gone = url.to_owned();
-                let _ = self.store.write(move |c| c.execute(sql, params![parcel.seq, gone, REMOVED])).await;
+                let _ = self.store.write(move |c| c.execute(sql, params![seq, gone, REMOVED])).await;
                 continue;
             };
             let took = start.elapsed().as_millis() as i64;
             let failed = error.is_some();
             let health = &self.health;
             Counts::add(if failed { &health.webhooks_refused } else { &health.webhooks_delivered }, 1);
-            let wait = WAITS.get(parcel.attempts as usize);
+            let wait = WAITS.get(attempts as usize);
             let next = wait.filter(|_| failed).map(|w| now() + w);
             let done = (!failed).then(now);
             let saved = self.store.write(move |c| {
@@ -508,12 +539,45 @@ impl Core {
                     "UPDATE deliveries SET attempts = attempts + 1, status = ?2, error = ?3, took_ms = ?4,
                         next_at = iif(next_at IS NULL, NULL, ?5), done_at = ?6 WHERE seq = ?1",
                 )?
-                .execute(params![parcel.seq, status, error, took, next, done])
+                .execute(params![seq, status, error, took, next, done])
             });
             if saved.await.is_err() || failed {
                 break;
             }
         }
+    }
+
+    /// The event with the file of its message inside, when the receiver wants that. The queue holds it without the file.
+    async fn with_file(&self, device: &str, most_mb: u32, mut parcel: Parcel) -> Parcel {
+        if most_mb == 0 {
+            return parcel;
+        }
+        let Ok(mut body) = serde_json::from_str::<Value>(&parcel.body) else { return parcel };
+        let id = body["payload"]["id"].as_str().map(str::to_owned);
+        let (true, Some(id)) = (matches!(body["event"].as_str(), Some("message" | "message.sent")), id) else {
+            return parcel;
+        };
+        let holds = self.message(device, &id).await.ok().and_then(|m| m.content).is_some_and(|c| c.file().is_some());
+        if !holds {
+            return parcel;
+        }
+        let most = u64::from(most_mb) * 1024 * 1024;
+        let found = async {
+            let media = self.message_file(device, &id).await?;
+            let path = self.media.here(media.id.as_deref().unwrap_or_default()).await?;
+            let path = path.ok_or_else(|| ApiError::new(404, "MEDIA_NOT_FOUND", "The file is gone."))?;
+            let size = tokio::fs::metadata(&path).await.map_err(anyhow::Error::from)?.len();
+            if size > most {
+                let text = format!("The file has {size} bytes, and this webhook takes {most}.");
+                return Err(ApiError::new(413, "FILE_TOO_LARGE", text));
+            }
+            let bytes = tokio::fs::read(&path).await.map_err(anyhow::Error::from)?;
+            let file = BASE64_STANDARD.encode(bytes);
+            Ok::<_, ApiError>(json!({ "mime": media.mime, "name": media.name, "size": size, "base64": file }))
+        };
+        body["payload"]["file"] = found.await.unwrap_or_else(|e| json!({ "error_code": e.code, "error": e.message }));
+        parcel.body = body.to_string();
+        parcel
     }
 
     pub async fn list_webhooks(&self, device: Option<&str>) -> Result<Vec<Webhook>, ApiError> {
@@ -682,6 +746,13 @@ fn shown(mut w: Webhook) -> Webhook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_receiver_that_does_not_answer_is_explained() {
+        assert!(explain("connection refused", true).contains("name of the other container"));
+        assert!(explain("invalid peer certificate: UnknownIssuer", false).contains("accept_invalid_certificate"));
+        assert_eq!(explain("connection refused", false), "The receiver could not be reached: connection refused");
+    }
 
     #[test]
     fn filters_choose_by_name_chat_and_sender() {

@@ -14,6 +14,7 @@ mod faults;
 mod flow;
 mod gowa;
 mod guests;
+mod hooks;
 mod keep;
 mod limits;
 mod moves;

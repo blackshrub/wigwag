@@ -15,8 +15,8 @@ fn plain(jid: &Jid) -> String {
     person(jid, None)
 }
 
-fn chat(jid: &Jid, change: ChatChange) -> LinkEvent {
-    LinkEvent::Chat { chat: plain(jid), change }
+fn chat(jid: &Jid, change: ChatChange, old: bool) -> LinkEvent {
+    LinkEvent::Chat { chat: plain(jid), change, old }
 }
 
 pub(super) fn translate(event: &Event) -> Option<LinkEvent> {
@@ -109,20 +109,46 @@ pub(super) fn translate(event: &Event) -> Option<LinkEvent> {
         Event::ContactRemoved(c) => {
             LinkEvent::People(vec![Known { id: plain(&c.jid), removed: true, ..Known::default() }])
         }
-        Event::ArchiveUpdate(u) => chat(&u.jid, ChatChange::Archived(u.action.archived.unwrap_or(false))),
-        Event::PinUpdate(u) => chat(&u.jid, ChatChange::Pinned(u.action.pinned.unwrap_or(false))),
+        Event::ArchiveUpdate(u) => {
+            chat(&u.jid, ChatChange::Archived(u.action.archived.unwrap_or(false)), u.from_full_sync)
+        }
+        Event::PinUpdate(u) => chat(&u.jid, ChatChange::Pinned(u.action.pinned.unwrap_or(false)), u.from_full_sync),
         Event::MuteUpdate(u) => {
             let until = match (u.action.muted, u.action.mute_end_timestamp) {
                 (Some(true), Some(ms)) if ms > 0 => ms / 1000,
                 (Some(true), _) => -1,
                 _ => 0,
             };
-            chat(&u.jid, ChatChange::Muted(until))
+            chat(&u.jid, ChatChange::Muted(until), u.from_full_sync)
         }
-        Event::MarkChatAsReadUpdate(u) => chat(&u.jid, ChatChange::Read(u.action.read.unwrap_or(true))),
-        Event::ClearChatUpdate(u) => chat(&u.jid, ChatChange::Cleared),
-        Event::DeleteChatUpdate(u) => chat(&u.jid, ChatChange::Deleted),
+        Event::MarkChatAsReadUpdate(u) => {
+            chat(&u.jid, ChatChange::Read(u.action.read.unwrap_or(true)), u.from_full_sync)
+        }
+        Event::ClearChatUpdate(u) => chat(&u.jid, ChatChange::Cleared, u.from_full_sync),
+        Event::DeleteChatUpdate(u) => chat(&u.jid, ChatChange::Deleted, u.from_full_sync),
         Event::DeleteMessageForMeUpdate(d) if !d.from_full_sync => LinkEvent::Removed { id: d.message_id.clone() },
+        Event::PictureUpdate(p) => {
+            let id = plain(&p.jid);
+            let by = p.author.as_ref().map(plain);
+            if id.ends_with("@g.us") {
+                let data = json!({ "chat_id": id, "changes": ["picture"], "changed_by": by, "removed": p.removed });
+                LinkEvent::Group { event: "group.info", data }
+            } else {
+                LinkEvent::Person { event: "contact.picture", data: json!({ "id": id, "removed": p.removed }) }
+            }
+        }
+        Event::UserAboutUpdate(a) => {
+            LinkEvent::Person { event: "contact.about", data: json!({ "id": plain(&a.jid), "about": a.status }) }
+        }
+        Event::ContactNumberChanged(n) => {
+            let data = json!({ "id": plain(&n.new_jid), "old_id": plain(&n.old_jid) });
+            LinkEvent::Person { event: "contact.number_changed", data }
+        }
+        Event::StarUpdate(s) if !s.from_full_sync => {
+            let starred = s.action.starred.unwrap_or(false);
+            let data = json!({ "id": s.message_id, "chat_id": plain(&s.chat_jid), "starred": starred });
+            LinkEvent::Person { event: "message.starred", data }
+        }
         Event::HistorySync(h) => return Some(LinkEvent::Past(past(h)?)),
         _ => return None,
     })

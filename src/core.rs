@@ -518,6 +518,7 @@ impl Core {
         if let Some(webhook) = new.webhook {
             self.save_webhook(webhook::own(&id), Some(id.clone()), webhook).await?;
         }
+        self.device_event(&id, "device.created", json!({})).await?;
         self.device(&id).await
     }
 
@@ -631,6 +632,8 @@ impl Core {
         let row = id.to_owned();
         self.store.write(move |c| c.execute("DELETE FROM devices WHERE id = ?1", [row])).await?;
         self.forget_webhooks_of(id);
+        // Its queue is gone with it, so only the live stream can tell.
+        self.tell("device.removed", id, vec![], json!({}));
         if let Some(line) = line {
             self.engine.remove(line.session).await?;
         }
@@ -866,6 +869,7 @@ impl Core {
             }
             LinkEvent::Group { event, data }
             | LinkEvent::Channel { event, data }
+            | LinkEvent::Person { event, data }
             | LinkEvent::Label { event, data } => {
                 self.device_event(device, event, data).await?;
             }
@@ -890,7 +894,8 @@ impl Core {
             }
             LinkEvent::Call(news) => self.call_news(device, news).await?,
             LinkEvent::People(people) => self.learn_people(device, people).await?,
-            LinkEvent::Chat { chat, change } => self.apply_echo(device, Echo::Chat(chat, change)).await?,
+            LinkEvent::Chat { chat, change, old: true } => self.apply_old(device, chat, change).await?,
+            LinkEvent::Chat { chat, change, old: false } => self.apply_echo(device, Echo::Chat(chat, change)).await?,
             LinkEvent::Past(past) => self.remember(device, past).await?,
         }
         Ok(())

@@ -41,7 +41,7 @@ fn text_of(value: &impl Serialize) -> String {
 }
 
 /// A preview is a few kilobytes of base64. Receivers can ask for the file instead.
-fn light(content: &Content) -> Value {
+pub(crate) fn light(content: &Content) -> Value {
     let mut content = content.clone();
     for file in content.files() {
         if let Some(facts) = &mut file.facts {
@@ -101,6 +101,8 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
         )?
         .execute(params![device, m.sender, m.name, m.at])?;
     }
+    let sql = "SELECT NOT EXISTS (SELECT 1 FROM chats WHERE device_id = ?1 AND chat = ?2 AND last_at IS NOT NULL)";
+    let first: bool = c.prepare_cached(sql)?.query_row([device, &m.chat], |r| r.get(0))?;
     // In a group the name belongs to the writer, not to the chat.
     let own = !m.from_me && !m.chat.ends_with("@g.us") && !m.name.is_empty();
     let name = own.then_some(&m.name);
@@ -127,6 +129,13 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
     });
     if let Value::Object(more) = more {
         payload.extend(more);
+    }
+    if m.from_me {
+        // Written by hand. What a program sends is told as `message.sent`.
+        payload.insert("source".into(), "phone".into());
+    }
+    if first {
+        payload.insert("new_chat".into(), true.into());
     }
     if !m.mentions.is_empty() {
         payload.insert("mentioned_jids".into(), json!(m.mentions));

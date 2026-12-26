@@ -118,12 +118,19 @@ pub enum LinkEvent {
     Chat {
         chat: String,
         change: ChatChange,
+        /// Part of what the phone lists after linking, and nothing that happens now.
+        old: bool,
     },
     Past(Past),
     /// Linking this number needs a passkey that is registered with it.
     Passkey(Passkey),
     /// Views, reactions and votes of a channel that is followed live.
     Channel {
+        event: &'static str,
+        data: Value,
+    },
+    /// A person changed something about themselves, or a message was starred on the phone.
+    Person {
         event: &'static str,
         data: Value,
     },

@@ -180,7 +180,7 @@ impl Bridges {
             return None;
         }
         let wish = self.wish(device).filter(|w| !w.paused && w.inbox_id.is_some())?;
-        if event == "message.sent" && !wish.api_messages {
+        if event == "message.sent" && (!wish.api_messages || payload["source"] == "chatwoot") {
             return None;
         }
         wish.takes(payload["chat_id"].as_str().unwrap_or_default()).then_some(wish.url)

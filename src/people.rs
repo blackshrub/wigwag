@@ -6,7 +6,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::content::Extras;
 use crate::core::{ApiError, Core, Message, STATUS, now};
@@ -165,11 +165,24 @@ pub(crate) enum Echo {
     Chat(String, ChatChange),
     Timer(String, u32),
     Person(Known),
+    /// WhatsApp tells the other devices about a label, but not the one that changed it.
+    Label(&'static str, Value),
 }
 
 pub(crate) fn echo(action: &Action) -> Option<Echo> {
     let chat = |a: &Address, change| Some(Echo::Chat(a.0.clone(), change));
+    let on = |label: &str, chat: &Address, labeled: bool| {
+        let data = json!({ "label_id": label, "labeled": labeled, "chat_id": chat.0 });
+        Some(Echo::Label("label.association", data))
+    };
     match action {
+        Action::LabelAdd(a) => on(&a.label, &a.chat, true),
+        Action::LabelTake(a) => on(&a.label, &a.chat, false),
+        Action::LabelSave(a) => {
+            let data = json!({ "label_id": a.label, "name": a.name, "color": a.color, "deleted": false });
+            Some(Echo::Label("label.edit", data))
+        }
+        Action::LabelDelete(a) => Some(Echo::Label("label.edit", json!({ "label_id": a.label, "deleted": true }))),
         Action::ChatArchive(a) => chat(&a.chat, ChatChange::Archived(true)),
         Action::ChatUnarchive(a) => chat(&a.chat, ChatChange::Archived(false)),
         Action::ChatPin(a) => chat(&a.chat, ChatChange::Pinned(true)),
@@ -202,7 +215,29 @@ pub(crate) fn words(query: &str) -> String {
 }
 
 impl Core {
+    /// The phone lists its chats after linking. That is no news.
+    pub(crate) async fn apply_old(&self, device: &str, chat: String, change: ChatChange) -> Result<()> {
+        let device = device.to_owned();
+        self.store.write(move |c| set_chat(c, &device, &chat, &change)).await
+    }
+
+    /// Notes a change that was made on the phone or through an operation.
     pub(crate) async fn apply_echo(&self, device: &str, echo: Echo) -> Result<()> {
+        if let Echo::Label(event, data) = echo {
+            return self.device_event(device, event, data).await;
+        }
+        if let Echo::Chat(chat, change) = &echo {
+            let (name, value) = match change {
+                ChatChange::Archived(on) => ("archived", json!(on)),
+                ChatChange::Pinned(on) => ("pinned", json!(on)),
+                ChatChange::Muted(until) => ("muted_until", json!(until)),
+                ChatChange::Read(on) => ("read", json!(on)),
+                ChatChange::Cleared => ("cleared", json!(true)),
+                ChatChange::Deleted => ("deleted", json!(true)),
+            };
+            self.device_event(device, "chat.changed", json!({ "chat_id": chat, "changes": [name], name: value }))
+                .await?;
+        }
         let device = device.to_owned();
         self.store
             .write(move |c| match &echo {
@@ -215,6 +250,7 @@ impl Core {
                     )
                     .map(drop),
                 Echo::Person(known) => learn(c, &device, known),
+                Echo::Label(..) => Ok(()),
             })
             .await
     }

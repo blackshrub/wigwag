@@ -38,7 +38,11 @@ use super::moved::{Adopted, Keys};
 use super::voice::{self, Offers};
 use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Proxy, Sealed, SendFailure, Sink, Talk, Wires};
 
-const WATCHED: [EventKind; 36] = [
+const WATCHED: [EventKind; 40] = [
+    EventKind::PictureUpdate,
+    EventKind::UserAboutUpdate,
+    EventKind::ContactNumberChanged,
+    EventKind::StarUpdate,
     EventKind::UndecryptableMessage,
     EventKind::PairingQrCode,
     EventKind::PairingQrCodesExhausted,
@@ -210,6 +214,16 @@ pub(super) fn read(raw: Raw) -> Option<Inbound> {
     })
 }
 
+/// The chat a message belongs to. What somebody sends through a broadcast list belongs to the chat with that person.
+fn place(source: &MessageSource) -> String {
+    let chat = source.chat.to_string();
+    if !source.is_from_me && chat.ends_with("@broadcast") && chat != "status@broadcast" {
+        return person(&source.sender, source.sender_alt.as_ref());
+    }
+    let other = if source.is_from_me { source.recipient_alt.as_ref() } else { source.sender_alt.as_ref() };
+    person(&source.chat, other.filter(|_| !source.is_group))
+}
+
 /// The hidden id of the writer, when WhatsApp names it.
 pub(super) fn hidden(source: &MessageSource) -> Option<String> {
     let both = [Some(&source.sender), source.sender_alt.as_ref()];
@@ -218,7 +232,6 @@ pub(super) fn hidden(source: &MessageSource) -> Option<String> {
 
 fn inbound(m: &InboundMessage) -> Inbound {
     let source = &m.info.source;
-    let other = if source.is_from_me { source.recipient_alt.as_ref() } else { source.sender_alt.as_ref() };
     let (reply_to, mentions) = super::read::reply_to(&m.message);
     let mut change = super::read::change(&m.message);
     if let Some(Change::Revoke { by_admin, .. }) = &mut change {
@@ -226,7 +239,7 @@ fn inbound(m: &InboundMessage) -> Inbound {
     }
     Inbound {
         id: m.info.id.to_string(),
-        chat: person(&source.chat, other.filter(|_| !source.is_group)),
+        chat: place(source),
         sender: person(&source.sender, source.sender_alt.as_ref()),
         from_me: source.is_from_me,
         name: m.info.push_name.to_string(),
@@ -244,10 +257,9 @@ fn inbound(m: &InboundMessage) -> Inbound {
 /// The place of a message nobody here can read.
 fn lost(info: &MessageInfo, reason: &str) -> Inbound {
     let source = &info.source;
-    let other = if source.is_from_me { source.recipient_alt.as_ref() } else { source.sender_alt.as_ref() };
     Inbound {
         id: info.id.to_string(),
-        chat: person(&source.chat, other.filter(|_| !source.is_group)),
+        chat: place(source),
         sender: person(&source.sender, source.sender_alt.as_ref()),
         from_me: source.is_from_me,
         name: info.push_name.to_string(),
@@ -510,6 +522,20 @@ impl Link for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_of_a_broadcast_list_belongs_to_its_writer() {
+        let from = |chat: &str| MessageSource {
+            chat: chat.parse().unwrap(),
+            sender: "111222333@lid".parse().unwrap(),
+            sender_alt: Some("6281234567890@s.whatsapp.net".parse().unwrap()),
+            is_group: true,
+            ..Default::default()
+        };
+        assert_eq!(place(&from("1700000000@broadcast")), "6281234567890@s.whatsapp.net");
+        assert_eq!(place(&from("status@broadcast")), "status@broadcast");
+        assert_eq!(place(&from("120363000000000001@g.us")), "120363000000000001@g.us");
+    }
 
     /// The library sends only what is asked for, and a simulation cannot show that one is missing.
     #[test]

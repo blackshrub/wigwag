@@ -232,7 +232,7 @@ async fn chats_follow_the_phone_and_our_own_changes() {
     (m.chat, m.sender) = (FRIEND_JID.into(), FRIEND_JID.into());
     api.whatsapp.deliver("shop", m).await.unwrap();
     let phone = async |api: &Api, change| {
-        api.whatsapp.tell("shop", LinkEvent::Chat { chat: FRIEND_JID.into(), change }).await;
+        api.whatsapp.tell("shop", LinkEvent::Chat { chat: FRIEND_JID.into(), change, old: false }).await;
     };
     phone(&api, ChatChange::Archived(true)).await;
     phone(&api, ChatChange::Muted(-1)).await;

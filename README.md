@@ -44,6 +44,10 @@ The links are to people who ran into it.
 | The API said OK, but nothing arrived. [1](https://github.com/evolution-foundation/evolution-api/issues/2404) [2](https://github.com/evolution-foundation/evolution-api/issues/2613) | A message is `queued`, `sending`, `accepted`, `delivered`, `read` or `failed` with a reason. It never says accepted before WhatsApp has answered. |
 | The server restarts and messages are lost, or sent twice. | Messages are on disk before you get an answer. After a restart they go out again under the same id, and WhatsApp drops a repeat. |
 | My webhook missed messages. [1](https://github.com/devlikeapro/waha/issues/671) | Events wait on disk and are tried again for hours. Each delivery has a log, and you can send them again. |
+| The webhook of a picture has no picture in it. [1](https://github.com/evolution-foundation/evolution-api/issues/1803) [2](https://github.com/evolution-foundation/evolution-api/issues/2278) | The event has an address that opens the file. With `embed_files_mb` the file itself is in the event. |
+| What we send ourselves never reaches the webhook, or nobody can tell a program from a person. [1](https://github.com/devlikeapro/waha/issues/426) [2](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/91) | `message.sent` tells about each one, and `source` says whether a program, a Chatwoot agent or somebody on the phone wrote it. |
+| "Waiting for this message", and the program never hears of it. [1](https://github.com/devlikeapro/waha/issues/554) | `message.unreadable` tells you at once. When the words arrive later, the normal event follows. |
+| One message that cannot be read brings the whole server down. | A fault stays with its message, its number or its request. Everything else goes on, and `GET /v1/server/metrics` counts it. |
 | It says connected, and nothing goes out or comes in. | `GET /v1/devices/{device}/health` says in words what is wrong and what to do. A number can also send itself a message every few hours, and without an answer Wigwag opens a new connection. |
 | "Client outdated", and then waiting for a release. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/733) | Wigwag reads the version WhatsApp Web serves right now and reconnects by itself. |
 | The phone scans the code, and then nothing, without a reason. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/457) [2](https://github.com/devlikeapro/waha/issues/1936) | The dashboard and the event `device.link_failed` say why no link came of it and what to do. |
@@ -263,6 +267,22 @@ curl -X POST localhost:3000/v1/webhooks -H "Authorization: Bearer $KEY" -H 'Cont
 `X-Hub-Signature-256` signs the body the way GitHub does. `X-Webhook-Signature-256` signs the time and the body, so your receiver can refuse an
 old one that is sent again. `X-Webhook-Request-Id` stays the same when a
 delivery is repeated. A failed delivery is tried again after 5 seconds, then with longer waits of up to 8 hours.
+
+Each webhook takes what it needs:
+
+| Setting | What it does |
+| --- | --- |
+| `events` | Only these events. `message.*` means everything that starts with `message.`. Without a list you get all but `message.sent`, so a bot that answers everything never answers itself |
+| `device` | One number. Leave it out for all of them |
+| `chats` | Only these chats |
+| `skip_direct`, `skip_groups`, `skip_channels`, `skip_statuses` | Leaves out chats with one person, groups, channels, or statuses |
+| `kinds` | Only these kinds of message, such as `["text", "image"]` |
+| `skip_own` | Leaves out what the number writes itself |
+| `embed_files_mb` | Puts the file of a message into the event as base64, up to this size, so the receiver needs no second request |
+| `headers` | Extra headers, for a receiver that wants a login |
+
+`message.sent` tells you about every message a program or a Chatwoot agent sent, and `message` about the ones written on the phone. `source` says
+which: `api`, `chatwoot` or `phone`. The first message of a chat has `new_chat: true`.
 
 ## Chatwoot
 

@@ -12,12 +12,13 @@ import { ANSWER, about } from './deliveries';
 
 const GROUPS: [string, string, string][] = [
   ['message', 'New messages', 'Somebody writes to you, or you write from the phone.'],
-  ['message.*', 'What happens to a message', 'Delivered, read, failed, changed, deleted, a reaction.'],
+  ['message.*', 'What happens to a message', 'Sent, delivered, read, failed, changed, deleted, a reaction.'],
   ['device.*', 'The state of a number', 'Connected, disconnected, logged out, restricted.'],
   ['group.*', 'Groups', 'Somebody joins or leaves, the name changes.'],
+  ['chat.*', 'Chats', 'Archived, pinned, muted, read or deleted, here or on the phone.'],
   ['call.*', 'Calls', 'It rings, somebody answers, it ends.'],
   ['blast.*', 'Blasts', 'Paused or done.'],
-  ['contact.*', 'Contacts', 'Somebody asks for no more news, or wants it again.'],
+  ['contact.*', 'Contacts', 'A new number, photo or about text, and who asks for no more news.'],
 ];
 const host = (url: string | undefined) => {
   try {
@@ -41,19 +42,28 @@ const HookSheet = (p: { of?: Webhook; onClose: () => void; done: (w: Webhook) =>
   const [all, setAll] = createSignal(!w?.events?.length);
   const [events, setEvents] = createSignal(w?.events ?? ['message', 'message.*']);
   const [groups, setGroups] = createSignal(!w?.skip_groups);
+  const [people, setPeople] = createSignal(!w?.skip_direct);
+  const [channels, setChannels] = createSignal(!w?.skip_channels);
+  const [statuses, setStatuses] = createSignal(!w?.skip_statuses);
   const [own, setOwn] = createSignal(!w?.skip_own);
   let form!: HTMLDivElement;
   const value = (name: string) => form.querySelector<HTMLInputElement>(`[name=${name}]`)?.value.trim() ?? '';
-  const save = async () => {
-    if (!/^https?:\/\/\S+$/.test(value('url'))) throw miss('url', 'Write the whole address, with https:// at the front.');
-    const others = value('others')
+  const list = (name: string) =>
+    value(name)
       .split(/[\s,]+/)
       .filter(Boolean);
+  const save = async () => {
+    if (!/^https?:\/\/\S+$/.test(value('url'))) throw miss('url', 'Write the whole address, with https:// at the front.');
     const wish = {
       url: value('url'),
-      events: all() ? [] : [...new Set([...events().filter((e) => GROUPS.some(([g]) => g === e)), ...others])],
+      events: all() ? [] : [...new Set([...events().filter((e) => GROUPS.some(([g]) => g === e)), ...(all() ? [] : list('others'))])],
       skip_groups: !groups(),
+      skip_direct: !people(),
+      skip_channels: !channels(),
+      skip_statuses: !statuses(),
       skip_own: !own(),
+      kinds: list('kinds'),
+      embed_files_mb: Number(value('files')),
       ...(value('secret') ? { secret: value('secret') } : {}),
     };
     const kept = w
@@ -84,7 +94,12 @@ const HookSheet = (p: { of?: Webhook; onClose: () => void; done: (w: Webhook) =>
             </select>
           </Field>
         </Show>
-        <Tick on={all()} set={setAll} label="Tell it everything" />
+        <Tick
+          on={all()}
+          set={setAll}
+          label="Tell it everything"
+          hint="Except the messages your programs send, so that a bot never answers itself."
+        />
         <Show when={!all()}>
           <div class="ticks">
             <For each={GROUPS}>
@@ -109,8 +124,27 @@ const HookSheet = (p: { of?: Webhook; onClose: () => void; done: (w: Webhook) =>
             <input class="in mono" name="others" value={(w?.events ?? []).filter((e) => !GROUPS.some(([g]) => g === e)).join(', ')} />
           </Field>
         </Show>
-        <Tick on={groups()} set={setGroups} label="Also from groups" />
-        <Tick on={own()} set={setOwn} label="Also what this number writes itself" />
+        <div class="ticks">
+          <Tick on={people()} set={setPeople} label="From chats with one person" />
+          <Tick on={groups()} set={setGroups} label="From groups" />
+          <Tick on={channels()} set={setChannels} label="From channels" />
+          <Tick on={statuses()} set={setStatuses} label="Statuses of contacts" />
+          <Tick on={own()} set={setOwn} label="What this number writes itself" />
+        </div>
+        <Field label="Only these kinds of message" hint="Such as text, image or poll. Empty means every kind.">
+          <input class="in mono" name="kinds" value={(w?.kinds ?? []).join(', ')} />
+        </Field>
+        <Field label="Files" hint="A larger file comes with its address only.">
+          <select class="in" name="files">
+            <For each={[...new Set([0, 5, 20, 50, w?.embed_files_mb ?? 0])].sort((a, b) => a - b)}>
+              {(mb) => (
+                <option value={mb} selected={mb === (w?.embed_files_mb ?? 0)}>
+                  {mb ? `Inside the event, up to ${mb} MB` : 'Only the address to fetch them'}
+                </option>
+              )}
+            </For>
+          </select>
+        </Field>
         <Field
           label="Secret"
           hint={

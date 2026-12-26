@@ -55,7 +55,7 @@ fn object(value: Value) -> serde_json::Map<String, Value> {
     value.as_object().unwrap().clone()
 }
 
-fn media(mime: &str) -> Media {
+pub fn media(mime: &str) -> Media {
     let facts = Facts {
         size: 1200,
         width: Some(640),

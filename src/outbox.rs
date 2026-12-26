@@ -15,13 +15,12 @@ use tokio::sync::broadcast;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
-use crate::chatwoot::RECEIVER;
 use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, Line, STATUS, Settings, address, now};
 use crate::engine::{Link, Outgoing, Quote, SendFailure};
 use crate::guard;
 use crate::health::Counts;
-use crate::inbox::Reaction;
+use crate::inbox::{self, Reaction};
 use crate::limits::{self, Bound, WAITS};
 use crate::ops::types::{Address, Media, Origin};
 use crate::ops::whatsapp::ChannelRaw;
@@ -627,13 +626,17 @@ impl Core {
                 }
                 if to == ACCEPTED && changed > 0 {
                     for id in &wanted {
-                        let sql = "SELECT chat FROM messages WHERE device_id = ?1 AND id = ?2 AND from_me = 1
-                            AND metadata ->> '$.chatwoot' IS NULL";
-                        let chat: Option<String> =
-                            c.prepare_cached(sql)?.query_row([&row, id], |r| r.get(0)).optional()?;
-                        if let Some(chat) = chat {
-                            let payload = json!({ "id": id, "chat_id": chat, "is_from_me": true });
-                            webhook::address(c, &hooks, &row, "message.sent", &payload, now(), Some(RECEIVER))?;
+                        let sql = format!("SELECT {MESSAGE} FROM messages WHERE device_id = ?1 AND id = ?2 AND from_me = 1");
+                        let sent = c.prepare_cached(&sql)?.query_row([&row, id], message).optional()?;
+                        if let Some(m) = sent {
+                            let agent = m.metadata.as_ref().is_some_and(|own| !own["chatwoot"].is_null());
+                            let payload = json!({
+                                "id": id, "chat_id": m.chat, "is_from_me": true, "timestamp": webhook::rfc3339(now()),
+                                "type": m.kind, "body": m.text, "content": m.content.as_ref().map(inbox::light),
+                                "replied_to_id": m.reply_to, "metadata": m.metadata,
+                                "source": if agent { "chatwoot" } else { "api" },
+                            });
+                            webhook::enqueue(c, &hooks, &row, "message.sent", &payload)?;
                         }
                     }
                 }

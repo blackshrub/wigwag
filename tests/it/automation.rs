@@ -96,7 +96,7 @@ pub async fn every_operation(api: &mut Api) {
     assert_eq!(api.call("blasts.list", json!({})).await.as_array().unwrap().len(), 1);
 }
 
-async fn until(what: &str, mut fits: impl AsyncFnMut() -> bool) {
+pub async fn until(what: &str, mut fits: impl AsyncFnMut() -> bool) {
     for _ in 0..800 {
         if fits().await {
             return;
