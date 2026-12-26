@@ -4,16 +4,20 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 static KEPT: OnceLock<BTreeMap<String, String>> = OnceLock::new();
 
 const FILE: &str = "settings.env";
 
-fn read(data: &Path) -> BTreeMap<String, String> {
-    let text = std::fs::read_to_string(data.join(FILE)).unwrap_or_default();
+fn read(data: &Path) -> Result<BTreeMap<String, String>> {
+    let file = data.join(FILE);
+    let text = match std::fs::read_to_string(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        text => text.with_context(|| format!("cannot read {}", file.display()))?,
+    };
     let pair = |line: &str| line.split_once('=').map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()));
-    text.lines().filter(|l| !l.trim_start().starts_with('#')).filter_map(pair).collect()
+    Ok(text.lines().filter(|l| !l.trim_start().starts_with('#')).filter_map(pair).collect())
 }
 
 /// Every setting there is. A name that is not here does nothing, and `unknown` finds it.
@@ -50,7 +54,8 @@ pub fn unknown() -> Vec<String> {
 
 /// Reads the file once, before anything asks for a setting.
 pub fn load(data: &Path) {
-    let _ = KEPT.set(read(data));
+    let kept = read(data).inspect_err(|e| eprintln!("{e:#}. Its settings are not used."));
+    let _ = KEPT.set(kept.unwrap_or_default());
 }
 
 /// The first of these names that has a value. The environment wins over the file.
@@ -70,7 +75,7 @@ pub fn base_path(text: &str) -> Result<String> {
 
 /// Adds settings to the file. One that is there already stays as it is.
 pub fn keep(data: &Path, new: &[(&str, String)]) -> Result<()> {
-    let mut all = read(data);
+    let mut all = read(data)?;
     let before = all.len();
     for (name, value) in new {
         // A line break would start another setting.
@@ -108,5 +113,41 @@ mod tests {
         for name in KNOWN {
             assert!(texts[2].contains(name), "{name} is not in the README");
         }
+    }
+
+    #[test]
+    fn what_it_keeps_it_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read(dir.path()).unwrap().is_empty());
+        let secret = "a=b #c, \"d\"";
+        keep(dir.path(), &[("LOGIN", secret.into()), ("TWO", "one\r\nEVIL=1".into())]).unwrap();
+        // What is there stays, and a run that adds nothing does not touch the file.
+        keep(dir.path(), &[("LOGIN", "another".into()), ("NEW", "3".into())]).unwrap();
+        keep(dir.path(), &[("NEW", "4".into())]).unwrap();
+        let kept = [("LOGIN", secret), ("NEW", "3"), ("TWO", "oneEVIL=1")];
+        assert_eq!(read(dir.path()).unwrap(), kept.map(|(n, v)| (n.to_owned(), v.to_owned())).into());
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|f| f.unwrap().file_name()).collect();
+        assert_eq!(files, [FILE]);
+        #[cfg(unix)]
+        {
+            let about = std::fs::metadata(dir.path().join(FILE)).unwrap();
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&about.permissions()) & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_loses_no_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        std::fs::write(&file, "# mine\n\nLOGIN = made:up \nno sign\n#OFF=1\n\0\0\nLAST=2").unwrap();
+        keep(dir.path(), &[("NEW", "3".into())]).unwrap();
+        let kept = [("LAST", "2"), ("LOGIN", "made:up"), ("NEW", "3")];
+        assert_eq!(read(dir.path()).unwrap(), kept.map(|(n, v)| (n.to_owned(), v.to_owned())).into());
+
+        // One that is not text cannot be added to without losing what is in it.
+        let broken = b"LOGIN=made:up\nNAME=\xff\n";
+        std::fs::write(&file, broken).unwrap();
+        assert!(keep(dir.path(), &[("NEW", "3".into())]).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), broken);
     }
 }

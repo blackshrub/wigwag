@@ -376,6 +376,10 @@ async fn a_path_goes_in_front_of_every_address() {
     assert_eq!(ask(&api, "/v1/devices").await.0, 200);
     assert_eq!(ask(&api, "/v1/openapi.json").await.1["servers"][0]["url"], "/whatsapp/");
     assert_eq!(ask(&api, "/devices").await.0, 200, "the paths of GOWA too");
-    let file = api.call("media.upload", json!({ "file": { "base64": PNG } })).await;
-    assert!(file["url"].as_str().unwrap().starts_with("/whatsapp/v1/media/"), "{file}");
+    api.call("devices.create", json!({ "id": "shop" })).await;
+    let scan = api.call("devices.qr", json!({})).await;
+    let picture = scan["picture"].as_str().unwrap();
+    assert!(picture.starts_with("/whatsapp/statics/qrcode/"), "{scan}");
+    let origin = api.base.trim_end_matches("/whatsapp");
+    assert_eq!(api.http.get(format!("{origin}{picture}")).send().await.unwrap().status(), 200);
 }
