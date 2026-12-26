@@ -185,8 +185,14 @@ main:focus {
   padding: 24px;
   overflow: auto;
 }
-.door form {
+.door .form {
   width: min(360px, 100%);
+}
+.door .wrong:empty {
+  display: none;
+}
+.door .wrong {
+  color: var(--bad);
 }
 .door img {
   border-radius: 14px;

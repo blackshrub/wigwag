@@ -18,7 +18,7 @@ the message to disk, sends it, and follows it until someone reads it. If WhatsAp
 It is a single Rust program with its data in a single folder. There is no database server, no Redis and no browser to look
 after. Before a number is linked it uses 19 MB of memory.
 
-**No time to install it?** [wigwag.tesarg.com](https://wigwag.tesarg.com) gives you a gateway of your own for an hour, with the whole API to try.
+**No time to install it?** [wigwag.tesarg.com](https://wigwag.tesarg.com) gives you a gateway of your own for an hour, with the whole API to try and [the dashboard](https://wigwag.tesarg.com/dashboard/) to look around in.
 
 **Already running another gateway?** `wigwag move` is made to bring your numbers, chats and webhooks along, without asking anyone to scan again.
 

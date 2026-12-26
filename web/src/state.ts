@@ -1,7 +1,7 @@
 // Who is signed in, which numbers there are, and which one is chosen.
 import { createMemo, createSignal } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
-import { ask, raw, setSignedOut } from './api';
+import { address, ask, lookAtDoor, raw, setSignedOut } from './api';
 import { forget } from './drafts';
 import { follow, listen, onReturn, stop } from './live';
 import { parts } from './route';
@@ -35,10 +35,38 @@ export async function begin(early: Promise<Response | null> | undefined) {
     history.replaceState(null, '', location.pathname);
     return signIn({ code });
   }
-  const answer = await early;
-  if (!answer) throw new Error('The gateway does not answer.');
-  if (answer.ok) enter(await answer.json());
-  else setMe(null);
+  let answer = await early;
+  // A line that drops once is no reason to stop here.
+  for (const wait of [300, 1200]) {
+    if (answer && answer.status < 500) break;
+    await new Promise((done) => setTimeout(done, wait));
+    answer = await fetch(address('session'), { headers: { 'x-wigwag': '1' } }).catch(() => null);
+  }
+  if (!answer || answer.status >= 500) throw new Error('The gateway does not answer.');
+  if (answer.ok) {
+    enter(await answer.json());
+    return greet();
+  }
+  lookAtDoor(answer);
+  setMe(null);
+}
+/** Begins three chats for a guest who has none, so that there is something to look at. */
+async function greet() {
+  const who = me();
+  const device = who?.devices[0]?.id;
+  if (who?.name !== 'guest' || !who.demo || !device) return;
+  const chats = await ask('GET /devices/{device}/chats', { device, limit: 1 }, { quiet: true });
+  if (chats.chats.length) return;
+  for (const { phone } of who.demo.slice(0, 3))
+    await ask('POST /devices/{device}/messages/text', { device, to: phone, text: 'Your order is ready.' }, { quiet: true });
+}
+/** A number to try things with, on a server that gives them away. */
+export async function practise() {
+  const { key } = await (await raw('POST', '/guests', undefined, { quiet: true })).json();
+  await signIn({ key });
+  await greet();
+  // The number linked itself in the meantime, before anybody listened.
+  await readDevices();
 }
 export async function signIn(wish: { key?: string; code?: string }) {
   try {

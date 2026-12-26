@@ -158,6 +158,16 @@ async fn guests_leave_after_an_hour_and_make_room() {
     enter(&api).await;
 }
 
+/// The door of the dashboard offers a number only where one is to be had.
+#[tokio::test]
+async fn a_refusal_says_whether_there_is_a_playground() {
+    for (guests, open) in [(1, true), (0, false)] {
+        let api = Api::with(Arc::new(Fake::lively()), guests).await;
+        let answer = api.http.get(format!("{}/v1/session", api.base)).send().await.unwrap();
+        assert_eq!((answer.status().as_u16(), answer.headers().contains_key("x-wigwag-playground")), (401, open));
+    }
+}
+
 #[tokio::test]
 async fn a_normal_server_gives_no_keys_away() {
     let api = Api::start().await;

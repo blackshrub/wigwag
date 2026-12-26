@@ -38,6 +38,7 @@ const code = 'https://github.com/blackshrub/wigwag';
         <a href="/#run">Install</a>
         <a href="/api" aria-current={at === '/api' ? 'page' : undefined}>API</a>
         <a class="code" href={code}>GitHub</a>
+        <a class="try" href="/dashboard/">Dashboard</a>
       </nav>
     </header>
     <main id="main"><slot /></main>
@@ -55,6 +56,16 @@ const code = 'https://github.com/blackshrub/wigwag';
     </footer>
   </body>
 </html>
+<script>
+  import { openDashboard, visitor } from '../scripts/sandbox';
+  // Straight in. Without a sandbox, or without this script, the dashboard asks at its own door.
+  const way = document.querySelector<HTMLAnchorElement>('a.try')!;
+  way.addEventListener('click', (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    openDashboard(visitor().sandbox()).catch(() => (location.href = way.href));
+  });
+</script>
 <style>
   .art { position: absolute; width: 0; height: 0; overflow: hidden; }
   header { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--ink) 88%, transparent); backdrop-filter: blur(10px); }
@@ -64,11 +75,14 @@ const code = 'https://github.com/blackshrub/wigwag';
   nav a.name { display: flex; align-items: center; gap: 10px; margin-right: auto; padding-left: 0; font-weight: 800; font-size: 1.25rem; letter-spacing: -0.02em; }
   nav a.name:hover { background: none; }
   .name img { border-radius: 8px; }
+  nav a.try { margin-left: 8px; background: var(--cream); color: var(--ink); font-weight: 700; }
+  nav a.try:hover { background: #fff; }
   footer { margin-top: 96px; padding: 40px 0 56px; border-top: 1px solid var(--line); }
   footer .wrap { display: grid; gap: 28px; grid-template-columns: 1fr 1fr; font-size: 0.9375rem; }
   @media (max-width: 720px) {
     nav a { padding: 8px 9px; font-size: 0.9375rem; }
-    nav a:is([href='/#cases'], [href='/#compare']) { display: none; }
+    nav a.try { margin-left: 4px; padding: 8px 12px; }
+    nav a:is([href='/#cases'], [href='/#compare'], [href='/#run']) { display: none; }
     footer .wrap { grid-template-columns: 1fr; }
   }
 </style>

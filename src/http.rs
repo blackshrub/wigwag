@@ -73,7 +73,9 @@ fn routes(core: Arc<Core>) -> Router {
                 }
                 // A browser would open its own login window, over the one of the dashboard.
                 if request.uri().path().starts_with("/v1/") {
-                    return locked().into_response();
+                    // Tells the dashboard that it can offer a number to somebody without a key.
+                    let open = (core.settings.guests > 0).then_some([("x-wigwag-playground", "1")]);
+                    return (open, locked()).into_response();
                 }
                 ([(header::WWW_AUTHENTICATE, "Basic realm=\"Wigwag\"")], locked()).into_response()
             }

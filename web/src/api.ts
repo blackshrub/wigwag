@@ -35,11 +35,18 @@ const [signedOut, setSignedOut] = createSignal(false);
 
 export { setSignedOut, signedOut };
 
+/** The server gives a practice number to everybody who asks. */
+export const [playground, setPlayground] = createSignal(false);
+export const lookAtDoor = (answer: Response) => setPlayground(answer.headers.has('x-wigwag-playground'));
+
 let n = 0;
 const refused = async (answer: Response) => {
   const said = await answer.json().catch(() => null);
   const error = said?.error ?? said;
-  if (answer.status === 401) setSignedOut(true);
+  if (answer.status === 401) {
+    lookAtDoor(answer);
+    setSignedOut(true);
+  }
   const refusal = new Refusal(answer.status, error?.code ?? 'UNKNOWN', error?.message ?? `The gateway answered with ${answer.status}.`);
   // "to: Write the number ..." names the field it means. The form that has it shows the words there.
   const [, field, words] = (refusal.code === 'VALIDATION_ERROR' && /^(\w+): ([\s\S]+)$/.exec(refusal.message)) || [];
