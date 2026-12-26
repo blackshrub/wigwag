@@ -13,13 +13,12 @@ target=${CARGO_TARGET_DIR:-$root/target}
 [ "${1:-}" != publish ] || [ -z "$(git status --porcelain)" ] || { echo "Commit first, a release is made from a commit." >&2; exit 1; }
 
 # Programs that run on every Linux since 2019: Debian 10, Ubuntu 20.04, Red Hat 8. Both at once, because the last step of each
-# is mostly one thread.
+# is mostly one thread. The full link-time optimisation of Cargo.toml takes minutes longer than "thin" and makes the program 18 MB smaller.
 if [ ! -f web/dist/index.html ] || [ -n "$(find web/src web/public web/index.html web/package.json -newer web/dist/index.html)" ]; then
   (cd web && npx --yes pnpm@12.23.0 install --frozen-lockfile --silent && npx pnpm@12.23.0 run --silent build)
 fi
 make() {
-  CARGO_TARGET_DIR="$target/$2" cargo zigbuild --release --quiet --target "$1-unknown-linux-gnu.2.28" \
-    --config 'profile.release.lto="thin"' --config 'profile.release.codegen-units=16' || return 1
+  CARGO_TARGET_DIR="$target/$2" cargo zigbuild --release --quiet --target "$1-unknown-linux-gnu.2.28" || return 1
   mkdir -p "$out/$2/etc/ssl/certs" && cp "$target/$2/$1-unknown-linux-gnu/release/wigwag" "$out/$2/wigwag"
   cp /etc/ssl/certs/ca-certificates.crt "$out/$2/etc/ssl/certs/"
 }
