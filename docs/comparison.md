@@ -78,7 +78,7 @@ Repeat it with [`bench/gateways/field.mjs`](../bench/gateways/field.mjs). Every 
 | Files on S3 | yes | yes | yes | yes | yes | yes | yes | yes | recordings |
 | Chatwoot | yes | yes | yes | yes | yes | no | yes | no | no |
 | Official Cloud API too | not yet | no | yes | no | no | no | no | no | yes |
-| Ready-made image | not yet | yes | yes | yes | yes | yes | yes | yes | yes |
+| Ready-made image | yes, also for ARM | yes | yes | yes | yes | yes | yes | yes | yes |
 | Licence | MIT | MIT | Apache 2.0 with conditions | Apache 2.0 | MIT | MIT | Apache 2.0 | Apache 2.0 with conditions | MIT |
 
 The rows with "not yet" are on the [roadmap](roadmap.md). If you need one of them this week, OpenWA has the broadest set of the eight.

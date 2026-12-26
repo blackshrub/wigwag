@@ -52,9 +52,7 @@ The links are to people who ran into it.
 `--demo` starts the complete gateway with a pretend WhatsApp behind it.
 
 ```sh
-git clone https://github.com/blackshrub/wigwag && cd wigwag
-docker build -t wigwag .
-docker run -d --name wigwag -p 127.0.0.1:3000:3000 -v wigwag:/data wigwag --demo
+docker run -d --name wigwag -p 127.0.0.1:3000:3000 -v wigwag:/data ghcr.io/blackshrub/wigwag --demo
 docker logs wigwag            # shows a link that opens the dashboard
 ```
 
@@ -67,9 +65,9 @@ start `./wigwag --demo`. Voice notes and video need `ffmpeg`.
 </details>
 
 <details>
-<summary>Build the program yourself</summary>
+<summary>Build it yourself</summary>
 
-You need Rust 1.95 or later, CMake, a C++ compiler, and Node.js 22 or later for the dashboard. `ffmpeg` is only used to convert sound
+`docker build -t wigwag .` makes the image. For the program alone you need Rust 1.95 or later, CMake, a C++ compiler, and Node.js 22 or later for the dashboard. `ffmpeg` is only used to convert sound
 and video.
 
 ```sh
@@ -80,7 +78,7 @@ git clone https://github.com/blackshrub/wigwag && cd wigwag
 
 </details>
 
-The first build compiles everything and takes a few minutes. Open the link from the log. It works once, within an hour; after that you
+Open the link from the log. It works once, within an hour; after that you
 sign in with the API key.
 
 <p align="center">
@@ -150,9 +148,9 @@ PGPASSWORD=... wigwag move postgres://user@localhost:5432/evogo_auth postgres://
 <summary>With Docker</summary>
 
 ```sh
-docker run --rm -it -v /path/to/gowa/storages:/gowa:ro -v wigwag-real:/data wigwag move /gowa --dry-run
-docker run --rm -it -v /path/to/gowa/storages:/gowa:ro -v wigwag-real:/data wigwag move /gowa
-docker run -d --name wigwag-real -p 127.0.0.1:3000:3000 -v wigwag-real:/data wigwag
+docker run --rm -it -v /path/to/gowa/storages:/gowa:ro -v wigwag-real:/data ghcr.io/blackshrub/wigwag move /gowa --dry-run
+docker run --rm -it -v /path/to/gowa/storages:/gowa:ro -v wigwag-real:/data ghcr.io/blackshrub/wigwag move /gowa
+docker run -d --name wigwag-real -p 127.0.0.1:3000:3000 -v wigwag-real:/data ghcr.io/blackshrub/wigwag
 ```
 
 This uses its own volume, so the demo from above does not get mixed in. Remove that one first with `docker rm -f wigwag`.
@@ -375,7 +373,7 @@ you delete here is deleted there. `wigwag doctor` tries the bucket and says what
 
 We would rather tell you here than let you find out later.
 
-- **No ready Docker image, and no program for Windows or macOS.** You build the image with the commands above.
+- **No program for Windows or macOS.** Docker runs it there.
 - **No PostgreSQL, n8n node or OAuth for agents.**
 - **No official Cloud API.** It is planned behind the same routes.
 
