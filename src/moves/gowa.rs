@@ -11,10 +11,10 @@ use crate::engine::moved::{Earlier, Keys, Peer, Signed, SyncKey, earlier};
 use crate::engine::{Known, Past, PastChat};
 use crate::webhook::Wish;
 
-const NUMBER: &str = "s.whatsapp.net";
+pub(super) const NUMBER: &str = "s.whatsapp.net";
 
 /// The newest tables that a test moves: of whatsmeow, and of GOWA's own history.
-const TESTED: [i64; 2] = [16, 67];
+pub(super) const TESTED: [i64; 2] = [16, 67];
 
 /// The databases of GOWA under this folder, or beside a file somebody named.
 pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
@@ -31,7 +31,13 @@ pub(super) fn read(folder: &Path, scratch: &Path) -> Result<Option<Old>> {
         return Ok(None);
     }
     let history = files.get(1).map(|f| Copy::open(f, scratch)).transpose()?;
-    let newer = newer(&keys, history.as_ref())?;
+    let newer = newer(
+        "GOWA",
+        [
+            ("the keys", Some(&keys), "whatsmeow_version", "version", TESTED[0]),
+            ("the history", history.as_ref(), "schema_info", "version", TESTED[1]),
+        ],
+    )?;
     let numbers = numbers(&keys, history.as_ref()).with_context(|| match newer.is_empty() {
         true => format!("could not read {}", files[0].display()),
         false => format!("{} Look for an update of Wigwag", newer.join(" ")),
@@ -40,24 +46,40 @@ pub(super) fn read(folder: &Path, scratch: &Path) -> Result<Option<Old>> {
     Ok(Some(Old { name: "GOWA", folder: folder.into(), container: None, numbers, settings, left, newer }))
 }
 
+/// What a version is of, its database, table and column, and the newest one we tested.
+pub(super) type Version<'a> = (&'a str, Option<&'a Copy>, &'a str, &'a str, i64);
+
 /// What of these databases is newer than the ones we tested.
-fn newer(keys: &Copy, history: Option<&Copy>) -> Result<Vec<String>> {
-    let version = |db: Option<&Copy>, table| -> Result<i64> {
-        let Some(db) = db.filter(|db| db.has(table).unwrap_or_default()) else { return Ok(0) };
-        Ok(db.query_row(&format!("SELECT coalesce(max(version), 0) FROM {table}"), [], |r| r.get(0))?)
-    };
-    let found = [version(Some(keys), "whatsmeow_version")?, version(history, "schema_info")?];
-    let what = ["the keys", "the history"].iter().zip(found.iter().zip(TESTED));
-    let new = what.filter(|(_, (found, tested))| *found > tested);
-    let say = |(what, (found, tested))| {
-        format!("GOWA keeps {what} in version {found} of its tables. Wigwag was tested up to version {tested}.")
-    };
-    Ok(new.map(say).collect())
+pub(super) fn newer(name: &str, parts: [Version; 2]) -> Result<Vec<String>> {
+    let mut new = Vec::new();
+    for (what, db, table, column, tested) in parts {
+        let Some(db) = db.filter(|db| db.has(table).unwrap_or_default()) else { continue };
+        let found: i64 = db.query_row(&format!("SELECT coalesce(max({column}), 0) FROM {table}"), [], |r| r.get(0))?;
+        if found > tested {
+            new.push(format!(
+                "{name} keeps {what} in version {found} of its tables. Wigwag was tested up to version {tested}."
+            ));
+        }
+    }
+    Ok(new)
+}
+
+/// The number behind every hidden id.
+pub(super) fn hidden(keys: &Copy) -> Result<HashMap<String, String>> {
+    let hidden = keys.all("whatsmeow_lid_map", "WHERE ?1 = ''", "", |r| Ok((r.get("lid")?, r.get("pn")?)))?;
+    Ok(hidden.into_iter().collect())
+}
+
+/// One person is one chat, also when the old gateway knew only the hidden id at first.
+pub(super) fn person(jid: String, hidden: &HashMap<String, String>) -> String {
+    match jid.strip_suffix("@lid").and_then(|lid| hidden.get(lid)) {
+        Some(number) => format!("{number}@{NUMBER}"),
+        None => jid,
+    }
 }
 
 fn numbers(keys: &Copy, history: Option<&Copy>) -> Result<Vec<Number>> {
-    let hidden = keys.all("whatsmeow_lid_map", "WHERE ?1 = ''", "", |r| Ok((r.get("lid")?, r.get("pn")?)))?;
-    let hidden: HashMap<String, String> = hidden.into_iter().collect();
+    let hidden = hidden(keys)?;
     let all = whatsmeow(keys, &hidden)?.into_iter().enumerate();
     all.map(|(place, of)| number(of, keys, history, &hidden, place == 0)).collect()
 }
@@ -65,7 +87,7 @@ fn numbers(keys: &Copy, history: Option<&Copy>) -> Result<Vec<Number>> {
 type Records = Vec<(Peer, Vec<u8>)>;
 
 /// Every linked number in whatsmeow's tables, with whether its phone runs WhatsApp Business.
-fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<Vec<(Keys, bool)>> {
+pub(super) fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<Vec<(Keys, bool)>> {
     let mut found = db.all("whatsmeow_device", "WHERE ?1 = ''", "", |r| {
         let fixed = |column| -> rusqlite::Result<[u8; 32]> { r.get(column) };
         let keys = Keys {
@@ -149,7 +171,7 @@ fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<Vec<(Keys, b
 }
 
 /// GOWA writes times as text, older versions with a zone that SQLite does not know.
-fn seconds(row: &Row, column: &str) -> Option<i64> {
+pub(super) fn seconds(row: &Row, column: &str) -> Option<i64> {
     if let Some(number) = maybe::<i64>(row, column) {
         return Some(number);
     }
@@ -165,22 +187,10 @@ fn seconds(row: &Row, column: &str) -> Option<i64> {
     format!("{whole}{zone}").parse::<jiff::Timestamp>().ok().map(|t| t.as_second())
 }
 
-fn number(
-    (keys, business): (Keys, bool),
-    db: &Copy,
-    history: Option<&Copy>,
-    hidden: &HashMap<String, String>,
-    first: bool,
-) -> Result<Number> {
-    let plain = format!("{}@{NUMBER}", keys.jid.split([':', '@']).next().unwrap_or_default());
-    // One person is one chat, also when the old gateway knew only the hidden id at first.
-    let one = |jid: String| match jid.strip_suffix("@lid").and_then(|lid| hidden.get(lid)) {
-        Some(number) => format!("{number}@{NUMBER}"),
-        None => jid,
-    };
-    let mut number = Number { id: plain.trim_end_matches("@s.whatsapp.net").into(), business, ..Number::default() };
-    let mut past = Past::default();
-    for person in db.all("whatsmeow_contacts", "WHERE our_jid = ?1", &keys.jid, |r| {
+/// The people whatsmeow knows for one device.
+pub(super) fn people(db: &Copy, jid: &str, hidden: &HashMap<String, String>) -> Result<Vec<Known>> {
+    let mut people = Vec::new();
+    for found in db.all("whatsmeow_contacts", "WHERE our_jid = ?1", jid, |r| {
         let name = |column| maybe::<String>(r, column).filter(|n| !n.is_empty());
         Ok(Known {
             id: r.get("their_jid")?,
@@ -189,15 +199,48 @@ fn number(
             ..Known::default()
         })
     })? {
-        let lid = person.id.ends_with("@lid").then(|| person.id.clone());
-        know(&mut past.people, Known { id: one(person.id), lid, ..person });
+        let lid = found.id.ends_with("@lid").then(|| found.id.clone());
+        know(&mut people, Known { id: person(found.id, hidden), lid, ..found });
     }
     for (lid, phone) in hidden {
         let id = format!("{phone}@{NUMBER}");
-        if let Some(person) = past.people.iter_mut().find(|p| p.id == id) {
+        if let Some(person) = people.iter_mut().find(|p| p.id == id) {
             person.lid = Some(format!("{lid}@lid"));
         }
     }
+    Ok(people)
+}
+
+/// Adds which chats are muted, pinned and archived.
+pub(super) fn marks(
+    db: &Copy,
+    jid: &str,
+    hidden: &HashMap<String, String>,
+    chats: &mut BTreeMap<String, PastChat>,
+) -> Result<()> {
+    for (chat, muted, pinned, archived) in db.all("whatsmeow_chat_settings", "WHERE our_jid = ?1", jid, |r| {
+        let muted = maybe::<i64>(r, "muted_until").filter(|m| *m != 0);
+        Ok((r.get::<_, String>("chat_jid")?, muted, r.get::<_, bool>("pinned")?, r.get::<_, bool>("archived")?))
+    })? {
+        let id = person(chat, hidden);
+        let chat = chats.entry(id.clone()).or_insert_with(|| PastChat { id, ..PastChat::default() });
+        (chat.muted_until, chat.archived) = (muted, chat.archived || archived);
+        chat.pinned_at = pinned.then(|| chat.last_at.unwrap_or(1));
+    }
+    Ok(())
+}
+
+fn number(
+    (keys, business): (Keys, bool),
+    db: &Copy,
+    history: Option<&Copy>,
+    hidden: &HashMap<String, String>,
+    first: bool,
+) -> Result<Number> {
+    let plain = format!("{}@{NUMBER}", keys.jid.split([':', '@']).next().unwrap_or_default());
+    let one = |jid: String| person(jid, hidden);
+    let mut number = Number { id: plain.trim_end_matches("@s.whatsapp.net").into(), business, ..Number::default() };
+    let mut past = Past { people: people(db, &keys.jid, hidden)?, ..Past::default() };
     let mut chats = BTreeMap::new();
     if let Some(history) = history {
         let row = history.all("devices", "WHERE ?1 IN (ad_jid, device_id, jid)", &keys.jid, device);
@@ -264,15 +307,7 @@ fn number(
         past.messages.sort_by(|a, b| (&a.chat, &a.id).cmp(&(&b.chat, &b.id)));
         past.messages.dedup_by(|a, b| a.chat == b.chat && a.id == b.id);
     }
-    for (chat, muted, pinned, archived) in db.all("whatsmeow_chat_settings", "WHERE our_jid = ?1", &keys.jid, |r| {
-        let muted = maybe::<i64>(r, "muted_until").filter(|m| *m != 0);
-        Ok((r.get::<_, String>("chat_jid")?, muted, r.get::<_, bool>("pinned")?, r.get::<_, bool>("archived")?))
-    })? {
-        let id = one(chat);
-        let chat = chats.entry(id.clone()).or_insert_with(|| PastChat { id, ..PastChat::default() });
-        (chat.muted_until, chat.archived) = (muted, chat.archived || archived);
-        chat.pinned_at = pinned.then(|| chat.last_at.unwrap_or(1));
-    }
+    marks(db, &keys.jid, hidden, &mut chats)?;
     past.chats = chats.into_values().collect();
     Ok(Number { keys, past, ..number })
 }
@@ -293,12 +328,12 @@ fn device(r: &Row) -> rusqlite::Result<Row4> {
     Ok((r.get("device_id")?, webhook, text("proxy_url"), seconds(r, "paired_at").or_else(|| seconds(r, "created_at"))))
 }
 
-fn words(list: Option<String>) -> Vec<String> {
+pub(super) fn words(list: Option<String>) -> Vec<String> {
     list.iter().flat_map(|l| l.split(',')).map(|w| w.trim().to_owned()).filter(|w| !w.is_empty()).collect()
 }
 
 /// The settings file of GOWA, which lies in the folder, above its databases or in `src`.
-fn env(folder: &Path, database: &Path) -> HashMap<String, String> {
+pub(super) fn env(folder: &Path, database: &Path) -> HashMap<String, String> {
     let above = database.parent().and_then(Path::parent);
     let places = [Some(folder.join(".env")), Some(folder.join("src/.env")), above.map(|a| a.join(".env"))];
     let text = places.into_iter().flatten().find_map(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();

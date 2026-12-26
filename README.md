@@ -110,7 +110,8 @@ would come along before it changes anything.
 | Coming from | Numbers without a new QR code | Your app |
 | --- | --- | --- |
 | GOWA | Today | Change the address. 138 of its 146 paths answer here with the same fields |
-| WuzAPI, Evolution Go | Next | Next |
+| WuzAPI with SQLite | Today | Tokens and webhook addresses stay. Its requests change to the paths of Wigwag |
+| WuzAPI with PostgreSQL, Evolution Go | Next | Next |
 | Evolution API, OpenWA, WAHA | After that, depending on the engine you use | Next |
 
 ```sh

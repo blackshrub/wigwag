@@ -5,6 +5,7 @@
 mod docker;
 mod gowa;
 mod signal;
+mod wuzapi;
 
 use std::path::{Path, PathBuf};
 
@@ -13,13 +14,17 @@ use rusqlite::types::FromSql;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
+use crate::access::{Access, Key};
 use crate::core::{ApiError, Core, now};
 use crate::engine::moved::{self, Adopted, Keys};
 use crate::engine::{Known, Past};
+use crate::ops::Scope;
 use crate::webhook::{self, Wish};
 
 pub use docker::containers;
 pub use gowa::settings;
+#[cfg(test)]
+pub(crate) use wuzapi::tests::folder as wuzapi_folder;
 
 /// Another gateway, and everything it keeps that can come along.
 pub struct Old {
@@ -47,6 +52,8 @@ pub struct Number {
     pub webhook: Option<Wish>,
     pub proxy: Option<String>,
     pub past: Past,
+    /// The secret its app sends. It opens this number and no other.
+    pub token: Option<String>,
 }
 
 /// What became of one number.
@@ -162,7 +169,17 @@ pub fn read(folder: &Path, scratch: &Path) -> Result<Old> {
     if let Some(old) = gowa::read(folder, scratch)? {
         return Ok(old);
     }
-    bail!("There is no gateway in {} that Wigwag can read. Name the folder that holds whatsapp.db.", folder.display())
+    if let Some(old) = wuzapi::read(folder, scratch)? {
+        return Ok(old);
+    }
+    let named = folder.display();
+    bail!("There is no gateway in {named} that Wigwag can read. Name the folder that holds whatsapp.db or main.db.")
+}
+
+/// The databases of the gateway in this folder.
+fn files(folder: &Path) -> Vec<PathBuf> {
+    let gowa = gowa::files(folder);
+    if gowa.is_empty() { wuzapi::files(folder) } else { gowa }
 }
 
 /// Whether another program has this file open now. Nothing when the system does not tell.
@@ -172,8 +189,7 @@ pub fn in_use(folder: &Path) -> Option<bool> {
         use std::os::unix::fs::MetadataExt;
         // By file number, because a container sees the same file under another path.
         let same = |m: &std::fs::Metadata| (m.dev(), m.ino());
-        let ours: Vec<_> =
-            gowa::files(folder).iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| same(&m)).collect();
+        let ours: Vec<_> = files(folder).iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| same(&m)).collect();
         let mut blind = false;
         for process in std::fs::read_dir("/proc").ok()?.flatten() {
             if !process.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
@@ -199,7 +215,7 @@ pub fn in_use(folder: &Path) -> Option<bool> {
         use std::os::windows::fs::OpenOptionsExt;
         // Fails while another program has the file open.
         let alone = |f: &PathBuf| std::fs::OpenOptions::new().read(true).share_mode(0).open(f).is_ok();
-        Some(!gowa::files(folder).iter().all(alone))
+        Some(!files(folder).iter().all(alone))
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -239,6 +255,24 @@ impl Core {
         self.add_line(&number.id, session);
         if let Some(webhook) = number.webhook {
             self.save_webhook(webhook::own(&number.id), Some(number.id.clone()), webhook).await?;
+        }
+        if let Some(token) = &number.token {
+            let key = Key {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: number.id.clone(),
+                permissions: vec![
+                    Scope::Read,
+                    Scope::Send,
+                    Scope::Manage,
+                    Scope::Privacy,
+                    Scope::Delete,
+                    Scope::Session,
+                ],
+                devices: vec![number.id.clone()],
+                created_at: now(),
+                expires_at: None,
+            };
+            Access::default().keep(&self.store, key, token).await?;
         }
         let (chats, messages) = (number.past.chats.len(), number.past.messages.len());
         self.remember(&number.id, number.past).await?;
