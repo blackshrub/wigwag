@@ -1,0 +1,284 @@
+{
+  "measured": "2026-12-25",
+  "rounds": 5,
+  "gateways": {
+    "wigwag": {
+      "starts": 5,
+      "readyMs": 462,
+      "withHelpersMs": 462,
+      "restMB": 21.7,
+      "processes": [
+        "wigwag: wigwag x1 21.4"
+      ],
+      "everyRestMB": [
+        21.4,
+        22.1,
+        21.7,
+        21.9,
+        21.4
+      ],
+      "everyReadyMs": [
+        563,
+        411,
+        408,
+        462,
+        490
+      ],
+      "errors": []
+    },
+    "gowa": {
+      "starts": 5,
+      "readyMs": 635,
+      "withHelpersMs": 635,
+      "restMB": 42.2,
+      "processes": [
+        "gowa: whatsapp x1 43.0"
+      ],
+      "everyRestMB": [
+        43,
+        42.8,
+        41.9,
+        42.2,
+        41.6
+      ],
+      "everyReadyMs": [
+        738,
+        606,
+        635,
+        727,
+        634
+      ],
+      "errors": []
+    },
+    "waha": {
+      "starts": 5,
+      "readyMs": 7438,
+      "withHelpersMs": 7438,
+      "restMB": 574.1,
+      "processes": [
+        "waha: tini x1 0.5",
+        "waha: xvfb-run x1 0.7",
+        "waha: Xvfb x1 65.7",
+        "waha: MainThread x1 515.1"
+      ],
+      "browserMB": 939.1,
+      "browserProcesses": [
+        "waha: tini x1 0.2",
+        "waha: xvfb-run x1 0.4",
+        "waha: Xvfb x1 63.9",
+        "waha: MainThread x1 515.4",
+        "waha: chromium x6 365.4",
+        "waha: chrome_crashpad x2 3.1"
+      ],
+      "everyRestMB": [
+        581.9,
+        573.1,
+        571,
+        580.7,
+        574.1
+      ],
+      "everyReadyMs": [
+        8159,
+        6759,
+        6820,
+        7438,
+        7584
+      ],
+      "errors": []
+    },
+    "waha-gows": {
+      "starts": 5,
+      "readyMs": 7822,
+      "withHelpersMs": 7822,
+      "restMB": 528,
+      "processes": [
+        "waha-gows: tini x1 0.5",
+        "waha-gows: MainThread x1 482.4",
+        "waha-gows: gows x1 50.4"
+      ],
+      "everyRestMB": [
+        533.3,
+        528.6,
+        525.8,
+        527.8,
+        528
+      ],
+      "everyReadyMs": [
+        8505,
+        7672,
+        7571,
+        7822,
+        7920
+      ],
+      "errors": []
+    },
+    "evolution": {
+      "starts": 5,
+      "readyMs": 21980,
+      "withHelpersMs": 26698,
+      "restMB": 309.5,
+      "processes": [
+        "evolution-postgres: postgres x6 55.7",
+        "evolution-redis: redis-server x1 21.8",
+        "evolution: npm run start:p x1 43.3",
+        "evolution: MainThread x1 188.5"
+      ],
+      "everyRestMB": [
+        309.4,
+        309.1,
+        310.9,
+        309.9,
+        309.5
+      ],
+      "everyReadyMs": [
+        21980,
+        21516,
+        22488,
+        20729,
+        22687
+      ],
+      "errors": []
+    },
+    "evolution-go": {
+      "starts": 5,
+      "readyMs": 884,
+      "withHelpersMs": 5164,
+      "restMB": 90.2,
+      "processes": [
+        "evolution-go-postgres: postgres x8 39.0",
+        "evolution-go: server x1 50.3"
+      ],
+      "everyRestMB": [
+        89.3,
+        90.2,
+        90.9,
+        90.3,
+        90.2
+      ],
+      "everyReadyMs": [
+        723,
+        833,
+        1616,
+        1063,
+        884
+      ],
+      "errors": []
+    },
+    "openwa": {
+      "starts": 5,
+      "readyMs": 4641,
+      "withHelpersMs": 4641,
+      "restMB": 182.6,
+      "processes": [
+        "openwa: dumb-init x1 0.6",
+        "openwa: node x1 180.5"
+      ],
+      "everyRestMB": [
+        181.2,
+        219.7,
+        226.2,
+        179.7,
+        182.6
+      ],
+      "everyReadyMs": [
+        4641,
+        4417,
+        7682,
+        4340,
+        4951
+      ],
+      "errors": []
+    },
+    "wuzapi": {
+      "starts": 5,
+      "readyMs": 607,
+      "withHelpersMs": 607,
+      "restMB": 27,
+      "processes": [
+        "wuzapi: wuzapi x1 27.0"
+      ],
+      "everyRestMB": [
+        27,
+        27.2,
+        27,
+        26.9,
+        26.9
+      ],
+      "everyReadyMs": [
+        607,
+        637,
+        580,
+        605,
+        687
+      ],
+      "errors": []
+    },
+    "wppconnect": {
+      "starts": 5,
+      "readyMs": 2248,
+      "withHelpersMs": 2248,
+      "restMB": 148.1,
+      "processes": [
+        "wppconnect: node x1 147.7"
+      ],
+      "browserMB": 488.8,
+      "browserProcesses": [
+        "wppconnect: node x1 148.3",
+        "wppconnect: chromium x9 338.1",
+        "wppconnect: chrome_crashpad x2 2.5"
+      ],
+      "everyRestMB": [
+        147.7,
+        148.3,
+        148.2,
+        148.1,
+        147.9
+      ],
+      "everyReadyMs": [
+        2248,
+        2144,
+        2063,
+        2341,
+        2438
+      ],
+      "errors": []
+    },
+    "waxum": {
+      "starts": 5,
+      "readyMs": 592,
+      "withHelpersMs": 592,
+      "restMB": 31,
+      "processes": [
+        "waxum: waxum x1 31.3"
+      ],
+      "everyRestMB": [
+        31.3,
+        30.9,
+        31,
+        31.1,
+        31
+      ],
+      "everyReadyMs": [
+        597,
+        656,
+        561,
+        592,
+        588
+      ],
+      "errors": []
+    }
+  },
+  "note": "waxum was measured on 2026-12-26 with the same script, beside a second run of Wigwag that gave 21.5 MB and 445 ms.",
+  "downloadMB": {
+    "wigwag": 103,
+    "gowa": 101,
+    "waxum": 80,
+    "wuzapi": 243,
+    "evolution-go": 206,
+    "wppconnect": 1080,
+    "openwa": 597,
+    "evolution": 679,
+    "waha-gows": 757,
+    "waha": 1070
+  }
+}

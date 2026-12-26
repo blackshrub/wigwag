@@ -2,7 +2,7 @@
 
 Needs fonttools and uharfbuzz, and two fonts under the Open Font License from github.com/google/fonts:
 bricolage.ttf (Bricolage Grotesque, variable) and plexmono.ttf (IBM Plex Mono Medium). Text becomes outlines,
-so it looks the same everywhere. The numbers of the charts are in BENCH and STORAGE, from docs/comparison.md
+so it looks the same everywhere. The numbers of the charts are in FIELD and STORAGE, from docs/comparison.md
 and bench/storage/README.md.
 """
 
@@ -270,12 +270,18 @@ def journey():
     svg("journey.svg", w, h, body, "A message goes from queued to sending, accepted, delivered and read. After a power cut it goes on with the same id", css)
 
 
-BENCH = [
-    ("Memory after start", 19.4, 42.4, "MB", "lower is better"),
-    ("Memory after the load", 21.2, 61.5, "MB", "lower is better"),
-    ("Ready after start", 127, 191, "ms", "lower is better"),
-    ("Slowest 1% of requests", 3.37, 4.15, "ms", "lower is better"),
-    ("Requests per second", 92647, 95037, "", "higher is better"),
+# Name, MB at rest, MB with one browser open. From bench/gateways/field.json.
+FIELD = [
+    ("Wigwag", 21.7, 0),
+    ("WuzAPI", 27, 0),
+    ("waxum", 31.1, 0),
+    ("GOWA", 42.2, 0),
+    ("Evolution Go, PostgreSQL", 90.2, 0),
+    ("WPPConnect Server", 148.1, 488.8),
+    ("OpenWA", 182.6, 0),
+    ("Evolution API, PostgreSQL, Redis", 309.5, 0),
+    ("WAHA, engine GOWS", 528, 0),
+    ("WAHA as it comes", 574.1, 939.1),
 ]
 STORAGE = [("Wigwag journal", 27043), ("fjall 3.1", 10463), ("redb 5.0", 9592), ("SQLite, tuned", 8859), ("LMDB", 7893)]
 # Bars of ours and of the others, on the dark card that every picture has.
@@ -318,16 +324,29 @@ def overview_narrow():
     svg("overview-narrow.svg", w, h, body, "Apps, clients of other gateways, AI agents, live events and webhooks connect to one Wigwag program, which talks to WhatsApp as a linked device", ".x{opacity:1}")
 
 
+def field(name, w, row, left, top, size):
+    """Memory of every gateway. On a phone the name stands above its bar, on a wide screen in front of it."""
+    phone, most, h = left == 0, max(max(rest, full) for _, rest, full in FIELD), top + row * len(FIELD) + 22
+    reach = w - left - (134 if phone else 330)
+    body = f'<rect width="{w}" height="{h}" rx="20" fill="{INK}"/><g transform="translate({22 if phone else 40} 0)">'
+    body += text("Memory before a number is linked", 0, top - 34, size + (3 if phone else 5), CREAM, 800)
+    for i, (gateway, rest, full) in enumerate(FIELD):
+        y, own = top + i * row, i == 0
+        at = y + (26 if phone else 0)
+        body += text(gateway, 0, y + (17 if phone else 19), size, CREAM, 800 if own else 500)
+        if full:
+            body += bar(left, at, reach * full / most, 26, "#3A4870")
+        body += bar(left, at, max(5, reach * rest / most), 26, OURS if own else THEIRS)
+        end = left + reach * max(rest, full) / most + 12
+        body += text(f"{rest:.0f} MB", end, at + (13 if full and phone else 19), size, CREAM if own else MIST, 800 if own else 600)
+        if full:
+            body += text(f"{full:.0f} with a browser" if not phone else f"{full:.0f} with browser", end + (0 if phone else 76), at + (29 if phone else 19), size - (3 if phone else 1), MIST, 500)
+    svg(name, w, h, body + "</g>", "Memory before a number is linked: " + ", ".join(f"{n} {r:.0f} MB" + (f", {f:.0f} MB with one browser open" if f else "") for n, r, f in FIELD))
+
+
 def charts():
-    body = f'<rect width="960" height="466" rx="20" fill="{INK}"/><g transform="translate(40 32)"><rect y="6" width="16" height="16" rx="4" fill="{OURS}"/>' + text("Wigwag", 24, 20, 18, CREAM, 700)
-    body += f'<rect x="110" y="6" width="16" height="16" rx="4" fill="{THEIRS}"/>' + text("GOWA 10.9.0", 134, 20, 18, CREAM, 700)
-    for i, (name, a, b, unit, better) in enumerate(BENCH):
-        y, most = 52 + i * 74, max(a, b)
-        show = lambda v: f"{v:,} {unit}".strip()
-        body += text(name, 0, y + 21, 19, CREAM, 700) + text(better, 0, y + 43, 15, MIST, 500)
-        body += bar(270, y, 480 * a / most, 22, OURS) + text(show(a), 280 + 480 * a / most, y + 17, 18, CREAM, 700)
-        body += bar(270, y + 24, 480 * b / most, 22, THEIRS) + text(show(b), 280 + 480 * b / most, y + 41, 18, MIST, 600)
-    svg("numbers.svg", 960, 466, body + "</g>", "Wigwag against GOWA 10.9.0: " + ", ".join(f"{n} {a:,} against {b:,} {u}".strip() for n, a, b, u, _ in BENCH))
+    field("numbers.svg", 960, 42, 300, 84, 18)
+    field("numbers-narrow.svg", 390, 66, 0, 74, 16)
     body = f'<rect width="960" height="282" rx="20" fill="{INK}"/><g transform="translate(40 28)">'
     for i, (name, value) in enumerate(STORAGE):
         y, width = 6 + i * 44, 560 * value / STORAGE[0][1]

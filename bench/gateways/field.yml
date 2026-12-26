@@ -1,0 +1,104 @@
+# Every gateway with the settings of its quick start, on a network with no way out. Used by field.mjs.
+#   docker build -t wigwag-field:local .
+#   docker compose -f bench/gateways/field.yml pull --ignore-pull-failures
+#   sudo node bench/gateways/field.mjs bench/gateways/field.yml 5
+name: wigwag-field
+x-box: &box
+  restart: "no"
+  mem_limit: 4g
+networks:
+  default:
+    internal: true
+    ipam: { config: [{ subnet: 10.213.77.0/24 }] }
+services:
+  wigwag:
+    <<: *box
+    image: wigwag-field:local
+    environment: { WIGWAG_BASIC_AUTH: "bench:bench-password" }
+    volumes: [wigwag:/data]
+    networks: { default: { ipv4_address: 10.213.77.10 } }
+  gowa:
+    <<: *box
+    image: aldinokemal2104/go-whatsapp-web-multidevice:v10.9.0
+    command: [rest, --host=0.0.0.0, --port=3000, "--basic-auth=bench:bench-password", --ui-enabled=false]
+    volumes: [gowa:/app/storages]
+    networks: { default: { ipv4_address: 10.213.77.11 } }
+  waha:
+    <<: *box
+    image: devlikeapro/waha:latest
+    environment: { WAHA_API_KEY: bench-password }
+    volumes: [waha:/app/.sessions]
+    networks: { default: { ipv4_address: 10.213.77.12 } }
+  waha-gows:
+    <<: *box
+    image: devlikeapro/waha:gows
+    environment: { WAHA_API_KEY: bench-password }
+    volumes: [waha:/app/.sessions]
+    networks: { default: { ipv4_address: 10.213.77.13 } }
+  evolution-postgres:
+    <<: *box
+    image: postgres:15
+    command: [postgres, -c, max_connections=1000, -c, "listen_addresses=*"]
+    environment: { POSTGRES_DB: evolution, POSTGRES_USER: evolution, POSTGRES_PASSWORD: bench-password }
+    volumes: [evolution-postgres:/var/lib/postgresql/data]
+    networks: { default: { ipv4_address: 10.213.77.14 } }
+  evolution-redis:
+    <<: *box
+    image: redis:latest
+    command: [redis-server, --port, "6379", --appendonly, "yes"]
+    volumes: [evolution-redis:/data]
+    networks: { default: { ipv4_address: 10.213.77.15 } }
+  evolution:
+    <<: *box
+    image: evoapicloud/evolution-api:latest
+    env_file: evolution.env
+    volumes: [evolution:/evolution/instances]
+    networks: { default: { ipv4_address: 10.213.77.16 } }
+  evolution-go-postgres:
+    <<: *box
+    image: postgres:15-alpine
+    environment: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: postgres }
+    volumes: [evolution-go-postgres:/var/lib/postgresql/data, "./evolution-go.sql:/docker-entrypoint-initdb.d/init-db.sql:ro"]
+    networks: { default: { ipv4_address: 10.213.77.17 } }
+  evolution-go:
+    <<: *box
+    image: evoapicloud/evolution-go:latest
+    environment:
+      SERVER_PORT: 4000
+      CLIENT_NAME: evolution
+      GLOBAL_API_KEY: bench-password
+      POSTGRES_AUTH_DB: "postgresql://postgres:postgres@evolution-go-postgres:5432/evogo_auth?sslmode=disable"
+      POSTGRES_USERS_DB: "postgresql://postgres:postgres@evolution-go-postgres:5432/evogo_users?sslmode=disable"
+      DATABASE_SAVE_MESSAGES: "false"
+      WADEBUG: INFO
+      LOGTYPE: console
+      CONNECT_ON_STARTUP: "false"
+      WEBHOOK_FILES: "true"
+      OS_NAME: Linux
+    volumes: [evolution-go:/app/dbdata, evolution-go-logs:/app/logs]
+    networks: { default: { ipv4_address: 10.213.77.18 } }
+  openwa:
+    <<: *box
+    image: ghcr.io/rmyndharis/openwa:latest
+    environment: { API_MASTER_KEY: bench-password-bench-password-bench-password }
+    volumes: [openwa:/app/data]
+    networks: { default: { ipv4_address: 10.213.77.19 } }
+  wuzapi:
+    <<: *box
+    image: asternic/wuzapi:latest
+    environment: { WUZAPI_ADMIN_TOKEN: bench-password, WUZAPI_GLOBAL_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef" }
+    networks: { default: { ipv4_address: 10.213.77.20 } }
+  wppconnect:
+    <<: *box
+    image: wppconnect/wppconnect-server:latest
+    environment: { SECRET_KEY: bench-password }
+    volumes: [wppconnect-tokens:/usr/src/wpp-server/tokens, wppconnect-user-data:/usr/src/wpp-server/userDataDir]
+    networks: { default: { ipv4_address: 10.213.77.21 } }
+  waxum:
+    <<: *box
+    image: fdciabdul/waxum:latest
+    environment: { SUPERADMIN_TOKEN: bench-password, JWT_SECRET: bench-password-bench-password, DATABASE_URL: "sqlite:///app/whatsapp_sessions/waxum.db" }
+    volumes: [waxum:/app/whatsapp_sessions]
+    networks: { default: { ipv4_address: 10.213.77.22 } }
+volumes:
+  { waxum: , wigwag: , gowa: , waha: , evolution-postgres: , evolution-redis: , evolution: , evolution-go-postgres: , evolution-go: , evolution-go-logs: , openwa: , wppconnect-tokens: , wppconnect-user-data: }

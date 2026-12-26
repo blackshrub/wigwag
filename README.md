@@ -143,11 +143,11 @@ Chatwoot.
 
 ## The numbers
 
-<p align="center"><img src="docs/images/numbers.svg" width="100%" alt="Wigwag against GOWA 10.9.0. Memory after start 19.4 against 42.4 MB, memory after the load 21.2 against 61.5 MB, ready after 127 against 191 ms, slowest 1% of requests 3.37 against 4.15 ms, requests per second 92,647 against 95,037"></p>
+<p align="center"><picture><source media="(max-width: 600px)" srcset="docs/images/numbers-narrow.svg"><img src="docs/images/numbers.svg" width="100%" alt="Memory before a number is linked: Wigwag 22 MB, WuzAPI 27, waxum 31, GOWA 42, Evolution Go with PostgreSQL 90, WPPConnect Server 148, OpenWA 183, Evolution API with PostgreSQL and Redis 310, WAHA with its GOWS engine 528, WAHA as it comes 574"></picture></p>
 
-Both ran on the same busy machine, with no number linked and 64 connections asking for the list of devices. The start and the memory after it were
-measured again later, when Wigwag had grown. GOWA answers slightly more requests per second. Sending is not measured yet, because that needs a linked number. Run it yourself with
-`node bench/gateways/run.mjs`.
+Nine gateways, five starts each, on the same busy machine, each with the database it needs. Wigwag also answers first: 0.46 seconds after the
+start, where the slowest needs 27. The way we measured, every single value and the features side by side are in
+[docs/comparison.md](docs/comparison.md). Run it yourself with `bench/gateways/field.mjs`.
 
 We are also building our own storage, which confirmed 27,043 writes per second where the best of four well-known engines reached 10,463.
 It is not in the gateway yet. The trial, and the numbers where ours loses, are in [bench/storage](bench/storage/README.md).

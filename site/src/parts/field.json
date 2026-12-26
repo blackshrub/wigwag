@@ -1,0 +1,16 @@
+{
+  "measured": "25 and 26 December 2026",
+  "rounds": 5,
+  "rows": [
+    {"name": "Wigwag", "rest": 21.7, "ready": 462, "needs": ""},
+    {"name": "WuzAPI", "rest": 27, "ready": 607, "needs": ""},
+    {"name": "waxum", "rest": 31, "ready": 592, "needs": ""},
+    {"name": "GOWA", "rest": 42.2, "ready": 635, "needs": ""},
+    {"name": "Evolution Go", "rest": 90.2, "ready": 5164, "needs": "PostgreSQL, and a registration online"},
+    {"name": "WPPConnect Server", "rest": 148.1, "ready": 2248, "needs": "a browser for each number", "browser": 488.8},
+    {"name": "OpenWA", "rest": 182.6, "ready": 4641, "needs": "a browser for each number, unless you change the engine"},
+    {"name": "Evolution API", "rest": 309.5, "ready": 26698, "needs": "PostgreSQL, Redis, and a registration online"},
+    {"name": "WAHA, engine GOWS", "rest": 528, "ready": 7822, "needs": ""},
+    {"name": "WAHA, as it comes", "rest": 574.1, "ready": 7438, "needs": "a browser for each number", "browser": 939.1}
+  ]
+}
