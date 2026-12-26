@@ -105,11 +105,24 @@ async fn run() -> Result<()> {
     #[cfg(unix)]
     std::fs::set_permissions(&data, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
 
+    let days = |name: &'static str| {
+        env(&[name]).map(|v| v.parse::<i64>()).transpose().with_context(|| format!("{name} is a number of days"))
+    };
+    let keep = Keep::days(
+        days("WIGWAG_KEEP_EVENTS_DAYS")?.unwrap_or(30),
+        days("WIGWAG_KEEP_MESSAGES_DAYS")?.unwrap_or(0),
+        days("WIGWAG_KEEP_FILES_DAYS")?,
+        env(&["WIGWAG_KEEP_CONTENT"])
+            .is_some_and(|v| matches!(v.to_lowercase().as_str(), "no" | "false" | "0" | "off")),
+    );
     // Side by side, because making both files one after the other is most of the first start.
     let file = data.join("wigwag.db");
     let opened = (!moving).then(|| tokio::task::spawn_blocking(move || Store::open(&file)));
-    let engine: Arc<dyn Engine> =
-        if demo { Arc::new(Fake::lively()) } else { Arc::new(Linked::open(&data.join("sessions.db")).await?) };
+    let engine: Arc<dyn Engine> = if demo {
+        Arc::new(Fake::lively())
+    } else {
+        Arc::new(Linked::open(&data.join("sessions.db")).await?.keeping(keep))
+    };
     let webhook_secret = match env(&["WIGWAG_WEBHOOK_SECRET", "WHATSAPP_WEBHOOK_SECRET"]) {
         Some(secret) => secret,
         None => kept_secret(&data.join("webhook-secret"), "")?.0,
@@ -122,16 +135,6 @@ async fn run() -> Result<()> {
     if guests > 0 && !demo {
         anyhow::bail!("WIGWAG_GUESTS gives keys to anyone who asks, so it works only together with --demo.");
     }
-    let days = |name: &'static str| {
-        env(&[name]).map(|v| v.parse::<i64>()).transpose().with_context(|| format!("{name} is a number of days"))
-    };
-    let keep = Keep::days(
-        days("WIGWAG_KEEP_EVENTS_DAYS")?.unwrap_or(30),
-        days("WIGWAG_KEEP_MESSAGES_DAYS")?.unwrap_or(0),
-        days("WIGWAG_KEEP_FILES_DAYS")?,
-        env(&["WIGWAG_KEEP_CONTENT"])
-            .is_some_and(|v| matches!(v.to_lowercase().as_str(), "no" | "false" | "0" | "off")),
-    );
     let settings = Settings {
         guests,
         demo,

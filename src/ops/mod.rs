@@ -208,6 +208,16 @@ pub struct Done {
 
 pub const DONE: Done = Done { ok: true };
 
+/// What is wrong with the JSON of a request. A text with a real line break in it is the usual case.
+pub(crate) fn json_fault(e: &serde_json::Error) -> String {
+    let hint = if e.to_string().starts_with("control character") {
+        ". A line break inside a text is written as \\n, and a tab as \\t"
+    } else {
+        ""
+    };
+    format!("{e}{hint}")
+}
+
 pub fn op<I, O, F, Fut>(
     name: &'static str,
     verb: Verb,

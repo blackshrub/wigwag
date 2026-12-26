@@ -108,7 +108,7 @@ async fn body(fields: &Fields, core: &Core, request: Request) -> Result<Map<Stri
     if bytes.is_empty() {
         return Ok(Map::new());
     }
-    match serde_json::from_slice(&bytes).map_err(invalid)? {
+    match serde_json::from_slice(&bytes).map_err(|e| invalid(super::json_fault(&e)))? {
         Value::Object(object) => Ok(object),
         Value::Null => Ok(Map::new()),
         _ => Err(invalid("the body must be a JSON object")),

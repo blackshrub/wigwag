@@ -344,6 +344,9 @@ pub(super) fn change(whole: &wa::Message) -> Option<Change> {
                 let content = content(p.edited_message.as_option()?);
                 Some(Change::Edit { target: target?, content: Box::new(content) })
             }
+            Some(Type::EPHEMERAL_SETTING) => {
+                Some(Change::Timer { seconds: p.ephemeral_expiration.unwrap_or_default() })
+            }
             // Settings and keys for the client itself.
             _ => Some(Change::Nothing),
         };

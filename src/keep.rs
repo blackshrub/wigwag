@@ -15,7 +15,7 @@ use crate::people::Contact;
 
 const DAY: i64 = 86_400;
 /// How long a text stays when the owner wants none kept. An answer that got lost is sent again within this time.
-const SHORT: i64 = 600;
+pub(crate) const SHORT: i64 = 600;
 /// Rows removed in one transaction, so that a message never waits long for the cleaning.
 const AT_ONCE: usize = 500;
 

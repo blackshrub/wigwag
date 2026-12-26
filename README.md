@@ -84,6 +84,10 @@ are the ones that hurt most. The links are to people who ran into them.
 | The phone scans the code, and then nothing, without a reason. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/457) [2](https://github.com/devlikeapro/waha/issues/1936) | The dashboard and the event `device.link_failed` say why no link came of it and what to do. |
 | Logging out says it worked, and the phone goes on listing the device. [1](https://github.com/devlikeapro/waha/issues/2388) [2](https://github.com/rmyndharis/OpenWA/issues/993) | The answer has `still_on_phone`. It is true when WhatsApp did not confirm, and then it tells where to remove the device by hand. |
 | A new number is refused with error 463. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/777) [2](https://github.com/devlikeapro/waha/issues/1904) | New chats are paced from the first message, and a number may start more of them the longer it has been linked. After a 463 it stops by itself and says until when. |
+| The number is restricted, and nobody saw it coming. [1](https://github.com/devlikeapro/waha/issues/1536) [2](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/628) | `GET /v1/devices/{device}/new-chat-limit` asks WhatsApp itself how many new chats are allowed, used and left, whether it has warned the number, and until when it refuses. |
+| Links to YouTube, Shopee or X arrive without title and picture. [1](https://github.com/evolution-foundation/evolution-api/issues/2812) [2](https://github.com/devlikeapro/waha/issues/302) | Wigwag reads the page under a name these sites answer, sends the sharp picture, and reads a page once for a whole blast. |
+| Messages from the API stay in a chat where messages should disappear. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/142) [2](https://github.com/asternic/wuzapi/issues/459) | What Wigwag sends follows the timer of the chat, also when somebody changes it on the phone. |
+| The customer reads "Waiting for this message" and never gets the text. [1](https://github.com/evolution-foundation/evolution-api/issues/1548) [2](https://github.com/devlikeapro/waha/issues/1116) | A phone asks again for what it could not open. Wigwag keeps each sent message two weeks for that, also after a restart. |
 | Changing gateway means asking every customer to scan again. | `wigwag move` brings the keys, chats, contacts, webhooks and logins here. |
 
 ## Try it without a phone
@@ -243,7 +247,7 @@ engines. It joins the gateway when it has passed every crash test. The trial is 
 
 ## What you can build with it
 
-261 operations. Each has a route under `/v1` and a line in the OpenAPI file, and 258 of them are tools for AI agents too.
+262 operations. Each has a route under `/v1` and a line in the OpenAPI file, and 259 of them are tools for AI agents too.
 
 | Area | What is in it |
 | --- | --- |

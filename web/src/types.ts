@@ -83,6 +83,8 @@ export type Metrics = { bucket?: BucketMetrics | null; devices: Array<DeviceMetr
 export type MirrorMetrics = { error?: string | null; waiting: number };
 export type Mood = "good" | "attention" | "stopped";
 export type NewBlast = { check_numbers?: boolean; content: Content; csv?: string | null; interval_seconds?: number | null; name: string; recipients?: Array<Person>; starts_at?: number | null };
+export type NewChatLimit = { allowed?: number | null; counted: boolean; held_back: boolean; held_back_reason?: string | null; held_back_until?: number | null; left?: number | null; renews_at?: number | null; used?: number | null; warning?: NewChatWarning | null };
+export type NewChatWarning = "first" | "second" | "used_up";
 export type NewKey = { created_at: number; devices: Array<string>; expires_at?: number | null; id: string; last_used_at?: number | null; limits?: Limits | null; name: string; permissions: Array<Scope>; secret: string };
 export type NewLinkPage = { hours?: number | null; name?: string | null; tries?: number | null };
 export type Opening = { closes?: number | null; day: string; mode: string; opens?: number | null };
@@ -374,6 +376,7 @@ export type Operations = {
   'GET /devices/{device}/messages/{id}/story': { in: { device: string; id: string }; out: Story };
   'PUT /devices/{device}/messages/{id}/vote': { in: { device: string; id: string } & { options: Array<string> }; out: Sent };
   'GET /devices/{device}/messages/{id}/votes': { in: { device: string; id: string }; out: Array<Tally> };
+  'GET /devices/{device}/new-chat-limit': { in: { device: string }; out: NewChatLimit };
   'GET /devices/{device}/opt-outs': { in: { device: string }; out: Array<OptOut> };
   'DELETE /devices/{device}/opt-outs/{contact}': { in: { device: string; contact: string }; out: Done };
   'PUT /devices/{device}/opt-outs/{contact}': { in: { device: string; contact: string }; out: Done };

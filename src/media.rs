@@ -108,6 +108,8 @@ fn outside(trusted: &Trusted) -> reqwest::Client {
         .dns_resolver(Arc::new(PublicOnly(trusted.clone())))
         .redirect(hops)
         .no_proxy()
+        // Some hosts refuse a program that does not say its name.
+        .user_agent(concat!("Wigwag/", env!("CARGO_PKG_VERSION"), " (+https://wigwag.tesarg.com)"))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(300))
         .build()
@@ -147,6 +149,8 @@ pub struct MediaStore {
     /// For the files of a connected program, which may be next to this one.
     home: OnceLock<reqwest::Client>,
     trusted: Trusted,
+    /// What web pages said about themselves.
+    pub(crate) pages: crate::preview::Pages,
     /// Where files stay when they are not kept on this disk.
     pub bucket: Option<Arc<Bucket>>,
 }
@@ -156,7 +160,8 @@ impl MediaStore {
     pub fn open(folder: PathBuf, trusted: Vec<String>, bucket: Option<Bucket>) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&folder)?;
         let trusted = Arc::new(trusted);
-        Ok(Self { folder, http: OnceLock::new(), home: OnceLock::new(), trusted, bucket: bucket.map(Arc::new) })
+        let (http, home, pages) = Default::default();
+        Ok(Self { folder, http, home, trusted, pages, bucket: bucket.map(Arc::new) })
     }
 
     fn http(&self) -> &reqwest::Client {
@@ -353,23 +358,34 @@ impl MediaStore {
         self.keep(part, flushed.map(|()| hex::encode(hash.finalize()))).await
     }
 
-    /// The first part of a web page, for its title and picture.
+    /// A web page up to the end of its head, for its title and picture.
     pub async fn page(&self, url: &str) -> Result<(reqwest::Url, String), ApiError> {
         let address: reqwest::Url = url.parse().map_err(|_| bad(format!("\"{url}\" is not a web address.")))?;
         allowed(&address, &self.trusted).map_err(|why| bad(format!("This page cannot be read: {why}.")))?;
         let unread = |_| ApiError::new(422, "PAGE_UNREACHABLE", "The page could not be read.");
-        let ask = self.http().get(address).timeout(Duration::from_secs(8)).header("user-agent", "Wigwag link preview");
+        // YouTube, Shopee, X and TikTok describe a page only to programs they know. A preview for WhatsApp is one.
+        let ask = self.http().get(address).header("user-agent", "WhatsApp/2.23.20.0 Wigwag");
         let answer = ask.send().await.and_then(|r| r.error_for_status()).map_err(unread)?;
         let at = answer.url().clone();
         let mut body = answer.bytes_stream();
-        let mut text = Vec::new();
+        let mut text: Vec<u8> = Vec::new();
+        let (mut titled, mut ended) = (false, false);
         while let Some(piece) = body.next().await {
+            let from = text.len().saturating_sub(16);
             text.extend_from_slice(&piece.map_err(unread)?);
-            if text.len() > 512 * 1024 {
+            let has = |word: &[u8]| text[from..].windows(word.len()).any(|w| w.eq_ignore_ascii_case(word));
+            (titled, ended) = (titled || has(b"og:title"), ended || has(b"</head"));
+            // Some pages describe themselves only after the head.
+            if (titled && ended) || text.len() > 2 << 20 {
                 break;
             }
         }
-        Ok((at, String::from_utf8_lossy(&text).into_owned()))
+        // An old page that is not UTF-8 is nearly always Latin.
+        let text = String::from_utf8(text).unwrap_or_else(|e| match e.utf8_error().error_len() {
+            None => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            Some(_) => e.as_bytes().iter().map(|b| char::from(*b)).collect(),
+        });
+        Ok((at, text))
     }
 
     /// Brings the file of a request here and fills in its id, place and type.

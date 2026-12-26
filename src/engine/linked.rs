@@ -24,7 +24,7 @@ use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::wacore::version::WA_WEB_VERSION_STR;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::waproto::whatsapp::device_props::PlatformType;
-use whatsapp_rust::{InboundDurabilityHook, Jid, PresencePolicy};
+use whatsapp_rust::{CacheConfig, InboundDurabilityHook, Jid, PresencePolicy};
 use whatsapp_rust_tokio_transport::TokioWebSocketTransportFactory;
 
 use crate::content::Content;
@@ -91,13 +91,33 @@ pub struct Linked {
     http: Arc<dyn HttpClient>,
     /// Set once WhatsApp refused a version. Until then the library reads the current one each day by itself.
     version: Mutex<Option<Version>>,
+    /// Seconds in which a sent message can go out again for a phone that could not open it.
+    resend_for: u64,
 }
+
+/// A phone that was off for days asks for a message again when it is back. WhatsApp itself drops a linked device after
+/// two weeks without its phone.
+const RESEND_FOR: i64 = 14 * 86_400;
 
 impl Linked {
     pub async fn open(path: &Path) -> Result<Self> {
         let path = path.to_str().context("the data folder needs a UTF-8 path")?;
         let db = SqliteDatabase::open(path, SqliteDatabaseConfig::default()).await?;
-        Ok(Self { db, http: Arc::new(UreqHttpClient::new()), version: Mutex::default() })
+        Ok(Self { db, http: Arc::new(UreqHttpClient::new()), version: Mutex::default(), resend_for: RESEND_FOR as u64 })
+    }
+
+    /// Sent messages stay here for a repeat, but never longer than the owner keeps messages.
+    pub fn keeping(mut self, keep: crate::keep::Keep) -> Self {
+        let most = if keep.no_content { Some(crate::keep::SHORT) } else { keep.messages };
+        self.resend_for = most.unwrap_or(RESEND_FOR).min(RESEND_FOR).unsigned_abs();
+        self
+    }
+
+    /// What the library remembers, and for how long.
+    fn memory(&self) -> CacheConfig {
+        let mut memory = CacheConfig::default();
+        memory.sent_message_ttl_secs = self.resend_for;
+        memory
     }
 }
 
@@ -412,6 +432,7 @@ impl Linked {
             builder = builder.with_transport_factory(way);
         }
         let bot = builder
+            .with_cache_config(self.memory())
             .with_http_client_arc(http)
             .with_backend(self.db.store(session))
             .with_inbound_durability_hook(durable)
@@ -488,7 +509,7 @@ impl Link for Session {
             return super::channel::status(&self.client, message, body).await;
         }
         let mut options = SendOptions::default().with_message_id(id);
-        if let Some(seconds) = message.extras.disappearing_seconds {
+        if let Some(seconds) = message.extras.disappearing_seconds.filter(|s| *s > 0) {
             options = options.with_ephemeral_expiration(seconds);
         }
         let request = SendRequest::new(&to, body).with_options(options);
@@ -551,6 +572,17 @@ mod tests {
     #[test]
     fn a_quiet_connection_gives_a_sign_of_life_twice_a_minute() {
         assert!(whatsapp_rust::wacore::protocol::keepalive::KEEP_ALIVE_INTERVAL_MAX.as_secs() <= 30);
+    }
+
+    /// Such a phone asks for the messages it could not open when it is back.
+    #[tokio::test]
+    async fn sent_messages_stay_two_weeks_for_a_phone_that_was_off() {
+        let folder = tempfile::tempdir().unwrap();
+        for (messages, no_content, seconds) in [(0, false, 14 * 86_400), (3, false, 3 * 86_400), (0, true, 600)] {
+            let keep = crate::keep::Keep::days(30, messages, None, no_content);
+            let engine = Linked::open(&folder.path().join("keys.db")).await.unwrap().keeping(keep);
+            assert_eq!(engine.memory().sent_message_ttl_secs, seconds);
+        }
     }
 
     /// The phone goes silent for new messages while a linked device shows itself as online.

@@ -735,7 +735,8 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
         .prepare_cached(
             "SELECT m.id, m.chat, m.content, m.extras, m.reply_to, m.attempts, m.seq, m.raw,
                 coalesce(q.sender, q.chat), q.raw, q.body,
-                m.chat NOT LIKE '%@g.us' AND m.chat NOT LIKE '%@broadcast' AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.device_id = m.device_id AND k.chat = m.chat)
+                m.chat NOT LIKE '%@g.us' AND m.chat NOT LIKE '%@broadcast' AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.device_id = m.device_id AND k.chat = m.chat),
+                (SELECT nullif(disappearing, 0) FROM chats k WHERE k.device_id = m.device_id AND k.chat = m.chat)
              FROM messages m LEFT JOIN messages q ON m.reply_to IS NOT NULL
                 AND q.seq = (SELECT seq FROM messages WHERE device_id = m.device_id AND id = m.reply_to LIMIT 1)
              WHERE m.device_id = ?1 AND m.from_me = 1 AND m.state IN (0, 1) AND m.not_before <= ?2
@@ -746,11 +747,14 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
             let broken = || Content::Other { kind: "broken".into(), text: None };
             let (reply_to, author): (Option<String>, Option<String>) = (r.get(4)?, r.get(8)?);
             let (raw, text) = (r.get(9)?, r.get(10)?);
+            let mut extras: Extras = from_json(r.get(3)?).unwrap_or_default();
+            // As on a phone: what goes out disappears with the rest of the chat, unless the request says otherwise.
+            extras.disappearing_seconds = extras.disappearing_seconds.or(r.get(12)?);
             let out = Outgoing {
                 id: r.get(0)?,
                 chat: r.get(1)?,
                 content: from_json(r.get(2)?).unwrap_or_else(broken),
-                extras: from_json(r.get(3)?).unwrap_or_default(),
+                extras,
                 reply: reply_to.zip(author).map(|(id, author)| Quote { id, author, raw, text }),
                 raw: r.get(7)?,
             };

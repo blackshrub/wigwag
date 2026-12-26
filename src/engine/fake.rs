@@ -387,6 +387,10 @@ impl Link for FakeLink {
             tokio::time::sleep(Duration::from_millis(450)).await;
         }
         let refused = (habit == Habit::IsRefused).then(|| "463".to_owned());
+        if refused.is_some() {
+            let limit = &mut self.world.lock().new_chats;
+            (limit.held_back, limit.held_back_until) = (true, Some(crate::core::now() + 5400));
+        }
         let accepted = refused.is_none();
         if accepted && !self.lively {
             self.sent.lock().push(message.clone());

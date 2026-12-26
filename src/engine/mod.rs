@@ -266,6 +266,10 @@ pub enum Change {
         target: String,
         on: bool,
     },
+    /// Somebody set the disappearing messages of the chat. 0 is off.
+    Timer {
+        seconds: u32,
+    },
     /// Something between WhatsApp programs that people never see.
     Nothing,
 }

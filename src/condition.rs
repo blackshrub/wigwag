@@ -15,7 +15,7 @@ use tokio::time::timeout;
 use crate::content::Content;
 use crate::core::{ApiError, Core, now};
 use crate::engine::{Outgoing, SendFailure};
-use crate::ops::types::Key;
+use crate::ops::types::{Key, NewChatLimit};
 use crate::ops::whatsapp::{Action, DeleteForMe};
 use crate::rules;
 
@@ -71,7 +71,8 @@ pub enum Mood {
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Fact {
-    /// `connection`, `restriction`, `queue`, `messages`, `new_chats`, `answers`, `self_test` or `webhooks`.
+    /// `connection`, `restriction`, `queue`, `messages`, `new_chats`, `whatsapp_limit`, `answers`, `self_test` or
+    /// `webhooks`.
     pub about: &'static str,
     pub state: Mood,
     pub text: String,
@@ -109,6 +110,7 @@ struct Numbers {
     asked: i64,
     answered: i64,
     test: Option<SelfTest>,
+    whatsapp: Option<NewChatLimit>,
     undelivered: i64,
     now: Now,
 }
@@ -290,6 +292,14 @@ fn facts(n: Numbers, limit: Option<i64>) -> Vec<Fact> {
             None,
         ),
     }
+    if let Some((allowed, left)) = n.whatsapp.as_ref().and_then(|w| w.allowed.zip(w.left)) {
+        let few = left * 5 <= allowed || n.whatsapp.as_ref().is_some_and(|w| w.warning.is_some());
+        let text = format!("WhatsApp lets this number start {left} more new chats, of {allowed}.");
+        let next =
+            few.then_some("Wait for the date shown before you write to new people. Chats that exist still work.");
+        let until = n.whatsapp.as_ref().and_then(|w| w.renews_at);
+        add("whatsapp_limit", if few { Attention } else { Good }, text, next, until);
+    }
     if n.asked >= ENOUGH {
         let few = n.answered * 5 < n.asked;
         let back = if n.answered == 1 { "has" } else { "have" };
@@ -336,7 +346,9 @@ impl Core {
         let line = self.line(device)?;
         let own = self.device_settings(device)?.new_chats_per_day.or(self.settings.new_chats_per_day);
         let row = device.to_owned();
+        let whatsapp = self.known_limit(device, &line).await;
         let mut numbers = self.store.read(move |c| read(c, &row)).await?;
+        numbers.whatsapp = whatsapp;
         numbers.now = {
             let away = line.away.lock();
             Now {

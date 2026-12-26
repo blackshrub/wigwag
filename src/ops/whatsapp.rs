@@ -288,6 +288,9 @@ actions! {
         /// Show this number as online or offline. While it is online, its phone stays silent for new messages.
         "profile.presence" Put "/profile/presence" Privacy ProfilePresence { presence: Presence } -> Done;
 
+        /// Ask WhatsApp how many new chats this number may still start, and whether and until when it refuses them.
+        "devices.new_chat_limit" Get "/new-chat-limit" Read DeviceNewChatLimit {} -> NewChatLimit;
+
         // Privacy
         /// Read who can see what of this number.
         "privacy.get" Get "/privacy" Read PrivacyGet {} -> Privacy;

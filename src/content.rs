@@ -232,7 +232,8 @@ macro_rules! kinds {
                 /// Mention everyone in the group without listing them.
                 #[serde(default)]
                 pub mention_all: bool,
-                /// The message disappears after this many seconds: 86400, 604800 or 7776000.
+                /// The message disappears after this many seconds: 86400, 604800 or 7776000. Without this it follows the
+                /// timer of the chat, and 0 lets it stay.
                 #[serde(default)]
                 pub disappearing_seconds: Option<u32>,
                 /// Show the message as forwarded.

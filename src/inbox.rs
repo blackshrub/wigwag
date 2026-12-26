@@ -119,6 +119,12 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
     )?
     // The place of a message without its words was counted when it came.
     .execute(params![device, m.chat, name, m.at, m.from_me, !words])?;
+    // Every message in such a chat says how long it stays, so a timer set before the number was linked is known too.
+    if let Some(seconds) = m.origin.as_ref().and_then(|o| o.expiration)
+        && m.chat != "status@broadcast"
+    {
+        crate::people::set_timer(c, device, &m.chat, seconds)?;
+    }
     if let Content::Unreadable { reason } = &m.content {
         let mut payload = about(c, device, m)?;
         payload.insert("reason".into(), json!(reason));
@@ -253,6 +259,12 @@ fn changed(
             .execute(params![device, target, m.chat, text_of(&finer), m.raw])?;
             None
         }
+        Change::Timer { seconds } => {
+            crate::people::set_timer(c, device, &m.chat, *seconds)?;
+            let payload =
+                json!({ "chat_id": m.chat, "changes": ["disappearing_seconds"], "disappearing_seconds": seconds });
+            Some(("chat.changed", m.id.clone(), payload))
+        }
         Change::Pin { target, on } => {
             tell("message.pinned", target, json!({ "pinned_message_id": target, "pinned": on }))
         }
@@ -284,8 +296,8 @@ fn changed(
 /// A message from before, as if it had always been here. Its number is below all others, so it is listed as older.
 pub(crate) fn remember(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<()> {
     if let Some(change) = &m.change {
-        // Votes are left out: opening them needs the poll, which may come later.
-        if !matches!(change, Change::Vote { .. } | Change::Answer { .. }) {
+        // Votes are left out: opening them needs the poll, which may come later. The chat itself says its timer.
+        if !matches!(change, Change::Vote { .. } | Change::Answer { .. } | Change::Timer { .. }) {
             changed(c, device, m, change, &[])?;
         }
         return Ok(());

@@ -2,8 +2,8 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::LazyLock;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use crate::common::Api;
@@ -259,6 +259,57 @@ async fn a_link_shows_what_its_page_says() {
     let (_, content) = send(&mut api, "link", json!({ "url": "http://127.0.0.1:9/x" })).await;
     let Content::Link { title, .. } = content else { panic!("{content:?}") };
     assert_eq!(title.as_deref(), Some("127.0.0.1:9"));
+}
+
+#[tokio::test]
+async fn a_text_keeps_its_lines_and_a_broken_one_is_explained() {
+    let mut api = Api::linked().await;
+    let (_, content) = send(&mut api, "text", json!({ "text": "One\n\n- *two*\n\t`three`" })).await;
+    assert_eq!(content.text(), Some("One\n\n- *two*\n\t`three`"));
+    let raw = format!("{{\"to\": \"{FRIEND}\", \"text\": \"One\ntwo\"}}");
+    let url = format!("{}/v1/devices/shop/messages/text", api.base);
+    let ask = api.http.post(url).bearer_auth("owner").header("content-type", "application/json").body(raw);
+    let answer: Value = ask.send().await.unwrap().json().await.unwrap();
+    let says = answer["error"]["message"].as_str().unwrap();
+    assert!(says.contains("line 2") && says.contains("A line break inside a text is written as \\n"), "{says}");
+}
+
+/// YouTube, Shopee, X and TikTok describe a page only to programs they know, and some do it late in the page.
+#[tokio::test]
+async fn a_preview_comes_from_shops_that_ask_who_is_there_and_is_read_once() {
+    let mut api = Api::linked().await;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let shop = move |headers: axum::http::HeaderMap| async move {
+        count.fetch_add(1, Ordering::Relaxed);
+        let who = headers["user-agent"].to_str().unwrap().to_owned();
+        let tags = if who.starts_with("WhatsApp/") && who.contains("Wigwag") {
+            "<meta property=\"og:title\" content=\"Caf&#233; mug &#8211; red\"><meta property='og:image' content='/none.jpg'>\
+             <meta name='twitter:image' content='/p.jpg'>"
+        } else {
+            "<title>Log in</title>"
+        };
+        axum::response::Html(format!("<head><script>{}</script>{tags}</head>", "x".repeat(900_000)))
+    };
+    let web = axum::Router::new()
+        .route("/mug", get(shop))
+        .route("/p.jpg", get(|| async { sample("photo.jpg") }))
+        .route("/silent", get(|| async { std::future::pending::<()>().await }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async { axum::serve(socket, web).await });
+    for _ in 0..3 {
+        let (_, content) = send(&mut api, "link", json!({ "url": format!("{site}/mug") })).await;
+        let Content::Link { title, picture, .. } = content else { panic!("{content:?}") };
+        assert_eq!(title.as_deref(), Some("Caf\u{e9} mug \u{2013} red"));
+        assert!(picture.is_some());
+    }
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    // A page that never answers holds a message up for some seconds and no longer.
+    let start = Instant::now();
+    let (_, content) = send(&mut api, "link", json!({ "url": format!("{site}/silent") })).await;
+    assert!(matches!(content, Content::Link { picture: None, .. }), "{content:?}");
+    assert!(start.elapsed() < Duration::from_secs(9), "{:?}", start.elapsed());
 }
 
 #[tokio::test]

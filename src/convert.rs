@@ -22,6 +22,7 @@ use crate::media::{MediaStore, kind_of};
 use crate::ops::types::{Facts, Media};
 
 /// Conversions take whole processor cores, and requests must stay fast while they run.
+static PREVIEWS: Semaphore = Semaphore::const_new(2);
 static WORKERS: LazyLock<Semaphore> =
     LazyLock::new(|| Semaphore::new(std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(1, 4))));
 
@@ -487,7 +488,9 @@ async fn ready(store: &MediaStore, media: &mut Media, want: Want) -> Result<(), 
     let made = match earlier.filter(|made| store.path(&made.id).is_some_and(|p| p.is_file())) {
         Some(made) => made,
         None => {
-            let _turn = WORKERS.acquire().await.map_err(internal)?;
+            // The picture of a link takes a moment, so it never waits for the videos of others.
+            let workers = if want == Want::Preview { &PREVIEWS } else { &WORKERS };
+            let _turn = workers.acquire().await.map_err(internal)?;
             let kind = crate::media::kind(&path).await?.ok_or_else(|| unsupported("a kind of file"))?;
             let made = Job { store, path: &path, kind, id, size }.make(want).await?;
             tokio::fs::write(&note, serde_json::to_vec(&made).map_err(internal)?).await.map_err(internal)?;
@@ -555,8 +558,11 @@ pub async fn prepare(store: &MediaStore, content: &mut Content) -> Result<(), Ap
     Ok(())
 }
 
-pub async fn preview_picture(store: &MediaStore, url: String) -> Result<Media, ApiError> {
+/// The picture has until `end` to arrive. Making it small is our own work and has its own time.
+pub async fn preview_picture(store: &MediaStore, url: String, end: tokio::time::Instant) -> Result<Media, ApiError> {
+    let late = |_| ApiError::new(422, "MEDIA_UNREACHABLE", "The picture did not come in time.");
     let mut media = Media { url: Some(url), ..Media::default() };
+    tokio::time::timeout_at(end, store.fill(&mut media)).await.map_err(late)??;
     ready(store, &mut media, Want::Preview).await?;
     Ok(media)
 }

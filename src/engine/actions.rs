@@ -1011,6 +1011,29 @@ pub async fn run(client: &Arc<Client>, action: Action) -> Answer {
             let link = client.voip().create_call_link(media).await.map_err(failed)?;
             answer(t::Link { link: link.url() })
         }),
+        A::DeviceNewChatLimit(_) => Box::pin(async move {
+            let ask = client.mex();
+            let (cap, lock) = tokio::join!(ask.fetch_new_chat_message_capping_info(), ask.fetch_reachout_timelock());
+            let (cap, lock) = (cap.map_err(failed)?, lock.map_err(failed)?);
+            let warning = match cap.capping_status {
+                Some(CappingStatus::FirstWarning) => Some(t::NewChatWarning::First),
+                Some(CappingStatus::SecondWarning) => Some(t::NewChatWarning::Second),
+                Some(CappingStatus::Capped) => Some(t::NewChatWarning::UsedUp),
+                _ => None,
+            };
+            let held_back = lock.is_active.unwrap_or(false);
+            answer(t::NewChatLimit {
+                counted: cap.total_quota.is_some_and(|n| n > 0),
+                allowed: cap.total_quota.filter(|n| *n > 0),
+                used: cap.used_quota.filter(|_| cap.total_quota.is_some_and(|n| n > 0)),
+                left: cap.remaining_quota().filter(|_| cap.total_quota.is_some_and(|n| n > 0)),
+                renews_at: cap.cycle_end_timestamp.filter(|at| *at > 0),
+                warning,
+                held_back,
+                held_back_until: lock.time_enforcement_ends.and_then(|at| at.parse().ok()).filter(|_| held_back),
+                held_back_reason: lock.enforcement_type.map(|why| why.to_string()).filter(|_| held_back),
+            })
+        }),
         A::PrivacyGet(_) => Box::pin(async move {
             let now = client.fetch_privacy_settings().await.map_err(failed)?;
             let read = |setting| {

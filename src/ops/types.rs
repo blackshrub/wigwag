@@ -395,6 +395,33 @@ pub enum PrivacyValue {
     On,
 }
 
+/// How WhatsApp itself limits the new chats of a number. Chats that exist are never part of it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct NewChatLimit {
+    /// WhatsApp counts the new chats of this number. Many numbers have no such limit.
+    pub counted: bool,
+    /// New chats allowed until `renews_at`.
+    pub allowed: Option<u64>,
+    pub used: Option<u64>,
+    pub left: Option<u64>,
+    pub renews_at: Option<i64>,
+    /// How far WhatsApp went with its warnings.
+    pub warning: Option<NewChatWarning>,
+    /// WhatsApp refuses new chats of this number right now.
+    pub held_back: bool,
+    pub held_back_until: Option<i64>,
+    /// The word WhatsApp uses for the reason.
+    pub held_back_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NewChatWarning {
+    First,
+    Second,
+    UsedUp,
+}
+
 /// Nothing where WhatsApp did not name the setting.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Privacy {

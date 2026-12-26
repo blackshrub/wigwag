@@ -22,8 +22,8 @@ use crate::engine::{Engine, Inbound, Link, LinkEvent, Passkey, Proxy, Reach, Sin
 use crate::guard;
 use crate::health::{Counts, Health};
 use crate::media::MediaStore;
-use crate::ops::types::Presence;
-use crate::ops::whatsapp::{Act, Action};
+use crate::ops::types::{NewChatLimit, Presence};
+use crate::ops::whatsapp::{Act, Action, DeviceNewChatLimit};
 use crate::outbox::{ACCEPTED, DELIVERED, READ, run_queue};
 pub use crate::outbox::{Message, NewMessage};
 use crate::people::{self, Echo};
@@ -191,6 +191,8 @@ pub(crate) struct Line {
     pub(crate) test: Mutex<Option<(String, oneshot::Sender<Option<String>>)>>,
     /// One test at a time.
     pub(crate) testing: Arc<tokio::sync::Mutex<()>>,
+    /// What WhatsApp last said about new chats, and when it was asked.
+    pub(crate) new_chats: Mutex<(i64, Option<NewChatLimit>)>,
 }
 
 impl Line {
@@ -386,6 +388,7 @@ impl Core {
             faults: Mutex::default(),
             test: Mutex::default(),
             testing: Arc::default(),
+            new_chats: Mutex::default(),
         });
         self.lines.write().insert(id.into(), line.clone());
         guard::lasting((self.me.clone(), id.to_owned(), Arc::downgrade(&line)), run_queue);
@@ -454,7 +457,51 @@ impl Core {
                 self.keep_settings(device, &DeviceSettings { show_online, ..own }).await?;
             }
         }
+        if name == "devices.new_chat_limit" {
+            self.heard_limit(device, serde_json::from_value(answer.clone()).map_err(anyhow::Error::from)?).await?;
+        }
+        // A group that was made with a timer, or that had one before this number came in.
+        if let (Some(group), Some(seconds)) =
+            (answer["id"].as_str(), answer["settings"]["disappearing_seconds"].as_u64())
+            && group.ends_with("@g.us")
+        {
+            self.apply_echo(device, Echo::Timer(group.to_owned(), seconds.try_into().unwrap_or_default())).await?;
+        }
         serde_json::from_value(answer).map_err(|e| anyhow::Error::from(e).context(name).into())
+    }
+
+    /// WhatsApp's own word about new chats counts more than what a refused message made us think.
+    async fn heard_limit(&self, device: &str, limit: NewChatLimit) -> Result<()> {
+        *self.line(device).map_err(|e| anyhow::anyhow!(e.message))?.new_chats.lock() = (now(), Some(limit.clone()));
+        let row = device.to_owned();
+        let sql = "SELECT restricted_until, restricted_reason FROM devices WHERE id = ?1";
+        let (until, why): (Option<i64>, Option<String>) =
+            self.store.read(move |c| c.query_row(sql, [row], |r| Ok((r.get(0)?, r.get(1)?)))).await?;
+        let banned = why.as_deref().is_some_and(|w| w.starts_with("temporary ban"));
+        let known = until.filter(|at| *at > now());
+        match limit.held_back_until.filter(|_| limit.held_back) {
+            _ if banned => Ok(()),
+            Some(at) if known != Some(at) => {
+                self.restrict(device, Some(at), limit.held_back_reason.or(Some("REACHOUT_TIMELOCK".into()))).await
+            }
+            // Right after a refusal the refusal counts, or a blast would run into one after the other.
+            None if !limit.held_back
+                && known.is_some_and(|at| why.as_deref() != Some("463") || at - now() < PROBE_AFTER - 600) =>
+            {
+                self.restrict(device, None, None).await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Asks again when the last answer is an hour old, as WhatsApp Web does, and never waits long for it.
+    pub(crate) async fn known_limit(&self, device: &str, line: &Line) -> Option<NewChatLimit> {
+        let asked = line.new_chats.lock().0;
+        if self.is_online(device) && now() - asked > 3600 {
+            line.new_chats.lock().0 = now();
+            let _ = timeout(Duration::from_secs(2), self.act(device, DeviceNewChatLimit {})).await;
+        }
+        line.new_chats.lock().1.clone()
     }
 
     /// Nothing happens to a device that is connected or stopped.
@@ -910,9 +957,17 @@ impl Core {
                 // First the number, so whoever sees the message fail also sees why.
                 self.restrict(device, None, Some("463".into())).await?;
                 self.fail(device, &id, "WA_REACHOUT_TIMELOCK", reason).await?;
+                // WhatsApp knows when it ends.
+                let (core, device) = (self.arc(), device.to_owned());
+                tokio::spawn(async move { core.act(&device, DeviceNewChatLimit {}).await });
             }
             LinkEvent::Ack { id, refused: Some(code) } => {
-                self.fail(device, &id, "WA_REFUSED", &format!("WhatsApp refused the message with code {code}."))
+                let why = match code.as_str() {
+                    "403" => ": this number may not write in this chat",
+                    "479" => ": it does not take a message of this form",
+                    _ => "",
+                };
+                self.fail(device, &id, "WA_REFUSED", &format!("WhatsApp refused the message with code {code}{why}."))
                     .await?;
             }
             LinkEvent::Receipt { ids, chat, from, lid, read, at } => {
@@ -954,8 +1009,14 @@ impl Core {
                 }
                 self.device_event(device, "chat_presence", data).await?;
             }
-            LinkEvent::Group { event, data }
-            | LinkEvent::Channel { event, data }
+            LinkEvent::Group { event, data } => {
+                let timer = data["disappearing_timer"].as_u64().and_then(|s| u32::try_from(s).ok());
+                if let (Some(seconds), Some(chat)) = (timer, data["chat_id"].as_str()) {
+                    self.apply_echo(device, Echo::Timer(chat.to_owned(), seconds)).await?;
+                }
+                self.device_event(device, event, data).await?;
+            }
+            LinkEvent::Channel { event, data }
             | LinkEvent::Person { event, data }
             | LinkEvent::Label { event, data } => {
                 self.device_event(device, event, data).await?;

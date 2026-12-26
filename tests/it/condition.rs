@@ -8,12 +8,25 @@ use serde_json::{Value, json};
 use wigwag::core::now;
 use wigwag::engine::LinkEvent;
 use wigwag::engine::fake::Fake;
+use wigwag::ops::types::{NewChatLimit, NewChatWarning};
 
 use crate::common::Api;
 use crate::content::{received, words};
+use crate::people;
 
 fn about<'a>(health: &'a Value, what: &str) -> &'a Value {
     health["facts"].as_array().unwrap().iter().find(|f| f["about"] == what).unwrap_or(&Value::Null)
+}
+
+/// Waits until an event was told this many times.
+async fn until_told(api: &mut Api, event: &str, times: usize) {
+    for _ in 0..300 {
+        if people::told(api, event).await.len() >= times {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{event} was not told {times} times");
 }
 
 /// Answers have a second to come instead of thirty.
@@ -62,6 +75,30 @@ async fn a_number_says_how_it_is_doing() {
     assert_eq!(about(&health, "answers")["state"], "attention");
     assert!(says("messages").starts_with("12 messages sent in the last day, 1 failed. Mostly: WhatsApp is not"));
     assert_eq!(says("new_chats"), "12 of 20 new chats used today.");
+
+    // WhatsApp says itself until when, and that counts more than our guess of an hour.
+    until_told(&mut api, "device.reachout_timelock", 2).await;
+    let limit = api.call("devices.new_chat_limit", json!({})).await;
+    let health = api.call("devices.health", json!({})).await;
+    assert_eq!((&limit["held_back"], &limit["held_back_until"]), (&json!(true), &about(&health, "restriction")["at"]));
+    // Another account has a number of new chats, and WhatsApp has warned about it.
+    {
+        let known = &mut api.whatsapp.world.lock().new_chats;
+        *known = NewChatLimit {
+            counted: true,
+            allowed: Some(100),
+            used: Some(88),
+            left: Some(12),
+            renews_at: Some(now() + 86_400),
+            warning: Some(NewChatWarning::First),
+            ..NewChatLimit::default()
+        };
+    }
+    api.call("devices.new_chat_limit", json!({})).await;
+    let health = api.call("devices.health", json!({})).await;
+    let fact = about(&health, "whatsapp_limit");
+    assert_eq!(fact["text"], "WhatsApp lets this number start 12 more new chats, of 100.", "{health}");
+    assert_eq!((&fact["state"], about(&health, "restriction")), (&json!("attention"), &Value::Null));
 
     // The phone removes this device.
     let out = LinkEvent::LoggedOut { reason: "logged out from another device".into(), code: 401, on_connect: false };

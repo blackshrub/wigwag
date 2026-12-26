@@ -23,6 +23,7 @@ pub struct World {
     blocked: BTreeMap<String, u64>,
     pub pictures: BTreeMap<String, String>,
     privacy: Privacy,
+    pub new_chats: NewChatLimit,
     business: Business,
     /// The calls this number declined.
     pub declined: Vec<String>,
@@ -153,6 +154,7 @@ impl World {
             A::GroupCreate(a) => {
                 let mut group = self.create(me, a.name, a.description, &a.participants, false);
                 group.community = a.community.map(|c| c.0);
+                group.settings.get_or_insert_default().disappearing_seconds = a.disappearing_seconds;
                 self.groups.insert(group.id.clone(), group.clone());
                 return answer(group);
             }
@@ -486,6 +488,7 @@ impl World {
                 Ok(DONE)
             }
 
+            A::DeviceNewChatLimit(_) => return answer(&self.new_chats),
             A::PrivacyGet(_) => return answer(&self.privacy),
             A::PrivacyChange(a) => {
                 let (p, value) = (&mut self.privacy, Some(a.value));

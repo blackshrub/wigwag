@@ -5,7 +5,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use wigwag::content::Content;
 use wigwag::core::now;
-use wigwag::engine::{CallNews, ChatChange, Known, LinkEvent, Passkey, Past, PastChat};
+use wigwag::engine::{CallNews, Change, ChatChange, Known, LinkEvent, Passkey, Past, PastChat};
+
+use wigwag::ops::types::Origin;
 
 use crate::common::Api;
 use crate::content::{received, words};
@@ -143,6 +145,7 @@ pub async fn every_operation(api: &mut Api) {
 
     api.call("privacy.change", json!({ "setting": "last_seen", "value": "nobody" })).await;
     assert_eq!(api.call("privacy.get", json!({})).await["last_seen"], "nobody");
+    assert_eq!(api.call("devices.new_chat_limit", json!({})).await["held_back"], false);
     api.call("business.change", json!({ "email": "hi@example.com" })).await;
     let me = api.call("devices.get", json!({})).await["jid"].clone();
     assert_eq!(api.call("business.get", json!({ "business": me })).await["email"], "hi@example.com");
@@ -353,4 +356,45 @@ async fn a_channel_takes_files() {
     let file = json!({ "to": "120363111@newsletter", "file": { "base64": PNG }, "wait_seconds": 5 });
     let sent = api.call("messages.send_image", file).await;
     assert_ne!(sent["state"], "failed", "{sent}");
+}
+
+#[tokio::test]
+async fn what_goes_out_follows_the_timer_of_the_chat() {
+    let mut api = Api::linked().await;
+    let timer = async |api: &Api, id: &str, seconds| {
+        let mut m = received(id, words(""), Some(Change::Timer { seconds }));
+        (m.chat, m.sender) = (FRIEND_JID.into(), FRIEND_JID.into());
+        api.whatsapp.deliver("shop", m).await.unwrap();
+    };
+    let sent = async |api: &mut Api, to: &str, more: Value| {
+        let mut body = json!({ "to": to, "text": "Hello", "wait_seconds": 5 });
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let id = api.call("messages.send_text", body).await["id"].clone();
+        let all = api.whatsapp.sent.lock();
+        all.iter().find(|m| id == m.id.as_str()).expect("it went out").extras.disappearing_seconds
+    };
+    // The phone turned it on, and says so in an event.
+    timer(&api, "T1", 604_800).await;
+    let news = told(&mut api, "chat.changed").await;
+    assert_eq!((&news[0]["chat_id"], &news[0]["disappearing_seconds"]), (&json!(FRIEND_JID), &json!(604_800)));
+    assert_eq!(sent(&mut api, FRIEND, json!({})).await, Some(604_800));
+    // One message may differ.
+    assert_eq!(sent(&mut api, FRIEND, json!({ "disappearing_seconds": 86_400 })).await, Some(86_400));
+    assert_eq!(sent(&mut api, FRIEND, json!({ "disappearing_seconds": 0 })).await, Some(0));
+    timer(&api, "T2", 0).await;
+    assert_eq!(sent(&mut api, FRIEND, json!({})).await, None);
+
+    // A timer from before the number was linked comes with the messages of the chat.
+    let mut m = received("A", words("hi"), None);
+    (m.chat, m.sender) = ("6281200000011@s.whatsapp.net".into(), "6281200000011@s.whatsapp.net".into());
+    m.origin = Some(Origin { expiration: Some(86_400), ..Origin::default() });
+    api.whatsapp.deliver("shop", m).await.unwrap();
+    assert_eq!(sent(&mut api, "6281200000011", json!({})).await, Some(86_400));
+
+    // A group has its timer from its start, or from a change.
+    let made = json!({ "name": "Crew", "participants": [FRIEND], "disappearing_seconds": 86_400 });
+    let group = api.call("groups.create", made).await["id"].as_str().unwrap().to_owned();
+    assert_eq!(sent(&mut api, &group, json!({})).await, Some(86_400));
+    api.call("groups.settings", json!({ "group": group, "disappearing_seconds": 0 })).await;
+    assert_eq!(sent(&mut api, &group, json!({})).await, None);
 }

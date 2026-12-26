@@ -14,6 +14,7 @@ const TITLES: Record<string, string> = {
   queue: 'Waiting to go out',
   messages: 'Last 24 hours',
   new_chats: 'New people',
+  whatsapp_limit: 'WhatsApp’s limit',
   answers: 'Answers',
   self_test: 'Test',
   webhooks: 'Webhooks',
@@ -32,7 +33,11 @@ export const Health = (p: { device: string; linked: boolean }) => {
   );
   /** The fact that decides comes first, in words somebody can act on. */
   const worst = () => list.all.find((f) => f.state === 'stopped') ?? list.all.find((f) => f.state === 'attention');
-  const says = (f: Fact) => (f.about === 'restriction' && f.at ? `${f.text} It ends ${inText(f.at)}.` : f.text);
+  const says = (f: Fact) => {
+    if (!f.at) return f.text;
+    if (f.about === 'restriction') return `${f.text} It ends ${inText(f.at)}.`;
+    return f.about === 'whatsapp_limit' ? `${f.text} They renew ${inText(f.at)}.` : f.text;
+  };
   const test = async () => {
     const said = await ask('POST /devices/{device}/test', { device: p.device });
     if (said.ok) tell(`WhatsApp took the message in ${said.took_ms} ms.`);

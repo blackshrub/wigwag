@@ -252,7 +252,7 @@ async fn body(core: &Core, request: Request) -> Result<Map<String, Value>, ApiEr
         pairs.into_iter().for_each(|(name, value)| put(&mut fields, name, value.into()));
         return Ok(fields);
     }
-    match serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))? {
+    match serde_json::from_slice(&bytes).map_err(|e| invalid(crate::ops::json_fault(&e)))? {
         Value::Object(object) => Ok(object),
         Value::Null => Ok(fields),
         _ => Err(invalid("the body must be a JSON object".into())),

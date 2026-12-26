@@ -194,6 +194,7 @@ pub(crate) fn echo(action: &Action) -> Option<Echo> {
         Action::ChatClear(a) => chat(&a.chat, ChatChange::Cleared),
         Action::ChatDelete(a) => chat(&a.chat, ChatChange::Deleted),
         Action::ChatDisappearing(a) => Some(Echo::Timer(a.chat.0.clone(), a.seconds)),
+        Action::GroupSettings(a) => a.disappearing_seconds.map(|seconds| Echo::Timer(a.group.0.clone(), seconds)),
         Action::ContactSave(a) => {
             Some(Echo::Person(Known { id: a.contact.0.clone(), saved_name: Some(a.name.clone()), ..Known::default() }))
         }
@@ -212,6 +213,13 @@ pub(crate) fn number(id: &str) -> String {
 pub(crate) fn words(query: &str) -> String {
     let word = |w: &str| format!("\"{}\"*", w.replace('"', "\"\""));
     query.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// How long messages of this chat stay. What goes out follows it, as on a phone.
+pub(crate) fn set_timer(c: &Connection, device: &str, chat: &str, seconds: u32) -> rusqlite::Result<()> {
+    let sql = "INSERT INTO chats (device_id, chat, disappearing) VALUES (?1, ?2, ?3)
+        ON CONFLICT DO UPDATE SET disappearing = ?3 WHERE disappearing IS NOT ?3";
+    c.prepare_cached(sql)?.execute(params![device, chat, seconds]).map(drop)
 }
 
 impl Core {
@@ -242,13 +250,7 @@ impl Core {
         self.store
             .write(move |c| match &echo {
                 Echo::Chat(chat, change) => set_chat(c, &device, chat, change),
-                Echo::Timer(chat, seconds) => c
-                    .execute(
-                        "INSERT INTO chats (device_id, chat, disappearing) VALUES (?1, ?2, ?3)
-                         ON CONFLICT DO UPDATE SET disappearing = ?3",
-                        params![device, chat, seconds],
-                    )
-                    .map(drop),
+                Echo::Timer(chat, seconds) => set_timer(c, &device, chat, *seconds),
                 Echo::Person(known) => learn(c, &device, known),
                 Echo::Label(..) => Ok(()),
             })
