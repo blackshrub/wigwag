@@ -100,6 +100,32 @@ async fn a_crash_before_the_answer_loses_nothing_and_repeats_the_same_id() {
 }
 
 #[tokio::test]
+async fn twenty_crashes_in_a_row_lose_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = Arc::new(Fake::default());
+    first.lose_answers.store(true, Ordering::Relaxed);
+    let core = open(&dir, first.clone(), settings()).await;
+    linked(&core).await;
+    let mut ids = Vec::new();
+    for n in 0..20 {
+        ids.push(core.send(to(&format!("62812000{n:05}"), "hello")).await.unwrap().id);
+    }
+    until(|| async { first.seen.lock().len() == 20 }).await;
+    drop(core);
+    for crash in 2..=20 {
+        let next = Arc::new(Fake::remembering(&first));
+        next.lose_answers.store(true, Ordering::Relaxed);
+        let _core = open(&dir, next, settings()).await;
+        until(|| async { first.seen.lock().values().all(|n| *n >= crash) }).await;
+    }
+    let core = open(&dir, Arc::new(Fake::remembering(&first)), settings()).await;
+    for id in &ids {
+        until(|| async { matches!(state(&core, id).await, "accepted" | "delivered" | "read") }).await;
+    }
+    assert_eq!(first.seen.lock().len(), 20, "every try reuses the message id");
+}
+
+#[tokio::test]
 async fn a_refused_version_is_renewed_and_the_device_comes_back_by_itself() {
     let dir = tempfile::tempdir().unwrap();
     let engine = Arc::new(Fake::default());

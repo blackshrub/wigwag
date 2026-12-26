@@ -814,10 +814,15 @@ impl Core {
                             params![row, jid_, name_, now()],
                         )?;
                         c.execute("INSERT OR REPLACE INTO device_numbers (device_id, jid) VALUES (?1, ?2)", [&row, &jid_])?;
-                        // Handed over before the connection dropped, never answered: send the same id again now.
+                        // Handed over before the connection dropped, never answered: send the same id again now. The lost
+                        // connection is not the message's fault, so that try does not count. One stays, since the limits for new
+                        // chats have counted it. After an hour tries count again, so a message that breaks the program itself
+                        // cannot do so for ever.
                         c.execute(
-                            "UPDATE messages SET updated_at = 0 WHERE device_id = ?1 AND from_me = 1 AND state = 1",
-                            [row],
+                            "UPDATE messages SET updated_at = 0,
+                                attempts = iif(created_at > ?2 - 3600, max(attempts - 1, 1), attempts)
+                             WHERE device_id = ?1 AND from_me = 1 AND state = 1",
+                            params![row, now()],
                         )
                     })
                     .await?;
