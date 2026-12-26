@@ -5,46 +5,58 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::core::{Core, Settings};
 use crate::engine::Engine;
-use crate::moves::{self, Old};
+use crate::moves::{self, Address, Old, Place, counted};
 use crate::settings;
 use crate::store::Store;
 
 const HELP: &str = "Moves the numbers of another gateway here, without a new QR code.
 
-  wigwag move [folder] [--dry-run] [--yes] [--untested]
+  wigwag move [folder] [address...] [--dry-run] [--yes] [--untested] [--stopped]
 
-  folder      Where the other gateway keeps its data. Leave it out and Wigwag looks for it,
-              also in Docker.
+  folder      Where the other gateway keeps its data, or the name of its container. Leave it
+              out and Wigwag looks for it, also in Docker.
+  address     A PostgreSQL database it uses: postgres://user:password@host:5432/database
+              Leave it out when the settings in the folder name it. Without a password in it,
+              Wigwag takes the one in PGPASSWORD.
   --dry-run   Show what would come along and change nothing.
   --yes       Do not ask.
   --untested  Move also when the other gateway is newer than Wigwag was tested with, or when
               no key of a number can be read.
+  --stopped   The old gateway is stopped, and whoever still uses its database is another
+              program.
 
-The old folder is only read. It reads GOWA and WuzAPI with SQLite today, and others follow.";
+What the old gateway keeps is only read. It moves GOWA, WuzAPI and Evolution Go, with SQLite
+and with PostgreSQL.";
 
-/// Finds the other gateway: the named folder, else one in Docker, else one near this folder.
-fn find(named: Option<&str>, scratch: &Path) -> Result<Old> {
-    if let Some(folder) = named {
-        return moves::read(Path::new(folder), scratch);
+/// Finds the other gateway: the named places, else one in Docker, else one near this folder.
+fn find(named: &[&str], scratch: &Path) -> Result<Old> {
+    if let [name] = named
+        && !Address::is(name)
+        && !Path::new(name).exists()
+    {
+        let is = |place: &Place| place.container.as_ref().is_some_and(|c| c.0 == *name);
+        let place = moves::containers().into_iter().find(is);
+        return moves::read(
+            place.with_context(|| format!("There is no folder and no gateway in Docker named {name}."))?,
+            scratch,
+        );
+    }
+    if !named.is_empty() {
+        return moves::read(Place::named(named)?, scratch);
     }
     let mut found = moves::containers();
     if found.len() > 1 {
-        let list: Vec<_> =
-            found.iter().map(|c| format!("  wigwag move {}   ({})", c.folder.display(), c.name)).collect();
+        let name = |place: &Place| place.container.as_ref().map(|c| c.0.clone()).unwrap_or_default();
+        // An address on the command line would show its password, so a container is chosen by its name.
+        let list: Vec<_> = found.iter().map(|c| format!("  wigwag move {}   ({c})", name(c))).collect();
         bail!("There is more than one gateway in Docker. Choose one:\n{}", list.join("\n"));
     }
-    if let Some(container) = found.pop() {
-        let mut old = moves::read(&container.folder, scratch)?;
-        // The settings of a container come from its environment and not from a file.
-        if !container.env.is_empty() {
-            (old.settings, old.left) = moves::settings(&container.env);
-        }
-        old.container = Some((container.name, container.running));
-        return Ok(old);
+    if let Some(place) = found.pop() {
+        return moves::read(place, scratch);
     }
     let near = [
         ".",
@@ -55,13 +67,13 @@ fn find(named: Option<&str>, scratch: &Path) -> Result<Old> {
         "../go-whatsapp-web-multidevice",
         "wuzapi",
         "../wuzapi",
+        "evolution-go",
+        "../evolution-go",
     ];
-    for folder in near {
-        if let Ok(old) = moves::read(Path::new(folder), scratch) {
-            return Ok(old);
-        }
+    match near.iter().find_map(|folder| Place::near(Path::new(folder))) {
+        Some(place) => moves::read(place, scratch),
+        None => bail!("Wigwag found no other gateway here. Name its folder: wigwag move /path/to/gowa"),
     }
-    bail!("Wigwag found no other gateway here. Name its folder: wigwag move /path/to/gowa")
 }
 
 fn grouped(n: usize) -> String {
@@ -71,7 +83,7 @@ fn grouped(n: usize) -> String {
 }
 
 fn show(old: &Old, out: &mut impl Write) -> Result<()> {
-    writeln!(out, "Found {} in {}\n", old.name, old.folder.display())?;
+    writeln!(out, "Found {} in {}\n", old.name, old.place)?;
     writeln!(out, "  {:<16} {:<20} {:>7} {:>10}  Without a new QR code", "Number", "Name", "Chats", "Messages")?;
     for n in &old.numbers {
         let (chats, messages) = (grouped(n.past.chats.len()), grouped(n.past.messages.len()));
@@ -107,6 +119,10 @@ fn show(old: &Old, out: &mut impl Write) -> Result<()> {
     if let Some((_, listen)) = has("WIGWAG_LISTEN") {
         along.push(format!("the address {listen}"));
     }
+    let plans = old.numbers.iter().map(|n| n.plans.len()).sum();
+    if plans > 0 {
+        along.push(counted(plans, "text message") + " for later");
+    }
     if !along.is_empty() {
         writeln!(out, "\nAlso comes along: {}.", along.join(", "))?;
     }
@@ -116,7 +132,7 @@ fn show(old: &Old, out: &mut impl Write) -> Result<()> {
     }
     writeln!(
         out,
-        "\nThe old folder stays as it is. After the move its link is used up, so going back needs a QR code."
+        "\nThe old gateway keeps everything. After the move its link is used up, so going back needs a QR code."
     )?;
     let doubts = old.doubts();
     if !doubts.is_empty() {
@@ -127,10 +143,6 @@ fn show(old: &Old, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-fn counted(n: usize, what: &str) -> String {
-    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
-}
-
 /// `wigwag move`. `engine` holds the sessions of this gateway.
 pub async fn moving(args: &[String], data: &Path, engine: Arc<dyn Engine>, settings: Settings) -> Result<()> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -138,25 +150,33 @@ pub async fn moving(args: &[String], data: &Path, engine: Arc<dyn Engine>, setti
         return Ok(());
     }
     let flag = |name: &str| args.iter().any(|a| a == name);
-    let named = args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
-    let old = find(named, data)?;
+    let named: Vec<&str> = args.iter().filter(|a| !a.starts_with('-')).map(String::as_str).collect();
+    let old = find(&named, data)?;
     let mut out = std::io::stdout();
     show(&old, &mut out)?;
     if old.numbers.is_empty() {
         println!("\nNo number is linked there, so there is nothing to move.");
         return Ok(());
     }
-    let container = old.container.as_ref();
-    let runs = container.is_some_and(|c| c.1) || moves::in_use(&old.folder) == Some(true);
-    if runs {
+    let container = old.place.container.as_ref();
+    let open = old.place.folder.as_deref().and_then(moves::in_use) == Some(true);
+    let busy = !old.busy.is_empty() && !flag("--stopped");
+    if container.is_some_and(|c| c.1) || open || busy {
         let how =
             container.map_or_else(|| "Stop its program or service.".into(), |c| format!("Run: docker stop {}", c.0));
         let why = format!("{} still runs. WhatsApp ends a link that two programs use at once.", old.name);
         println!("\n{why}\n{how}\nThen run this command again.");
+        if busy {
+            println!("\nOpen connections to {}", old.busy.join("\nOpen connections to "));
+            println!("If they belong to another program, stop {} and add --stopped.", old.name);
+        }
         if flag("--dry-run") {
             return Ok(());
         }
         bail!("nothing was moved");
+    }
+    if container.is_none() && !old.place.servers.is_empty() {
+        println!("\nA database does not always tell whether {} still runs. Stop it before you go on.", old.name);
     }
     if flag("--dry-run") {
         return Ok(());
@@ -204,6 +224,9 @@ pub async fn moving(args: &[String], data: &Path, engine: Arc<dyn Engine>, setti
                 );
                 if state == "moved" {
                     println!("    WhatsApp has not answered yet. Wigwag tries again when it starts.");
+                }
+                if moved.plans > 0 {
+                    println!("    {} for later will be sent from here.", counted(moved.plans, "text message"));
                 }
                 if moved.unreadable > 0 {
                     let records = counted(moved.unreadable, "key record");

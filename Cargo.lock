@@ -4223,6 +4223,7 @@ dependencies = [
  "hmac",
  "image",
  "jiff",
+ "md-5",
  "percent-encoding",
  "qrcode",
  "rand 0.10.5",

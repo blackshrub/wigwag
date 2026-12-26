@@ -9,9 +9,9 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 - [x] `wigwag move` for GOWA with SQLite: numbers without a new QR code, history, contacts, webhooks, logins
 - [ ] The diary of a moved number in daily use, with every step and what happened
 - [x] `wigwag move` for WuzAPI with SQLite: numbers without a new QR code, history, contacts, webhooks, tokens
-- [ ] `wigwag move` for GOWA with PostgreSQL
-- [ ] `wigwag move` for WuzAPI with PostgreSQL
-- [ ] `wigwag move` for Evolution Go
+- [x] `wigwag move` for GOWA with PostgreSQL, also with its keys in a database of their own, and its text messages for later
+- [x] `wigwag move` for WuzAPI with PostgreSQL
+- [x] `wigwag move` for Evolution Go: numbers without a new QR code, contacts, webhooks, tokens, proxies
 - [ ] Baileys keys: Evolution API, OpenWA and WAHA
 - [ ] One QR code and the rest by itself, for gateways that run a browser
 - [ ] The routes most apps use of OpenWA, Evolution API, WAHA and WuzAPI, with their webhook payloads

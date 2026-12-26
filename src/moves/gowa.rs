@@ -6,15 +6,26 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use rusqlite::Row;
 
-use super::{Copy, Number, Old, know, maybe, signal};
+use super::{Copy, Number, Old, Stores, counted, know, maybe, signal};
+use crate::content::{Content, Extras};
+use crate::core::now;
 use crate::engine::moved::{Earlier, Keys, Peer, Signed, SyncKey, earlier};
 use crate::engine::{Known, Past, PastChat};
+use crate::ops::types::Address;
+use crate::schedule::{Plan, Repeat, zone};
 use crate::webhook::Wish;
 
 pub(super) const NUMBER: &str = "s.whatsapp.net";
 
 /// The newest tables that a test moves: of whatsmeow, and of GOWA's own history.
 pub(super) const TESTED: [i64; 2] = [16, 67];
+
+/// The newest tables of its history on a server, which count by themselves.
+const TESTED_SERVER: i64 = 4;
+
+/// Its own tables, which lie beside the keys when it uses a server.
+pub(super) const TABLES: &[&str] =
+    &["blasts", "chats", "devices", "gowa_schema", "messages", "scheduled_sends", "schema_info"];
 
 /// The databases of GOWA under this folder, or beside a file somebody named.
 pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
@@ -23,36 +34,38 @@ pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
     ["whatsapp.db", "chatstorage.db"].map(|f| home.join(f)).into_iter().filter(|f| f.is_file()).collect()
 }
 
-pub(super) fn read(folder: &Path, scratch: &Path) -> Result<Option<Old>> {
-    let files = files(folder);
-    let Some(keys) = files.first() else { return Ok(None) };
-    let keys = Copy::open(keys, scratch)?;
-    if !keys.has("whatsmeow_device")? {
-        return Ok(None);
-    }
-    let history = files.get(1).map(|f| Copy::open(f, scratch)).transpose()?;
+pub(super) fn read(stores: &Stores, env: &HashMap<String, String>) -> Result<Option<Old>> {
+    let Some(keys) = stores.with("whatsmeow_device") else { return Ok(None) };
+    let history = stores.with("chats");
     let newer = newer(
         "GOWA",
-        [
-            ("the keys", Some(&keys), "whatsmeow_version", "version", TESTED[0]),
-            ("the history", history.as_ref(), "schema_info", "version", TESTED[1]),
+        &[
+            ("the keys", Some(keys), "whatsmeow_version", "version", TESTED[0]),
+            ("the history", history, "schema_info", "version", TESTED[1]),
+            ("the history", history, "gowa_schema", "version", TESTED_SERVER),
         ],
     )?;
-    let numbers = numbers(&keys, history.as_ref()).with_context(|| match newer.is_empty() {
-        true => format!("could not read {}", files[0].display()),
+    let (settings, mut left) = settings(env);
+    let conversations = stores.conversations.as_ref().unwrap_or(keys);
+    let numbers = numbers(keys, conversations, history, &mut left).with_context(|| match newer.is_empty() {
+        true => format!("could not read {}", keys.name),
         false => format!("{} Look for an update of Wigwag", newer.join(" ")),
     })?;
-    let (settings, left) = settings(&env(folder, &files[0]));
-    Ok(Some(Old { name: "GOWA", folder: folder.into(), container: None, numbers, settings, left, newer }))
+    if keys.server && history.is_none() {
+        left.push(
+            "Its history. Until version 10.2 GOWA kept it in storages/chatstorage.db. Name that folder too.".into(),
+        );
+    }
+    Ok(Some(Old { name: "GOWA", numbers, settings, left, newer, ..Old::default() }))
 }
 
 /// What a version is of, its database, table and column, and the newest one we tested.
 pub(super) type Version<'a> = (&'a str, Option<&'a Copy>, &'a str, &'a str, i64);
 
 /// What of these databases is newer than the ones we tested.
-pub(super) fn newer(name: &str, parts: [Version; 2]) -> Result<Vec<String>> {
+pub(super) fn newer(name: &str, parts: &[Version]) -> Result<Vec<String>> {
     let mut new = Vec::new();
-    for (what, db, table, column, tested) in parts {
+    for &(what, db, table, column, tested) in parts {
         let Some(db) = db.filter(|db| db.has(table).unwrap_or_default()) else { continue };
         let found: i64 = db.query_row(&format!("SELECT coalesce(max({column}), 0) FROM {table}"), [], |r| r.get(0))?;
         if found > tested {
@@ -78,16 +91,100 @@ pub(super) fn person(jid: String, hidden: &HashMap<String, String>) -> String {
     }
 }
 
-fn numbers(keys: &Copy, history: Option<&Copy>) -> Result<Vec<Number>> {
+fn numbers(keys: &Copy, conversations: &Copy, history: Option<&Copy>, left: &mut Vec<String>) -> Result<Vec<Number>> {
     let hidden = hidden(keys)?;
-    let all = whatsmeow(keys, &hidden)?.into_iter().enumerate();
-    all.map(|(place, of)| number(of, keys, history, &hidden, place == 0)).collect()
+    let all = whatsmeow(keys, conversations, &hidden)?.into_iter().enumerate();
+    let mut numbers =
+        all.map(|(place, of)| number(of, keys, history, &hidden, place == 0)).collect::<Result<Vec<_>>>()?;
+    let Some(history) = history else { return Ok(numbers) };
+    let mut others = 0;
+    for number in &mut numbers {
+        let waiting = "WHERE device_id = ?1 AND status IN ('active', 'running', 'paused') ORDER BY next_run_at, id";
+        for found in history.all("scheduled_sends", waiting, &number.id, plan)? {
+            match found {
+                Some(plan) => number.plans.push(plan),
+                None => others += 1,
+            }
+        }
+    }
+    if others > 0 {
+        left.push(counted(others, "message") + " for later: paused, an answer or no plain text. Plan it here again.");
+    }
+    let unfinished =
+        history.all("blasts", "WHERE status IN ('queued', 'running', 'paused') AND ?1 = ''", "", |_| Ok(()));
+    let unfinished = unfinished.map_or(0, |all| all.len());
+    if unfinished > 0 {
+        left.push(counted(unfinished, "blast") + " not finished yet.");
+    }
+    Ok(numbers)
+}
+
+/// A text for later. Nothing for a paused one and for other kinds, whose files lie elsewhere.
+fn plan(r: &Row) -> rusqlite::Result<Option<Plan>> {
+    let text = |column| maybe::<String>(r, column).unwrap_or_default();
+    let says: serde_json::Value = serde_json::from_str(&text("payload_json")).unwrap_or_default();
+    let address = |v: &serde_json::Value| crate::core::address(v.as_str()?).ok().map(Address);
+    let (to, message) = (address(&says["phone"]), says["message"].as_str().map(str::to_owned));
+    let kind = r.get::<_, String>("message_type")?;
+    let repeat = match text("recurrence").as_str() {
+        "once" | "" => Some(Repeat::Once),
+        "daily" => Some(Repeat::Daily),
+        "weekly" => Some(Repeat::Weekly),
+        "monthly" => Some(Repeat::Monthly),
+        _ => None,
+    };
+    let (Some(to), Some(text_of), Some(repeat), Ok(clock), Some(next)) =
+        (to, message, repeat, zone(Some(&text("timezone"))), seconds(r, "next_run_at"))
+    else {
+        return Ok(None);
+    };
+    // An answer needs the message it answers, which a plan here cannot name.
+    let answers = says["reply_message_id"].as_str().is_some_and(|id| !id.is_empty());
+    if kind != "text" || answers || text("status") == "paused" {
+        return Ok(None);
+    }
+    // One that came due while the gateway stood still goes out once, and a repeat goes on at its own hour.
+    let first_at = match jiff::Timestamp::from_second(next).map(|t| t.to_zoned_datetime(clock)) {
+        Ok(mut at) if repeat != Repeat::Once => {
+            while at.timestamp().as_second() < now() {
+                let Ok(later) = at.tomorrow() else { return Ok(None) };
+                at = later;
+            }
+            at.timestamp().as_second()
+        }
+        _ => next.max(now()),
+    };
+    let mentions = says["mentions"].as_array().into_iter().flatten().filter_map(address).collect();
+    let limit = maybe::<i64>(r, "occurrence_limit").filter(|n| *n > 0);
+    Ok(Some(Plan {
+        name: Some(text("summary")).filter(|s| !s.is_empty()),
+        to,
+        content: Content::Text { text: text_of, link_preview: true },
+        extras: Extras {
+            mentions,
+            disappearing_seconds: says["duration"].as_u64().map(|d| d as u32).filter(|d| *d > 0),
+            forwarded: says["is_forwarded"].as_bool().unwrap_or_default(),
+            ..Extras::default()
+        },
+        first_at,
+        repeat,
+        timezone: Some(text("timezone")).filter(|t| !t.is_empty()),
+        weekdays: serde_json::from_str(&text("weekdays_json")).unwrap_or_default(),
+        day_of_month: maybe::<i8>(r, "day_of_month").filter(|d| *d > 0),
+        ends_at: seconds(r, "end_at"),
+        most: limit.map(|n| (n - maybe::<i64>(r, "occurrence_count").unwrap_or_default()).max(1)),
+    }))
 }
 
 type Records = Vec<(Peer, Vec<u8>)>;
 
-/// Every linked number in whatsmeow's tables, with whether its phone runs WhatsApp Business.
-pub(super) fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<Vec<(Keys, bool)>> {
+/// Every linked number in whatsmeow's tables, with whether its phone runs WhatsApp Business. `conversations` holds the
+/// keys that change with every message, which GOWA can keep in a database of their own.
+pub(super) fn whatsmeow(
+    db: &Copy,
+    conversations: &Copy,
+    hidden: &HashMap<String, String>,
+) -> Result<Vec<(Keys, bool)>> {
     let mut found = db.all("whatsmeow_device", "WHERE ?1 = ''", "", |r| {
         let fixed = |column| -> rusqlite::Result<[u8; 32]> { r.get(column) };
         let keys = Keys {
@@ -116,7 +213,8 @@ pub(super) fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<V
     for (keys, _) in &mut found {
         let own = keys.jid.clone();
         let peers = |table, rest: &str, value: &'static str| -> Result<(Records, usize)> {
-            let rows = db.all(table, rest, &own, |r| Ok((r.get::<_, String>("their_id")?, r.get(value)?)))?;
+            let rows =
+                conversations.all(table, rest, &own, |r| Ok((r.get::<_, String>("their_id")?, r.get(value)?)))?;
             let all = rows.len();
             let known: Records =
                 rows.into_iter().filter_map(|(id, bytes)| Some((Peer::from_signal(&id)?, bytes))).collect();
@@ -130,7 +228,7 @@ pub(super) fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<V
         for (_, record) in &mut keys.sessions {
             *record = signal::session(record).unwrap_or_else(|_| record.clone());
         }
-        let groups = db.all("whatsmeow_sender_keys", "WHERE our_jid = ?1", &own, |r| {
+        let groups = conversations.all("whatsmeow_sender_keys", "WHERE our_jid = ?1", &own, |r| {
             Ok((r.get("chat_id")?, r.get::<_, String>("sender_id")?, r.get("sender_key")?))
         })?;
         keys.sender_keys = groups
@@ -140,7 +238,7 @@ pub(super) fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<V
                 Some((g, Peer::from_signal(&w)?, signal::group(&k).unwrap_or(k)))
             })
             .collect();
-        keys.pre_keys = db.all("whatsmeow_pre_keys", "WHERE jid = ?1", &own, |r| {
+        keys.pre_keys = conversations.all("whatsmeow_pre_keys", "WHERE jid = ?1", &own, |r| {
             Ok((r.get("key_id")?, r.get("key")?, r.get("uploaded")?))
         })?;
         keys.sync_keys = db.all("whatsmeow_app_state_sync_keys", "WHERE jid = ?1", &own, |r| {
@@ -159,7 +257,7 @@ pub(super) fn whatsmeow(db: &Copy, hidden: &HashMap<String, String>) -> Result<V
                 Ok((r.get("name")?, r.get::<_, i64>("version")? as u64, r.get("index_mac")?, r.get("value_mac")?))
             })?;
         keys.hidden = hidden.iter().map(|(lid, number)| (lid.clone(), number.clone())).collect();
-        keys.secrets = db.all("whatsmeow_message_secrets", "WHERE our_jid = ?1", &own, |r| {
+        keys.secrets = conversations.all("whatsmeow_message_secrets", "WHERE our_jid = ?1", &own, |r| {
             Ok((r.get("chat_jid")?, r.get("sender_jid")?, r.get("message_id")?, r.get("key")?))
         })?;
         keys.tokens = db.all("whatsmeow_privacy_tokens", "WHERE our_jid = ?1", &own, |r| {
@@ -332,31 +430,8 @@ pub(super) fn words(list: Option<String>) -> Vec<String> {
     list.iter().flat_map(|l| l.split(',')).map(|w| w.trim().to_owned()).filter(|w| !w.is_empty()).collect()
 }
 
-/// The settings file of GOWA, which lies in the folder, above its databases or in `src`.
-pub(super) fn env(folder: &Path, database: &Path) -> HashMap<String, String> {
-    let above = database.parent().and_then(Path::parent);
-    let places = [Some(folder.join(".env")), Some(folder.join("src/.env")), above.map(|a| a.join(".env"))];
-    let text = places.into_iter().flatten().find_map(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    pairs(text.lines())
-}
-
-/// `NAME=value` lines, the way a settings file and a container write them.
-pub(super) fn pairs<'a>(lines: impl Iterator<Item = &'a str>) -> HashMap<String, String> {
-    let pair = |line: &str| {
-        let (name, value) = line.trim().trim_start_matches("export ").split_once('=')?;
-        if name.starts_with('#') {
-            return None;
-        }
-        let value = value.trim();
-        let bare = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
-        let bare = bare.or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')));
-        Some((name.trim().to_owned(), bare.unwrap_or(value).to_owned()))
-    };
-    lines.filter_map(pair).collect()
-}
-
 /// What of its settings we have under another name, and what we have not.
-pub fn settings(env: &HashMap<String, String>) -> (Vec<(&'static str, String)>, Vec<String>) {
+fn settings(env: &HashMap<String, String>) -> (Vec<(&'static str, String)>, Vec<String>) {
     let get = |name: &str| env.get(name).filter(|v| !v.trim().is_empty());
     let mut ours = Vec::new();
     for (theirs, name) in [
@@ -380,10 +455,6 @@ pub fn settings(env: &HashMap<String, String>) -> (Vec<(&'static str, String)>, 
     say(on("WHATSAPP_AUTO_MARK_READ"), "Marking messages as read by itself. Turn it on in the settings of the device.");
     say(on("WHATSAPP_AUTO_REJECT_CALL"), "Declining calls by itself. Turn it on in the settings of the device.");
     say(on("CHATWOOT_ENABLED"), "The connection to Chatwoot.");
-    say(
-        env.get("DB_URI").is_some_and(|u| u.starts_with("postgres")),
-        "Numbers in PostgreSQL. Only the files in this folder were read.",
-    );
     (ours, left)
 }
 

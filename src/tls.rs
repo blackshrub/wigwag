@@ -33,6 +33,13 @@ pub fn trusting() -> ClientConfig {
     TRUSTING.clone()
 }
 
+/// Accepts only what these certificates vouch for.
+pub fn trusting_only(certificates: Vec<CertificateDer<'static>>) -> ClientConfig {
+    let mut roots = RootCertStore::empty();
+    roots.add_parsable_certificates(certificates);
+    builder().with_root_certificates(roots).with_no_client_auth()
+}
+
 /// Accepts any certificate. Only for a receiver whose owner asked for it.
 pub fn accepting_anything() -> ClientConfig {
     builder().dangerous().with_custom_certificate_verifier(Arc::new(Anything)).with_no_client_auth()

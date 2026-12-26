@@ -109,14 +109,21 @@ would come along before it changes anything.
 
 | Coming from | Numbers without a new QR code | Your app |
 | --- | --- | --- |
-| GOWA | Today | Change the address. 138 of its 146 paths answer here with the same fields |
-| WuzAPI with SQLite | Today | Tokens and webhook addresses stay. Its requests change to the paths of Wigwag |
-| WuzAPI with PostgreSQL, Evolution Go | Next | Next |
+| GOWA, with SQLite or PostgreSQL | Today | Change the address. 138 of its 146 paths answer here with the same fields |
+| WuzAPI, with SQLite or PostgreSQL | Today | Tokens and webhook addresses stay. Its requests change to the paths of Wigwag |
+| Evolution Go | Today | Tokens and webhook addresses stay. Its requests change to the paths of Wigwag |
 | Evolution API, OpenWA, WAHA | After that, depending on the engine you use | Next |
 
 ```sh
 wigwag move /path/to/gowa/storages --dry-run    # shows what would come along, changes nothing
 wigwag move /path/to/gowa/storages              # then does it
+```
+
+Is the old gateway in PostgreSQL? Name the folder that holds its `.env`, or the database itself. Evolution Go has two, and so
+has GOWA when `DB_KEYS_URI` is set. Wigwag only reads there.
+
+```sh
+PGPASSWORD=... wigwag move postgres://user@localhost:5432/evogo_auth postgres://user@localhost:5432/evogo_users --dry-run
 ```
 
 <details>
@@ -303,7 +310,7 @@ Every line of the comparison with the other gateways is in [docs/comparison.md](
 ## What comes next
 
 - A dashboard with an inbox for people who never see the API
-- `wigwag move` for WuzAPI, Evolution, OpenWA and WAHA
+- `wigwag move` for Evolution API, OpenWA and WAHA
 - Running beside your old gateway for a week, with a report of every difference
 - Important messages through the official Cloud API while a number is restricted
 - Approval by a person before an agent's message goes out

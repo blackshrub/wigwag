@@ -6,16 +6,21 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::gowa::{self, NUMBER, seconds, words};
-use super::{Copy, Number, Old, maybe};
+use super::{Copy, Number, Old, Stores, counted, maybe};
 use crate::engine::moved::{Earlier, earlier};
 use crate::engine::{Past, PastChat};
 use crate::webhook::Wish;
 
 /// The newest migration of its own tables that a test moves.
 const TESTED: i64 = 18;
+
+/// Its own tables, which lie beside the keys when it uses a server.
+pub(super) const TABLES: &[&str] = &["message_history", "migrations", "users"];
 
 /// Its events, with ours that say the same.
 const EVENTS: [(&str, &str); 19] = [
@@ -60,24 +65,16 @@ pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
     ["main.db", "users.db"].map(|f| home.join(f)).into_iter().filter(|f| f.is_file()).collect()
 }
 
-pub(super) fn read(folder: &Path, scratch: &Path) -> Result<Option<Old>> {
-    let files = files(folder);
-    let Some(first) = files.first() else { return Ok(None) };
-    let keys = Copy::open(first, scratch)?;
-    if !keys.has("whatsmeow_device")? {
-        return Ok(None);
-    }
-    // After an update the old `users.db` still lies there, but only `main.db` is current.
-    let older = if keys.has("users")? { None } else { files.get(1) };
-    let older = older.map(|f| Copy::open(f, scratch)).transpose()?;
-    let own = older.as_ref().unwrap_or(&keys);
-    if !own.has("users")? {
+pub(super) fn read(stores: &Stores, env: &HashMap<String, String>) -> Result<Option<Old>> {
+    // After an update the old `users.db` still lies there, but `main.db` comes first and is current.
+    let (Some(keys), Some(own)) = (stores.with("whatsmeow_device"), stores.with("users")) else { return Ok(None) };
+    if !own.has_column("users", "token")? {
         return Ok(None);
     }
     let newer = gowa::newer(
         "WuzAPI",
-        [
-            ("the keys", Some(&keys), "whatsmeow_version", "version", gowa::TESTED[0]),
+        &[
+            ("the keys", Some(keys), "whatsmeow_version", "version", gowa::TESTED[0]),
             ("its users", Some(own), "migrations", "id", TESTED),
         ],
     )?;
@@ -85,14 +82,16 @@ pub(super) fn read(folder: &Path, scratch: &Path) -> Result<Option<Old>> {
         "Its paths and the form of its webhooks. Requests and events use the ones of Wigwag.".to_owned(),
         "The admin token. Wigwag has logins of its own.".to_owned(),
     ];
-    let numbers = numbers(&keys, own, &mut left).with_context(|| match newer.is_empty() {
-        true => format!("could not read {}", first.display()),
-        false => format!("{} Look for an update of Wigwag", newer.join(" ")),
-    })?;
-    let env = gowa::env(folder, first);
+    // On a server it writes some times without a zone, on its own clock.
+    let clock = env.get("TZ").filter(|_| own.server).and_then(|name| TimeZone::get(name).ok());
+    let numbers =
+        numbers(keys, own, clock.unwrap_or(TimeZone::UTC), &mut left).with_context(|| match newer.is_empty() {
+            true => format!("could not read {}", keys.name),
+            false => format!("{} Look for an update of Wigwag", newer.join(" ")),
+        })?;
     let all = env.get("WUZAPI_GLOBAL_WEBHOOK").filter(|url| !url.trim().is_empty());
     let settings = all.map(|url| ("WIGWAG_WEBHOOK", url.clone())).into_iter().collect();
-    Ok(Some(Old { name: "WuzAPI", folder: folder.into(), container: None, numbers, settings, left, newer }))
+    Ok(Some(Old { name: "WuzAPI", numbers, settings, left, newer, ..Old::default() }))
 }
 
 fn users(db: &Copy) -> Result<Vec<User>> {
@@ -112,11 +111,11 @@ fn users(db: &Copy) -> Result<Vec<User>> {
     })
 }
 
-fn numbers(keys: &Copy, own: &Copy, left: &mut Vec<String>) -> Result<Vec<Number>> {
+fn numbers(keys: &Copy, own: &Copy, clock: TimeZone, left: &mut Vec<String>) -> Result<Vec<Number>> {
     let (hidden, mut users) = (gowa::hidden(keys)?, users(own)?);
     let (mut numbers, mut unused, mut special) = (Vec::new(), 0, 0);
     let (mut names, mut tokens) = (HashSet::new(), HashSet::new());
-    for (keys_of, business) in gowa::whatsmeow(keys, &hidden)? {
+    for (keys_of, business) in gowa::whatsmeow(keys, keys, &hidden)? {
         let phone = keys_of.jid.split([':', '@']).next().unwrap_or_default().to_owned();
         let place = users.iter().position(|u| u.jid == keys_of.jid);
         let only = |u: &User| !u.jid.contains(':') && u.jid.split('@').next() == Some(phone.as_str());
@@ -137,7 +136,7 @@ fn numbers(keys: &Copy, own: &Copy, left: &mut Vec<String>) -> Result<Vec<Number
             left.push(format!("The token of {id}, because it is empty or another user has the same."));
         }
         let webhook = user.webhook.clone().map(|url| webhook(url, &user.events, id, left));
-        let (messages, others) = history(own, &user.id, &phone, keys_of.lid.as_deref(), &hidden)?;
+        let (messages, others) = history(own, &user.id, &phone, keys_of.lid.as_deref(), &hidden, &clock)?;
         special += others;
         let mut chats = BTreeMap::new();
         for message in &messages {
@@ -153,13 +152,22 @@ fn numbers(keys: &Copy, own: &Copy, left: &mut Vec<String>) -> Result<Vec<Number
             ..Past::default()
         };
         let id = id.clone();
-        numbers.push(Number { id, keys: keys_of, business, webhook, proxy: user.proxy, past, token, linked_at: None });
+        numbers.push(Number {
+            id,
+            keys: keys_of,
+            business,
+            webhook,
+            proxy: user.proxy,
+            past,
+            token,
+            ..Number::default()
+        });
     }
     if special > 0 {
-        left.push(format!("{special} reactions, contacts, places and unknown messages of its history."));
+        left.push(counted(special, "message") + " of its history: reactions, contacts, places and unknown ones.");
     }
     if unused > 0 {
-        left.push(format!("{unused} linked devices that no user of WuzAPI uses."));
+        left.push(counted(unused, "linked device") + " without a user of WuzAPI.");
     }
     Ok(numbers)
 }
@@ -189,7 +197,12 @@ fn history(
     phone: &str,
     lid: Option<&str>,
     hidden: &HashMap<String, String>,
+    clock: &TimeZone,
 ) -> Result<(Vec<Earlier>, usize)> {
+    let on_its_clock = |at: i64| {
+        let written = Timestamp::from_second(at).ok()?.to_zoned_datetime(TimeZone::UTC).datetime();
+        written.to_zoned_datetime(clock.clone()).ok().map(|t| t.timestamp().as_second())
+    };
     let own = [Some(phone), lid.and_then(|l| l.split([':', '@']).next())];
     let rows = db.all("message_history", "WHERE user_id = ?1 ORDER BY timestamp, id", user, |r| {
         let text = |column| maybe::<String>(r, column).filter(|t| !t.is_empty());
@@ -217,7 +230,7 @@ fn history(
             chat: gowa::person(chat, hidden),
             sender: if from_me { format!("{phone}@{NUMBER}") } else { gowa::person(sender, hidden) },
             from_me,
-            at: seconds(r, "sent_at").or_else(|| seconds(r, "timestamp")).unwrap_or_default(),
+            at: seconds(r, "sent_at").or_else(|| on_its_clock(seconds(r, "timestamp")?)).unwrap_or_default(),
             text: text("text_content"),
             kind: Some(shape),
             file_name: word("fileName"),
@@ -290,7 +303,7 @@ pub(crate) mod tests {
     fn what_wuzapi_keeps_comes_along() {
         for two_files in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let old = super::super::read(&folder(dir.path(), two_files), dir.path()).unwrap();
+            let old = super::super::read(&*folder(dir.path(), two_files), dir.path()).unwrap();
             assert_eq!((old.name, old.doubts()), ("WuzAPI", Vec::new()));
             let ids: Vec<_> = old.numbers.iter().map(|n| (n.id.as_str(), n.phone())).collect();
             assert_eq!(ids, [("shop", "6281100001001"), ("office", "6281100001002")]);
@@ -306,8 +319,8 @@ pub(crate) mod tests {
                 "signs the webhook of shop",
                 "certificate of the webhook of shop",
                 "Presence",
-                "1 reactions",
-                "1 linked devices",
+                "1 message of its history",
+                "1 linked device",
             ] {
                 assert!(said.contains(part), "{part}: {said}");
             }
@@ -320,7 +333,7 @@ pub(crate) mod tests {
         folder(dir.path(), false);
         let db = Copy::open(&dir.path().join("dbdata/main.db"), dir.path()).unwrap();
         let hidden = gowa::hidden(&db).unwrap();
-        let (kept, others) = history(&db, "0a1b", "6281100001001", None, &hidden).unwrap();
+        let (kept, others) = history(&db, "0a1b", "6281100001001", None, &hidden, &TimeZone::UTC).unwrap();
         let texts: Vec<_> = kept.iter().map(|m| (m.id.as_str(), m.text.as_deref().unwrap(), m.from_me)).collect();
         let expected = [
             ("W1", "Are you open at nine?", false),

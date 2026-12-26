@@ -387,7 +387,7 @@ mod tests {
     #[tokio::test]
     async fn keys_of_whatsmeow_open_and_seal_messages_here() {
         let dir = tempfile::tempdir().unwrap();
-        let old = crate::moves::read(&folder(dir.path()), dir.path()).unwrap();
+        let old = crate::moves::read(&*folder(dir.path()), dir.path()).unwrap();
         assert_eq!(old.numbers.len(), 3);
         let engine = Linked::open(&dir.path().join("sessions.db")).await.unwrap();
         let mut stores = Vec::new();
@@ -461,9 +461,48 @@ mod tests {
     async fn keys_of_wuzapi_open_messages_here() {
         for two_files in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let old = crate::moves::read(&crate::moves::wuzapi_folder(dir.path(), two_files), dir.path()).unwrap();
+            let old = crate::moves::read(&*crate::moves::wuzapi_folder(dir.path(), two_files), dir.path()).unwrap();
             let engine = Linked::open(&dir.path().join("sessions.db")).await.unwrap();
             let adopted = engine.adopt(&old.numbers[0].keys).await.unwrap();
+            assert_eq!((adopted.conversations, adopted.unreadable), (1, 0));
+            open_all(&mut hands(engine.db.store(adopted.session)).await, str::to_owned).await;
+        }
+    }
+
+    /// The tables that the three gateways made themselves, with the same made-up numbers in them.
+    /// Runs with a server to fill: WIGWAG_TEST_POSTGRES=postgres://postgres:password@127.0.0.1:5432
+    #[tokio::test]
+    async fn keys_from_postgres_open_messages_here() {
+        let Some(at) = crate::moves::on_a_server() else {
+            println!("skipped: WIGWAG_TEST_POSTGRES names no server");
+            return;
+        };
+        let (gowa, keys) = (at("gowa"), at("gowa-keys"));
+        let (auth, users, wuzapi) = (at("evolution-auth"), at("evolution-users"), at("wuzapi"));
+        let settings = format!("DB_URI={gowa}\nDB_KEYS_URI={keys}\n");
+        let mut cases = vec![
+            ("GOWA", vec![&*gowa, &*keys], 3, (2, 4)),
+            ("GOWA", vec![&*keys, &*gowa], 3, (2, 4)),
+            ("WuzAPI", vec![&*wuzapi], 2, (2, 4)),
+            ("Evolution Go", vec![&*auth, &*users], 2, (1, 0)),
+            ("Evolution Go", vec![&*users, &*auth], 2, (1, 0)),
+        ];
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join(".env"), settings).unwrap();
+        let only_settings = folder.path().to_str().unwrap();
+        cases.push(("GOWA", vec![only_settings], 3, (2, 4)));
+        for (name, named, numbers, past) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let old = crate::moves::read(crate::moves::Place::named(&named).unwrap(), dir.path()).unwrap();
+            assert_eq!((old.name, old.numbers.len(), old.doubts()), (name, numbers, Vec::new()));
+            assert!(old.busy.is_empty(), "{:?}", old.busy);
+            let shop = &old.numbers[0];
+            assert_eq!((shop.past.chats.len(), shop.past.messages.len()), past, "{name}");
+            assert_eq!(shop.plans.len(), usize::from(name == "GOWA"), "{:?}", old.left);
+            assert_eq!(shop.token.is_some(), name != "GOWA");
+            assert!(shop.webhook.is_some(), "{name}");
+            let engine = Linked::open(&dir.path().join("sessions.db")).await.unwrap();
+            let adopted = engine.adopt(&shop.keys).await.unwrap();
             assert_eq!((adopted.conversations, adopted.unreadable), (1, 0));
             open_all(&mut hands(engine.db.store(adopted.session)).await, str::to_owned).await;
         }
@@ -495,7 +534,7 @@ mod tests {
 
     async fn moves(tables: &str) {
         let dir = tempfile::tempdir().unwrap();
-        let old = crate::moves::read(&old_folder(tables, dir.path()), dir.path());
+        let old = crate::moves::read(&*old_folder(tables, dir.path()), dir.path());
         let old = old.unwrap_or_else(|e| panic!("{e:#}"));
         assert_eq!((old.numbers.len(), old.doubts()), (3, Vec::new()));
         let past = |n: usize| (old.numbers[n].past.chats.len(), old.numbers[n].past.messages.len());
@@ -520,7 +559,7 @@ mod tests {
     #[tokio::test]
     async fn the_device_keeps_everything_whatsapp_knows_it_by() {
         let dir = tempfile::tempdir().unwrap();
-        let old = crate::moves::read(&folder(dir.path()), dir.path()).unwrap();
+        let old = crate::moves::read(&*folder(dir.path()), dir.path()).unwrap();
         let engine = Linked::open(&dir.path().join("sessions.db")).await.unwrap();
         let keys = &old.numbers[0].keys;
         let store = engine.db.store(engine.adopt(keys).await.unwrap().session);
