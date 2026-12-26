@@ -1,9 +1,10 @@
 # n8n-nodes-wigwag
 
-WhatsApp in [n8n](https://n8n.io), through your own [Wigwag](https://github.com/blackshrub/wigwag) gateway.
+WhatsApp in [n8n](https://n8n.io), through [Wigwag](https://github.com/blackshrub/wigwag): the only one of nine self-hosted WhatsApp
+gateways that finishes a send after a crash, and the lightest of them.
 
 - **Wigwag** does everything the gateway can: messages, pictures and files, polls, groups, contacts, blasts, schedules, calls and the rest of
-  its 254 operations. It also works as a tool for an AI agent.
+  its 258 operations. It also works as a tool for an AI agent.
 - **Wigwag Trigger** starts a workflow when a message, a reaction, a call or another event comes in. It registers itself at the gateway and
   removes itself when you turn the workflow off. A request without the right signature is refused.
 

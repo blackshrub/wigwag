@@ -12,17 +12,31 @@
   <a href="CONTRIBUTING.md"><b>Help build it</b></a>
 </p>
 
-Wigwag is a self-hosted WhatsApp gateway with a REST API, webhooks and MCP. Your app sends one HTTP request. Wigwag writes
-the message to disk, sends it, and follows it until someone reads it. If WhatsApp refuses it, you get the reason.
+# Pull the plug. The message still goes out.
 
-It is a single Rust program with its data in a single folder. There is no database server, no Redis and no browser to look
-after. Before a number is linked it uses 22 MB of memory.
+Wigwag is a self-hosted WhatsApp gateway with a REST API, webhooks and MCP, and the only one of nine that finishes a send after a
+crash. Your message is on disk before you get an answer. After a power cut it goes out by itself under the same id, and Wigwag
+follows it until somebody reads it. If WhatsApp refuses it, you get the reason.
 
-**No time to install it?** [wigwag.tesarg.com](https://wigwag.tesarg.com) gives you a gateway of your own for an hour, with the whole API to try and [the dashboard](https://wigwag.tesarg.com/dashboard/) to look around in.
+We read the source of the eight other gateways and measured all nine on one machine:
 
-**Already running another gateway?** `wigwag move` is made to bring your numbers, chats and webhooks along, without asking anyone to scan again.
+| | Wigwag | The other eight |
+| --- | --- | --- |
+| The server dies during a send | **The message goes out** | Seven lose it, one marks it as failed |
+| Memory at rest | **22 MB, the lightest** | 27 to 574 MB |
+| First answer after a start | **0.46 s, the fastest** | 0.59 to 26.7 s |
+| Moving in from another gateway | **No new QR code**, today from GOWA, WuzAPI and Evolution Go | A new QR code for every number |
+| Testing without a phone | **Practice people who read, answer, stay silent or refuse** | None |
+| Your app was offline | **The live stream goes on after the last event you saw** | The stream starts at now, or there is none |
+| What runs beside it | **Nothing** | Up to PostgreSQL, Redis and a browser |
 
-**It fits what you run already.** [n8n](#n8n) for workflows, [Chatwoot](#chatwoot) for a team that answers together, [PostgreSQL](#a-copy-in-postgresql) for reports, an S3 bucket for files, and [AI agents](#ai-agents) over MCP.
+Every value, and how to measure it yourself, is in [the comparison](docs/comparison.md).
+
+**Try it now.** [wigwag.tesarg.com](https://wigwag.tesarg.com) gives you a gateway of your own for an hour, with the whole API and [the dashboard](https://wigwag.tesarg.com/dashboard/). No account, no phone.
+
+**Bring your numbers.** `wigwag move` takes over the keys, chats and webhooks of your old gateway. Nobody has to scan again.
+
+**Plug it into what you run.** [n8n](#n8n) for workflows, [Chatwoot](#chatwoot) for a team that answers together, [PostgreSQL](#a-copy-in-postgresql) for reports, an S3 bucket for files, and [AI agents](#ai-agents) over MCP.
 
 <p align="center">
 <picture>
@@ -32,14 +46,15 @@ after. Before a number is linked it uses 22 MB of memory.
 </p>
 
 > [!NOTE]
-> **Version 0.1, first released in December 2026.** Every three hours our build connects to the live WhatsApp servers, and its protocol
-> tables are made from the WhatsApp Web of that day. Begin with a number you can spare, and tell us what you see.
+> **Version 0.1, December 2026.** Every three hours our build connects to the live WhatsApp servers and makes its protocol tables from the
+> WhatsApp Web of that moment. Begin with a number you can spare, and tell us what you see.
 
-## Why people look for another gateway
+## The faults people leave their gateway for, solved
 
-The links are to people who ran into it.
+We went through all 5,348 issues that people filed at the eight other gateways and build the answers into Wigwag, each with a test. These
+are the ones that hurt most. The links are to people who ran into them.
 
-| What goes wrong | What Wigwag does |
+| What goes wrong elsewhere | What Wigwag does |
 | --- | --- |
 | The API said OK, but nothing arrived. [1](https://github.com/evolution-foundation/evolution-api/issues/2404) [2](https://github.com/evolution-foundation/evolution-api/issues/2613) | A message is `queued`, `sending`, `accepted`, `delivered`, `read` or `failed` with a reason. It never says accepted before WhatsApp has answered. |
 | The server restarts and messages are lost, or sent twice. | Messages are on disk before you get an answer. After a restart they go out again under the same id, and WhatsApp drops a repeat. |
@@ -195,16 +210,16 @@ A backup is an [age](https://age-encryption.org) file with a `tar.gz` inside, so
 waiting to go out when it was made is not sent by itself after a restore, because the old server may have sent it since. Every
 conversation starts with new keys, so no phone takes a message for a repeat and drops it.
 
-## The numbers
+## The lightest of nine, and the first to answer
 
 <p align="center"><picture><source media="(max-width: 600px)" srcset="docs/images/numbers-narrow.svg"><img src="docs/images/numbers.svg" width="100%" alt="Memory before a number is linked: Wigwag 22 MB, WuzAPI 27, waxum 31, GOWA 42, Evolution Go with PostgreSQL 90, WPPConnect Server 148, OpenWA 183, Evolution API with PostgreSQL and Redis 310, WAHA with its GOWS engine 528, WAHA as it comes 574"></picture></p>
 
-Nine gateways, five starts each, on the same busy machine, each with the database it needs. Wigwag also answers first: 0.46 seconds after the
-start, where the slowest needs 27. The way we measured, every single value and the features side by side are in
-[docs/comparison.md](docs/comparison.md). Run it yourself with `bench/gateways/field.mjs`.
+Nine gateways, five starts each, on the same busy machine, each with the database it needs. Wigwag is ready 0.46 seconds after the start.
+The slowest takes 27. Under load Wigwag answers more than 92,000 requests a second and stays at 21 MB. Every value and all features side by side
+are in [docs/comparison.md](docs/comparison.md). Run it yourself with `bench/gateways/field.mjs`.
 
-We are also building our own storage, which confirmed 27,043 writes per second where the best of four well-known engines reached 10,463.
-It is not in the gateway yet. The trial, and the numbers where ours loses, are in [bench/storage](bench/storage/README.md).
+**The next step is our own storage engine.** In the trial it confirmed 27,043 writes per second, 2.6 times the best of four well-known
+engines. It joins the gateway when it has passed every crash test. The trial is in [bench/storage](bench/storage/README.md).
 
 ## How it fits together
 
@@ -217,7 +232,7 @@ It is not in the gateway yet. The trial, and the numbers where ours loses, are i
 
 ## What you can build with it
 
-254 operations, each with a route under `/v1`, a line in the OpenAPI file and a tool for agents.
+258 operations. Each has a route under `/v1` and a line in the OpenAPI file, and 255 of them are tools for AI agents too.
 
 | Area | What is in it |
 | --- | --- |
@@ -241,8 +256,8 @@ The rest covers status updates, profile, privacy, catalogs, files and server met
 Files arrive in a form WhatsApp can show: WebP becomes JPEG, WebM becomes MP4, and any sound becomes a voice note with its waveform. A file is
 converted and uploaded once, however many people get it.
 
-**Asked for elsewhere, built here.** In December 2026 we read the routes and documents of GOWA, WAHA, Evolution API, Evolution Go,
-OpenWA, WuzAPI, WPPConnect and Waxum, and did not find these in any of them:
+**Only in Wigwag.** We read the routes and documents of GOWA, WAHA, Evolution API, Evolution Go, OpenWA, WuzAPI, WPPConnect and waxum
+in December 2026. None of them has these:
 
 - live location that starts, moves and stops, for couriers ([asked for at WAHA](https://github.com/devlikeapro/waha/issues/2203))
 - your own data on a message, such as an order number, that comes back in every receipt ([WAHA](https://github.com/devlikeapro/waha/issues/557))

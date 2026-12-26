@@ -7,13 +7,13 @@ const moves = [
 ];
 const repo = 'https://github.com/blackshrub/wigwag';
 const beside = [
-  ['n8n', `${repo}/tree/main/integrations/n8n`, 'Install n8n-nodes-wigwag under Community nodes: one node for all 254 operations, and one that starts a workflow when a message comes in.'],
+  ['n8n', `${repo}/tree/main/integrations/n8n`, 'Install n8n-nodes-wigwag under Community nodes: one node for all 258 operations, and one that starts a workflow when a message comes in.'],
   ['Chatwoot', `${repo}#chatwoot`, 'Your team answers there and sees the ticks of WhatsApp, or why an answer was refused.'],
   ['PostgreSQL', `${repo}#a-copy-in-postgresql`, 'A live copy of messages, chats and contacts for your reports, about a second behind.'],
   ['S3', `${repo}#files-in-a-bucket`, 'Pictures and files go to your bucket. If it does not answer, messages go on and the files wait.'],
   ['AI agents', `${repo}#ai-agents`, 'They get the operations as tools over MCP. A person can approve each message before it goes out.'],
 ];
-const missing = ['Program files for Windows and macOS', 'The official Cloud API behind the same routes'];
+const missing = ['The official Cloud API behind the same routes', 'Numbers of Evolution API, OpenWA and WAHA moved in', 'Program files for Windows and macOS'];
 ---
 <section class="wrap move" id="switch">
   <h2>Switch without asking anyone to scan again</h2>
@@ -51,7 +51,7 @@ const missing = ['Program files for Windows and macOS', 'The official Cloud API 
 
 docker logs wigwag`}</code></pre></div>
     <div class="later">
-      <h3>Not there yet</h3>
+      <h3>Coming next</h3>
       <ul>{missing.map((m) => <li>{m}</li>)}</ul>
       <p><a href="https://github.com/blackshrub/wigwag/blob/main/docs/roadmap.md">The roadmap</a> has the order.</p>
     </div>

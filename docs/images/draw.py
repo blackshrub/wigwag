@@ -222,8 +222,8 @@ def relay(x, y, scale, delay):
 def words(x, y, size):
     return (
         text("Wigwag", x, y, size, CREAM, 800)
-        + text("The WhatsApp gateway that tells you", x + 4, y + size * 0.47, size * 0.232, "#DCE5F8", 500)
-        + text("what really happened to your message.", x + 4, y + size * 0.47 + size * 0.31, size * 0.232, "#DCE5F8", 500)
+        + text("Pull the plug.", x + 4, y + size * 0.47, size * 0.232, "#DCE5F8", 500)
+        + text("The message still goes out.", x + 4, y + size * 0.47 + size * 0.31, size * 0.232, "#DCE5F8", 500)
     )
 
 
@@ -309,7 +309,7 @@ def journey_narrow():
 
 def overview_narrow():
     w, h = 390, 742
-    rows = [("Your app", "254 operations over HTTP"), ("Your old client", "same paths, same fields"), ("Your AI agent", "251 tools over MCP"), ("Your screen", "live events"), ("Your server", "signed webhooks")]
+    rows = [("Your app", "258 operations over HTTP"), ("Your old client", "same paths, same fields"), ("Your AI agent", "255 tools over MCP"), ("Your screen", "live events"), ("Your server", "signed webhooks")]
     inside = [("Keys and limits", "new chats are paced"), ("Queue on disk", "stored first, sent once"), ("Rules, blasts, schedules", "with opt-outs"), ("Media and calls", "converted, recorded")]
     body = flag("flag") + f'<rect width="{w}" height="{h}" rx="20" fill="{INK}"/>'
     for i, (name, about) in enumerate(rows):
@@ -359,9 +359,9 @@ def overview():
     """What connects to the one program, and what sits inside it."""
     w, h = 1280, 560
     left = [
-        ("Your app", "HTTP: 254 operations under /v1"),
+        ("Your app", "HTTP: 258 operations under /v1"),
         ("Your old client", "the paths of GOWA, others follow"),
-        ("Your AI agent", "MCP: 251 of them as tools"),
+        ("Your AI agent", "MCP: 255 of them as tools"),
         ("Your screen", "live events, continued where you left"),
         ("Your server", "signed webhooks, repeated for hours"),
     ]

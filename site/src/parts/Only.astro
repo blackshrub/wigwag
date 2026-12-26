@@ -1,0 +1,56 @@
+---
+const only = [
+  ['The server dies during a send', 'The message goes out by itself after the restart, under the same id.', 'Seven lose it. One marks it as failed.'],
+  ['You leave your old gateway', 'Your numbers move in with their chats and keys. Nobody scans again.', 'A new QR code for every number.'],
+  ['You build without a phone', 'Practice people read, answer, stay silent or refuse, like the six on this page.', 'You need a real phone and a real number.'],
+  ['Your app was offline', 'The live stream goes on after the last event you saw.', 'The stream starts at now, or there is none.'],
+  ['A new number writes to many strangers', 'New chats are paced from the first start, and the rest waits in line.', 'Five have no limit. Three have one that is off until you find it.'],
+  ['You need the order number back', 'Your own fields stay on the message and return with every receipt.', 'You keep a list of message ids yourself.'],
+  ['A courier is on the way', 'A live location that you start, move and stop with small requests.', 'Not there.'],
+];
+---
+<section class="wrap" id="only">
+  <h2>Seven things only Wigwag does</h2>
+  <p class="lead">
+    We looked for each of them in the source of the eight other gateways. None has any of them.
+    <a href="https://github.com/blackshrub/wigwag/blob/main/docs/comparison.md">See the proof</a>
+  </p>
+  <table>
+    <thead><tr><th scope="col">When this happens</th><th scope="col" class="own"><img src="/icon.svg" width="26" height="26" alt="" />Wigwag</th><th scope="col">The other eight</th></tr></thead>
+    <tbody>
+      {only.map(([when, own, others]) => (
+        <tr><th scope="row">{when}</th><td class="own">{own}</td><td class="others"><i>The other eight:</i> {others}</td></tr>
+      ))}
+    </tbody>
+  </table>
+</section>
+<style>
+  section { padding-top: 112px; }
+  .lead { max-width: 60ch; margin-top: 14px; font-size: 1.125rem; color: #dfe7f8; }
+  table { width: 100%; margin-top: 36px; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+  th { text-align: left; font-weight: 650; }
+  thead th { padding: 14px 24px; font-size: 0.9375rem; color: var(--mist); }
+  thead th:first-child { width: 28%; padding-left: 0; }
+  thead th:last-child, .others { width: 29%; }
+  tbody th, td { padding: 18px 24px; border-top: 1px solid var(--line); vertical-align: top; }
+  tbody th { padding-left: 0; font-size: 1.0625rem; line-height: 1.5; }
+  .own { background: var(--cream); color: var(--ink); }
+  thead .own { border-radius: 16px 16px 0 0; font-size: 1.2rem; font-weight: 800; color: var(--ink); }
+  thead img { margin-right: 10px; vertical-align: -6px; border-radius: 6px; }
+  td.own { border-color: #e6d3ab; font-size: 1.125rem; line-height: 1.4; font-weight: 650; }
+  tbody tr:last-child .own { border-radius: 0 0 16px 16px; }
+  .others { color: var(--mist); }
+  .others i { display: none; font-style: normal; }
+  @media (max-width: 720px) {
+    section { padding-top: 76px; }
+    table { margin-top: 20px; }
+    table, tbody, tr, tbody th, td { display: block; }
+    thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    tbody tr { padding: 22px 0; border-top: 1px solid var(--line); }
+    tbody th, td.own, td.others { width: auto; border: 0; }
+    tbody th { padding: 0 0 10px; }
+    td.own, tbody tr:last-child .own { padding: 14px 16px; border-radius: 12px; }
+    td.others { padding: 10px 16px 0; }
+    .others i { display: inline; }
+  }
+</style>

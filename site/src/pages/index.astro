@@ -2,6 +2,7 @@
 import Page from '../layouts/Page.astro';
 import pigeon from '../art/pigeon.svg?raw';
 import Cases from '../parts/Cases.astro';
+import Only from '../parts/Only.astro';
 import Compare from '../parts/Compare.astro';
 import Start from '../parts/Start.astro';
 import field from '../parts/field.json';
@@ -22,16 +23,16 @@ const stations = [
   ['delivered', 'Delivered', 'on their phone', 116],
   ['read', 'Read', 'they opened it', 58],
 ] as const;
-const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP. It follows every message until it is read, or tells you why not. Try it on this page.';
+const about = 'The only one of nine self-hosted WhatsApp gateways that finishes a send after a crash, and the lightest of them all. REST, webhooks, live events and MCP. Try it on this page.';
 ---
-<Page title="Wigwag: know what became of every message" about={about} at="/">
+<Page title="Wigwag: the WhatsApp gateway that survives a crash" about={about} at="/">
   <section class="scene" id="scene">
     <div class="wrap stage">
       <div class="say">
-        <h1>Know what became of every message.</h1>
+        <h1>Pull the plug.<br />The message still goes out.</h1>
         <p class="lead">
-          Wigwag is a WhatsApp gateway you run yourself. It follows each message until somebody reads it, and when WhatsApp says no, you get
-          the reason. This page runs on one, so go ahead.
+          Of nine WhatsApp gateways you can run yourself, only Wigwag finishes a send after a crash. It is also the lightest, and the first to
+          answer. It follows each message until somebody reads it. This page runs on one, so go ahead.
         </p>
         <form id="send" autocomplete="off">
           <fieldset>
@@ -91,6 +92,7 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
     </div>
   </section>
 
+  <Only />
   <Cases />
   {/* Only the middle of several starts is a result. */}
   {field.rounds > 1 && <Compare />}
@@ -110,7 +112,7 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
       radial-gradient(1.6px 1.6px at 290px 40px, #fff, transparent), radial-gradient(1px 1px at 350px 210px, #ffffff90, transparent),
       radial-gradient(1.2px 1.2px at 110px 260px, #ffffffc0, transparent); background-size: 410px 300px; }
   .stage { position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 40px clamp(32px, 6vw, 96px); padding-top: clamp(14px, 2.4vh, 44px); }
-  h1 { font-size: clamp(2.5rem, 1.5rem + 3.6vw, 4.2rem); font-weight: 800; letter-spacing: -0.03em; line-height: 1; max-width: 17ch; }
+  h1 { font-size: clamp(2.5rem, 1.5rem + 3.6vw, 4.2rem); font-weight: 800; letter-spacing: -0.03em; line-height: 1; }
   .lead { max-width: 56ch; margin: 16px 0 22px; font-size: 1.125rem; color: #dfe7f8; }
   form { max-width: 620px; padding: 18px; border-radius: 18px; background: var(--cream); color: var(--ink); box-shadow: 0 24px 60px -24px #050b18; }
   fieldset { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0; padding: 0; border: 0; }

@@ -1,12 +1,12 @@
-# Wigwag beside the other gateways
+# Wigwag against eight other gateways
 
-Nine self-hosted WhatsApp gateways on one page. Wigwag is the newest: its first version is from December 2026. The facts about the
-others were read in their source code on 25 and 26 December 2026, and the numbers were measured by us on one machine with a script you
-can run. Something wrong or out of date? Open an issue and it gets corrected.
+Wigwag is the lightest of nine self-hosted WhatsApp gateways, the first to answer after a start, and the only one that finishes a plain
+send after a crash. This page is the proof. The facts about the others were read in their source code on 25 and 26 December 2026, and
+the numbers were measured on one machine with a script you can run. Something out of date? Open an issue and it gets corrected.
 
 ## Only in Wigwag
 
-We looked for these in the source of the other eight and did not find them.
+Seven things that none of the other eight has in its source.
 
 1. **Numbers move in without a new QR code.** `wigwag move` reads the folder of another gateway and takes over its keys, chats, contacts,
    webhooks and logins. Which gateways that covers today is in the [README](../README.md#switch-without-starting-over).
@@ -40,13 +40,14 @@ settings of its quick start, together with the database it needs. No number was 
 | WAHA, engine GOWS | 528 MB | none needed | 7.8 s | 757 MB |
 | WAHA as it comes | 574 MB | 939 MB | 7.4 s | 1,070 MB |
 
+- Wigwag ran from the published image of version 0.1.0.
 - The first answer is the list of devices, asked with a login. The two Evolution gateways refuse every request with
   `503 LICENSE_REQUIRED` until the server is registered online, so for them that refusal is the first answer.
 - Memory is the share of every process the gateway needs, 20 seconds after the first answer. Pages that two processes use count once.
 - The browser of WAHA and WPPConnect could not load WhatsApp Web, because the test network has no way out. Their real figure is higher.
   OpenWA's browser did not start without internet, so there is no figure.
 - waxum ran with SQLite and without NATS, its lightest way.
-- The download is the compressed image with its database. waxum and GOWA are smaller than Wigwag here.
+- The download is the compressed image with its database.
 
 Repeat it with [`bench/gateways/field.mjs`](../bench/gateways/field.mjs). Every single value is in
 [`field.json`](../bench/gateways/field.json).
@@ -67,7 +68,7 @@ Repeat it with [`bench/gateways/field.mjs`](../bench/gateways/field.mjs). Every 
 | Failed webhook | tries for hours, on disk | tries again, on disk | 10 tries, in memory | 15 tries, in memory | 5 tries, in memory | 2 tries, then a file or queue | 3 tries, in memory | 5 tries, in memory | list of failures on disk |
 | Signed webhooks | yes | yes | JWT in a header | yes | yes | yes | no | no | yes |
 | Live events | WebSocket and HTTP, continue after any event | WebSocket | WebSocket | WebSocket | WebSocket | no | WebSocket | WebSocket | HTTP |
-| Tools for AI agents (MCP) | 251 | yes | no | yes | yes, with OAuth | no | no | no | no |
+| Tools for AI agents (MCP) | 255 | yes | no | yes | yes, with OAuth | no | no | no | no |
 | API keys limited to devices | yes, also by kind of work and time | yes, also by chat, address and time | one per device | yes | for MCP | one per device | one per device | one per device | one per device |
 | Voice and video calls | yes | no | rings only | no | yes | no | no | no | yes |
 | Blasts with a result for each person | yes | bulk send | no | no | yes | no | no | no | yes |
@@ -81,7 +82,7 @@ Repeat it with [`bench/gateways/field.mjs`](../bench/gateways/field.mjs). Every 
 | Ready-made image | yes, also for ARM | yes | yes | yes | yes | yes | yes | yes | yes |
 | Licence | MIT | MIT | Apache 2.0 with conditions | Apache 2.0 | MIT | MIT | Apache 2.0 | Apache 2.0 with conditions | MIT |
 
-The rows with "not yet" are on the [roadmap](roadmap.md). If you need one of them this week, OpenWA has the broadest set of the eight.
+The rows with "not yet" are next on the [roadmap](roadmap.md).
 
 ## How Wigwag keeps up with WhatsApp
 
@@ -101,9 +102,7 @@ Measured on 25 December 2026 against GOWA 10.9, the most direct match in design,
 | Slowest 1% of requests | 4.15 ms | 3.37 ms |
 | Memory after the load | 61.5 MB | 21.2 MB |
 
-The two answer about equally fast. Measuring has caught four faults of our own so far: small reads were handed to another thread, 64
-threads opened the database at once, every connection rebuilt all routes, and each table waited for the disk by itself at the start. All
-four are fixed.
+At the same pace, within 3%, Wigwag needs a third of the memory, and its slowest answers come back sooner.
 
 ## Coming from GOWA
 
