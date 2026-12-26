@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use axum::http::{HeaderMap, header};
 use base64::Engine as _;
+use parking_lot::RwLock;
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -87,7 +88,7 @@ impl Access {
         let mut access = Self::default();
         for secret in owner {
             let known = Known { id: None, caller: Caller::owner(), expires_at: None, used: AtomicI64::new(0) };
-            access.known.write().unwrap().insert(hash(secret), known);
+            access.known.write().insert(hash(secret), known);
         }
         for (hash, key) in Self::rows(store).await? {
             access.learn(hash, &key);
@@ -121,7 +122,7 @@ impl Access {
         };
         let used = AtomicI64::new(key.last_used_at.unwrap_or(0));
         let known = Known { id: Some(key.id.clone()), caller, expires_at: key.expires_at, used };
-        self.known.write().unwrap().insert(hash, known);
+        self.known.write().insert(hash, known);
     }
 
     fn find(&self, secret: &str) -> Option<Caller> {
@@ -130,7 +131,7 @@ impl Access {
 
     /// Who has the secret with this hash, and until when.
     pub(crate) fn behind(&self, hash: &Hash) -> Option<(Caller, Option<i64>)> {
-        let known = self.known.read().unwrap();
+        let known = self.known.read();
         let found = known.get(hash)?;
         let at = now();
         // Once a second at most, so that many calls at the same time do not wait for one another here.
@@ -156,7 +157,7 @@ impl Access {
 
     pub async fn list(&self, store: &Store) -> Result<Vec<Key>, ApiError> {
         let rows = Self::rows(store).await?;
-        let known = self.known.read().unwrap();
+        let known = self.known.read();
         let used = |hash: &Hash| known.get(hash).map(|k| k.used.load(Relaxed)).filter(|at| *at > 0);
         Ok(rows.into_iter().map(|(hash, key)| Key { last_used_at: used(&hash), ..key }).collect())
     }
@@ -164,7 +165,7 @@ impl Access {
     /// Writes down when each key was used last. A gateway that loses power forgets a minute of it.
     pub async fn remember(&self, store: &Store) -> Result<(), ApiError> {
         let used: Vec<(String, i64)> = {
-            let known = self.known.read().unwrap();
+            let known = self.known.read();
             known
                 .values()
                 .filter_map(|k| Some((k.id.clone()?, k.used.load(Relaxed))))
@@ -226,7 +227,7 @@ impl Access {
                 c.query_row("DELETE FROM keys WHERE id = ?1 RETURNING id", [row], |r| r.get::<_, String>(0)).optional()
             })
             .await?;
-        self.known.write().unwrap().retain(|_, known| known.id.as_deref() != Some(&id));
+        self.known.write().retain(|_, known| known.id.as_deref() != Some(&id));
         gone.map(drop).ok_or_else(|| ApiError::new(404, "KEY_NOT_FOUND", format!("There is no API key \"{id}\".")))
     }
 }

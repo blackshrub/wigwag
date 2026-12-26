@@ -2,12 +2,12 @@
 //! scripts cannot read. A session ends with the key it was opened with.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, RwLock};
 
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, body::Body};
+use parking_lot::{Mutex, RwLock};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::json;
@@ -75,14 +75,14 @@ impl Sessions {
 impl Access {
     /// Nobody has opened the dashboard of this gateway yet.
     pub fn is_new(&self) -> bool {
-        self.sessions.open.read().unwrap().is_empty()
+        self.sessions.open.read().is_empty()
     }
 
     /// A code that signs in once as the owner of this secret.
     pub fn link(&self, owner: &str) -> String {
         let code = random();
         let whom = Session { key: hash(owner), expires_at: now() + LINK_STAYS };
-        *self.sessions.link.lock().unwrap() = Some((hash(&code), whom));
+        *self.sessions.link.lock() = Some((hash(&code), whom));
         code
     }
 
@@ -98,7 +98,7 @@ impl Access {
         {
             return None;
         }
-        let sessions = self.sessions.open.read().unwrap();
+        let sessions = self.sessions.open.read();
         let session = sessions.get(&self.sessions.named(headers)?)?;
         if session.expires_at <= now() {
             return None;
@@ -108,7 +108,7 @@ impl Access {
 
     fn key_of(&self, wish: &Enter) -> Option<Hash> {
         if let Some(code) = &wish.code {
-            let mut link = self.sessions.link.lock().unwrap();
+            let mut link = self.sessions.link.lock();
             let fits = link.as_ref().is_some_and(|(known, whom)| *known == hash(code) && whom.expires_at > now());
             return if fits { link.take().map(|(_, whom)| whom.key) } else { None };
         }
@@ -128,7 +128,7 @@ impl Access {
                 c.execute("INSERT INTO sessions VALUES (?1, ?2, ?3)", params![id, key, expires_at])
             })
             .await?;
-        self.sessions.open.write().unwrap().insert(id, Session { key, expires_at });
+        self.sessions.open.write().insert(id, Session { key, expires_at });
         Ok((secret, expires_at))
     }
 }
@@ -197,7 +197,7 @@ pub(crate) async fn look(
 
 pub(crate) async fn leave(State(core): State<std::sync::Arc<Core>>, headers: HeaderMap) -> Result<Response, ApiError> {
     if let Some(id) = core.access.sessions.named(&headers) {
-        core.access.sessions.open.write().unwrap().remove(&id);
+        core.access.sessions.open.write().remove(&id);
         core.store.write(move |c| c.execute("DELETE FROM sessions WHERE hash = ?1", [id])).await?;
     }
     Ok((cookie(&core, &headers, "", 0), StatusCode::NO_CONTENT).into_response())

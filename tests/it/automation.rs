@@ -1,11 +1,12 @@
 //! What runs by itself: webhooks, the event stream, schedules, blasts, templates and rules.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use futures_util::StreamExt;
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use wigwag::core::now;
 use wigwag::engine::Inbound;
@@ -106,7 +107,7 @@ async fn until(what: &str, mut fits: impl AsyncFnMut() -> bool) {
 }
 
 fn texts(api: &Api) -> Vec<(String, String)> {
-    let sent = api.whatsapp.sent.lock().unwrap();
+    let sent = api.whatsapp.sent.lock();
     sent.iter().map(|o| (o.chat.clone(), o.content.text().unwrap_or_default().to_owned())).collect()
 }
 
@@ -133,7 +134,7 @@ async fn rules_answer_once_and_opting_out_is_remembered() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let sent: Vec<String> = texts(&api).into_iter().map(|(_, text)| text).collect();
     assert_eq!(sent, ["Hi Ana, it is 5.", "You get no more news."]);
-    assert_eq!(whatsapp.sent.lock().unwrap()[0].reply.as_ref().unwrap().id, "R1");
+    assert_eq!(whatsapp.sent.lock()[0].reply.as_ref().unwrap().id, "R1");
     assert_eq!(api.call("opt_outs.list", json!({})).await[0]["source"], "message");
     assert_eq!(api.call("rules.list", json!({})).await[0]["hits"], 1);
     say("R5", "start").await;
@@ -221,8 +222,8 @@ async fn webhooks_filter_and_can_be_sent_again() {
     let app = axum::Router::new().route(
         "/",
         post(move |headers: HeaderMap, body: axum::Json<Value>| async move {
-            record.lock().unwrap().push((headers, body.0));
-            if *gate.lock().unwrap() { StatusCode::OK } else { StatusCode::IM_A_TEAPOT }
+            record.lock().push((headers, body.0));
+            if *gate.lock() { StatusCode::OK } else { StatusCode::IM_A_TEAPOT }
         }),
     );
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -238,14 +239,14 @@ async fn webhooks_filter_and_can_be_sent_again() {
         api.call("webhooks.deliveries", json!({ "id": id })).await[0]["status"] == 418
     })
     .await;
-    *open.lock().unwrap() = true;
+    *open.lock() = true;
     api.call("webhooks.resend_failed", json!({ "id": id })).await;
     until("the second try", async || {
         api.call("webhooks.deliveries", json!({ "id": id })).await[0]["state"] == "delivered"
     })
     .await;
     {
-        let seen = seen.lock().unwrap();
+        let seen = seen.lock();
         assert_eq!(seen.len(), 2);
         assert!(seen.iter().all(|(h, b)| h["x-team"] == "sales" && b["payload"]["id"] == "P1"));
     }
@@ -254,9 +255,9 @@ async fn webhooks_filter_and_can_be_sent_again() {
     let ago = |seconds: i64| wigwag::core::now() - seconds;
     let again = api.call("webhooks.resend_failed", json!({ "id": id, "since": ago(60) })).await;
     assert_eq!(again["count"], 1, "the group is left out as always");
-    until("it comes once more", async || seen.lock().unwrap().len() == 3).await;
+    until("it comes once more", async || seen.lock().len() == 3).await;
     {
-        let seen = seen.lock().unwrap();
+        let seen = seen.lock();
         assert_eq!(seen[1].1, seen[2].1, "with the time it happened");
         assert_ne!(seen[1].0["x-webhook-request-id"], seen[2].0["x-webhook-request-id"]);
     }
@@ -328,7 +329,7 @@ async fn nothing_goes_to_an_address_that_was_removed() {
         let record = Arc::<Mutex<Vec<String>>>::default();
         seen.push(record.clone());
         let take = move |body: axum::Json<Value>| async move {
-            record.lock().unwrap().push(body.0["payload"]["id"].as_str().unwrap_or_default().to_owned());
+            record.lock().push(body.0["payload"]["id"].as_str().unwrap_or_default().to_owned());
             answer
         };
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -336,7 +337,7 @@ async fn nothing_goes_to_an_address_that_was_removed() {
         tokio::spawn(async { axum::serve(socket, axum::Router::new().route("/", post(take))).await });
     }
     let (refuses, takes) = (urls[0].as_str(), urls[1].as_str());
-    let got = |which: usize| seen[which].lock().unwrap().clone();
+    let got = |which: usize| seen[which].lock().clone();
     let mut api = Api::linked().await;
     let waiting = async |api: &Api| api.core.deliveries(None, Some("waiting".into()), None, 50).await.unwrap().len();
 

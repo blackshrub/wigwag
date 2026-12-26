@@ -151,6 +151,11 @@ pub fn about(content: &Content) -> String {
             let count = items.map(|n| format!("{n} items"));
             lines(&[Some("Order"), title.as_deref(), text.as_deref(), count.as_deref()])
         }
+        Content::Unreadable { reason } => match reason.as_str() {
+            "view_once" => "(A message that can be opened once. Only the phone shows it.)",
+            _ => "(A message came that cannot be read here. Open WhatsApp on the phone to see it.)",
+        }
+        .into(),
         Content::Product { title, description, url, .. } => {
             lines(&[Some("Product"), Some(title.as_str()), description.as_deref(), url.as_deref()])
         }

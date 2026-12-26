@@ -2,11 +2,14 @@
 //! answer without paying for its own fsync.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 
 use anyhow::{Context, Result, anyhow};
+use parking_lot::Mutex;
 use rusqlite::Connection;
 use tokio::sync::oneshot;
+
+use crate::guard;
 
 const MAX_GROUP: usize = 512;
 
@@ -342,7 +345,7 @@ impl Store {
             let result = in_savepoint(conn, f);
             Box::new(move |committed| {
                 let _ = reply.send(match committed {
-                    Ok(()) => result.map_err(anyhow::Error::from),
+                    Ok(()) => result,
                     Err(e) => Err(anyhow!("commit failed: {e}")),
                 });
             })
@@ -357,7 +360,7 @@ impl Store {
         F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
     {
         let readers = self.readers.clone();
-        tokio::task::spawn_blocking(move || readers.run(f)).await?
+        tokio::task::spawn_blocking(move || guard::work(|| readers.run(f))).await??
     }
 
     /// Moves everything from the log into the database file and empties the log, so that nothing removed stays in it.
@@ -379,22 +382,23 @@ impl Store {
 
 impl Readers {
     fn run<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
-        let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let idle = self.idle.lock().pop();
         let conn = match idle {
             Some(conn) => conn,
             None => reader(&self.path)?,
         };
         let result = f(&conn);
-        self.idle.lock().unwrap_or_else(|e| e.into_inner()).push(conn);
+        self.idle.lock().push(conn);
         Ok(result?)
     }
 }
 
-fn in_savepoint<T>(conn: &Connection, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+fn in_savepoint<T>(conn: &Connection, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
     conn.execute_batch("SAVEPOINT job")?;
-    let result = f(conn);
-    conn.execute_batch(if result.is_ok() { "RELEASE job" } else { "ROLLBACK TO job; RELEASE job" })?;
-    result
+    let result = guard::work(|| f(conn));
+    let fine = matches!(result, Ok(Ok(_)));
+    conn.execute_batch(if fine { "RELEASE job" } else { "ROLLBACK TO job; RELEASE job" })?;
+    Ok(result??)
 }
 
 fn write_loop(conn: &Connection, jobs: &mpsc::Receiver<Job>) {

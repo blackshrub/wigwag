@@ -19,6 +19,7 @@ use crate::chatwoot::RECEIVER;
 use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, Line, STATUS, Settings, address, now};
 use crate::engine::{Link, Outgoing, Quote, SendFailure};
+use crate::guard;
 use crate::health::Counts;
 use crate::inbox::Reaction;
 use crate::limits::{self, Bound, WAITS};
@@ -798,7 +799,7 @@ fn claim(c: &Connection, device: &str, settings: &Settings, busy: &str) -> rusql
     Ok((order, next))
 }
 
-pub(crate) async fn run_queue(core: Weak<Core>, device: String, line: Weak<Line>) {
+pub(crate) async fn run_queue((core, device, line): (Weak<Core>, String, Weak<Line>)) {
     let mut busy: HashSet<String> = HashSet::new();
     let mut working: JoinSet<String> = JoinSet::new();
     loop {
@@ -862,7 +863,10 @@ impl Core {
                 Plan::Send(due) => due,
             };
             self.tell("message.state", device, vec![due.out.id.clone()], json!({ "state": state_name(SENDING) }));
-            match self.hand_over(link, &mut due).await? {
+            let handed = guard::task(self.hand_over(link, &mut due))
+                .await
+                .unwrap_or_else(|broken| Ok(Err(SendFailure::Permanent { code: "FAULT", reason: broken.to_string() })));
+            match handed? {
                 Ok(()) => {}
                 Err(SendFailure::Permanent { code, reason }) => self.fail(device, &due.out.id, code, &reason).await?,
                 Err(SendFailure::Retry(reason)) => {

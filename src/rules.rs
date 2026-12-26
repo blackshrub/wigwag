@@ -304,7 +304,7 @@ impl Core {
         self.store.write(move |c| c.execute("UPDATE devices SET settings = ?2 WHERE id = ?1", [row, text])).await?;
         line.wake.notify_one();
         // A code that waits for its scan carries the old name.
-        if renamed && line.qr.lock().unwrap().is_some() {
+        if renamed && line.qr.lock().is_some() {
             self.reconnect(device).await?;
         }
         Ok(new)

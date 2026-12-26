@@ -12,8 +12,6 @@ if [ ! -f web/dist/index.html ] || [ -n "$(find web/src web/public web/index.htm
     echo "Node.js 22 or later is not here, so this program gets no dashboard." >&2
   fi
 fi
-# A panic ends the program, so the tables for unwinding are 3.5 MB that nothing reads.
-export RUSTFLAGS="-C force-unwind-tables=no"
 case "${1:-}" in
   quick) set -- --config 'profile.release.package.wigwag.codegen-units=128' --config 'profile.release.package.wigwag.incremental=true' ;;
   measure) set -- ;;

@@ -5,12 +5,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, stream};
 use hmac::{Hmac, KeyInit, Mac};
+use parking_lot::Mutex;
 use reqwest::{Method, Response, StatusCode, Url};
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
@@ -244,7 +245,7 @@ impl Bucket {
 
     /// A file is complete on the disk.
     pub fn arrived(&self, id: &str) {
-        self.fresh.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_owned());
+        self.fresh.lock().insert(id.to_owned());
         self.wake.notify_one();
     }
 
@@ -256,7 +257,7 @@ impl Bucket {
 
     /// Has a file removed from the bucket, also when it is on its way there or the bucket does not answer now.
     pub async fn forget(&self, id: &str) -> Result<()> {
-        self.fresh.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.fresh.lock().remove(id);
         let id = id.to_owned();
         let sql =
             "INSERT INTO bucket_files (id, used_at, gone) VALUES (?1, 0, 1) ON CONFLICT (id) DO UPDATE SET gone = 1";
@@ -285,10 +286,7 @@ impl Bucket {
     }
 
     pub fn metrics(&self) -> BucketMetrics {
-        BucketMetrics {
-            waiting: self.fresh.lock().unwrap_or_else(|e| e.into_inner()).len(),
-            error: self.trouble.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-        }
+        BucketMetrics { waiting: self.fresh.lock().len(), error: self.trouble.lock().clone() }
     }
 
     /// Looks through the disk: what the bucket does not have goes there, and an old copy of what it has is removed.
@@ -327,7 +325,7 @@ impl Bucket {
             .await?;
         for (id, old) in known {
             if !old {
-                self.fresh.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
+                self.fresh.lock().insert(id);
                 continue;
             }
             let path = media::place(&self.folder, &id);
@@ -357,7 +355,7 @@ impl Bucket {
                 self.store.write(move |c| c.execute("DELETE FROM bucket_files WHERE id = ?1", [id])).await?;
             }
         }
-        let fresh: Vec<String> = self.fresh.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
+        let fresh: Vec<String> = self.fresh.lock().iter().cloned().collect();
         let bring = |id: String| async move {
             let path = media::place(&self.folder, &id);
             // It may have been removed again in the meantime.
@@ -368,7 +366,7 @@ impl Bucket {
                 let sql = "INSERT INTO bucket_files (id, used_at) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING";
                 self.store.write(move |c| c.execute(sql, params![row, now()])).await?;
             }
-            self.fresh.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            self.fresh.lock().remove(&id);
             Ok::<_, anyhow::Error>(())
         };
         let mut work = stream::iter(fresh).map(bring).buffer_unordered(4);
@@ -393,7 +391,7 @@ pub async fn run(bucket: Weak<Bucket>) {
             here.carry().await
         };
         let trouble = round.await.err().map(|e| format!("{e:#}"));
-        let before = std::mem::replace(&mut *here.trouble.lock().unwrap_or_else(|e| e.into_inner()), trouble.clone());
+        let before = std::mem::replace(&mut *here.trouble.lock(), trouble.clone());
         drop(here);
         match (&before, &trouble) {
             (None, Some(why)) => {

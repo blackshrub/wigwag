@@ -1,11 +1,12 @@
 //! The linked-device engine. Only this file, `actions`, `compose` and `read` know the WhatsApp protocol library.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
+use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -15,8 +16,8 @@ use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::passkey::Assertion;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::store::{SqliteDatabase, SqliteDatabaseConfig};
-use whatsapp_rust::types::events::{Event, EventKind, InboundMessage};
-use whatsapp_rust::types::message::{EditAttribute, MessageSource};
+use whatsapp_rust::types::events::{DecryptFailMode, Event, EventKind, InboundMessage, UnavailableType};
+use whatsapp_rust::types::message::{EditAttribute, MessageInfo, MessageSource};
 use whatsapp_rust::types::presence::ReceiptType;
 use whatsapp_rust::version::fetch_latest_app_version;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
@@ -26,15 +27,19 @@ use whatsapp_rust::waproto::whatsapp::device_props::PlatformType;
 use whatsapp_rust::{InboundDurabilityHook, Jid};
 use whatsapp_rust_tokio_transport::TokioWebSocketTransportFactory;
 
+use crate::content::Content;
 use crate::core::ApiError;
+use crate::guard;
 use crate::ops::whatsapp::Action;
 
+use super::careful::Careful;
 use super::compose::{Uploaded, compose};
 use super::moved::{Adopted, Keys};
 use super::voice::{self, Offers};
 use super::{Change, Engine, Inbound, Link, LinkEvent, Outgoing, Proxy, Sealed, SendFailure, Sink, Talk, Wires};
 
-const WATCHED: [EventKind; 35] = [
+const WATCHED: [EventKind; 36] = [
+    EventKind::UndecryptableMessage,
     EventKind::PairingQrCode,
     EventKind::PairingQrCodesExhausted,
     EventKind::Connected,
@@ -122,7 +127,7 @@ pub async fn check(folder: &Path, wait: Duration) -> Result<Check> {
     match fetch_latest_app_version(&engine.http).await {
         Ok((a, b, c)) => {
             report.live_version = Some(format!("{a}.{b}.{c}"));
-            *engine.version.lock().unwrap() = Some((a, b, c));
+            *engine.version.lock() = Some((a, b, c));
         }
         Err(e) => {
             report.problem = Some(format!("could not read the WhatsApp Web version: {e:#}"));
@@ -236,6 +241,27 @@ fn inbound(m: &InboundMessage) -> Inbound {
     }
 }
 
+/// The place of a message nobody here can read.
+fn lost(info: &MessageInfo, reason: &str) -> Inbound {
+    let source = &info.source;
+    let other = if source.is_from_me { source.recipient_alt.as_ref() } else { source.sender_alt.as_ref() };
+    Inbound {
+        id: info.id.to_string(),
+        chat: person(&source.chat, other.filter(|_| !source.is_group)),
+        sender: person(&source.sender, source.sender_alt.as_ref()),
+        from_me: source.is_from_me,
+        name: info.push_name.to_string(),
+        content: Content::Unreadable { reason: reason.into() },
+        change: None,
+        reply_to: None,
+        mentions: Vec::new(),
+        sender_lid: hidden(source),
+        origin: None,
+        raw: None,
+        at: info.timestamp.as_secs(),
+    }
+}
+
 #[async_trait]
 impl InboundDurabilityHook for Durable {
     async fn on_messages(
@@ -243,7 +269,8 @@ impl InboundDurabilityHook for Durable {
         _client: Arc<Client>,
         batch: &[InboundMessage],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let batch = batch.iter().map(inbound).collect();
+        let batch = batch.iter().map(|m| guard::work(|| inbound(m)).unwrap_or_else(|_| lost(&m.info, "fault")));
+        let batch = batch.collect();
         self.sink.inbound(&self.device, batch).await.map_err(|e| e.into())
     }
 }
@@ -330,8 +357,13 @@ impl Engine for Linked {
         let device: Arc<str> = device.into();
         let offers = Arc::new(Offers::default());
         let ringing = offers.clone();
-        let mut builder = Bot::builder();
-        if let Some(version) = *self.version.lock().unwrap() {
+        let (whose, whom, here) = (device.clone(), sink.clone(), tokio::runtime::Handle::current());
+        let broken = Arc::new(move || {
+            let (device, sink) = (whose.clone(), whom.clone());
+            here.spawn(async move { sink.event(&device, LinkEvent::Broken).await });
+        });
+        let mut builder = Bot::builder().with_runtime(Careful { broken });
+        if let Some(version) = *self.version.lock() {
             builder = builder.with_version(version);
         }
         let mut http = self.http.clone();
@@ -350,7 +382,20 @@ impl Engine for Linked {
                 let (device, sink) = (device.clone(), sink.clone());
                 ringing.note(&event);
                 async move {
-                    if let Some(event) = translate(&event, &client) {
+                    if let Event::UndecryptableMessage(m) = &*event {
+                        let reason = match m.unavailable_type {
+                            // Reactions, votes and the like, whose loss no phone shows either.
+                            _ if m.decrypt_fail_mode == DecryptFailMode::Hide => return,
+                            UnavailableType::ViewOnce => "view_once",
+                            UnavailableType::Hosted | UnavailableType::Bot => "phone_only",
+                            _ => "waiting",
+                        };
+                        if let Err(e) = sink.inbound(&device, vec![lost(&m.info, reason)]).await {
+                            tracing::error!(device = %device, error = %format!("{e:#}"), "could not store a WhatsApp event");
+                        }
+                        return;
+                    }
+                    if let Ok(Some(event)) = guard::work(|| translate(&event, &client)) {
                         sink.event(&device, event).await;
                     }
                 }
@@ -373,7 +418,7 @@ impl Engine for Linked {
 
     async fn renew(&self) -> Result<bool> {
         let live = fetch_latest_app_version(&self.http).await?;
-        Ok(self.version.lock().unwrap().replace(live) != Some(live))
+        Ok(self.version.lock().replace(live) != Some(live))
     }
 }
 

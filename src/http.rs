@@ -20,6 +20,7 @@ use serde_json::json;
 
 use crate::core::{ApiError, Core};
 use crate::events::Filter;
+use crate::guard;
 use crate::ops::{Caller, Scope};
 use crate::talk::Kind;
 
@@ -35,9 +36,19 @@ type App = State<Arc<Core>>;
 
 pub fn router(core: Arc<Core>) -> Router {
     let base = core.settings.base_path.clone();
-    let all = routes(core);
+    let all = routes(core).layer(middleware::from_fn(careful));
     // A proxy or a container asks for the state without knowing the path.
     if base.is_empty() { all } else { Router::new().route("/health", get(async || "OK")).nest(&base, all) }
+}
+
+/// A fault in one request is an answer to that request.
+async fn careful(request: Request, next: Next) -> Response {
+    let own = request.uri().path().contains("/v1/");
+    let done = guard::task(next.run(request)).await;
+    done.unwrap_or_else(|broken| {
+        let error = ApiError::new(500, "FAULT", broken.to_string());
+        if own { crate::ops::rest::failure(&error) } else { error.into_response() }
+    })
 }
 
 fn routes(core: Arc<Core>) -> Router {

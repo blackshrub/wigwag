@@ -21,6 +21,7 @@ use super::{RECEIVER, SOURCE, Wish, words};
 use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, address, now};
 use crate::engine::Change;
+use crate::guard;
 use crate::ops::types::{Key, Media};
 use crate::ops::whatsapp::Revoke;
 use crate::outbox::{DELIVERED, NewMessage, READ};
@@ -181,7 +182,7 @@ async fn from_environment(core: Arc<Core>) {
     let Some((named, wish)) = core.bridges().server.clone().filter(|(_, w)| w.inbox_id.is_none()) else { return };
     loop {
         if let Ok(device) = core.pick_device(named.as_deref()) {
-            if core.bridges().all.read().unwrap().contains_key(&device) {
+            if core.bridges().all.read().contains_key(&device) {
                 return;
             }
             match core.connect_chatwoot(&device, wish.clone(), false).await {
@@ -248,8 +249,13 @@ pub async fn serve(core: Arc<Core>) {
             let core = core.clone();
             working.spawn(async move {
                 for job in jobs {
-                    if !core.do_job(&job).await {
-                        break;
+                    match guard::task(core.do_job(&job)).await {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(_) => {
+                            tokio::time::sleep(Duration::from_secs(30)).await;
+                            break;
+                        }
                     }
                 }
                 lane

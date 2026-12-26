@@ -20,6 +20,7 @@ hmac = "0.13.0"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
 md-5 = "0.11"
+parking_lot = "0.12.5"
 percent-encoding = "2.3.2"
 qrcode = "0.15.0"
 regex = "1"
@@ -75,7 +76,6 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
-panic = "abort"
 
 # Built for size. This code waits for the network or runs once, and at full speed it made the program 6 MB larger.
 [profile.release.package.diesel]

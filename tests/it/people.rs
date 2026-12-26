@@ -281,7 +281,7 @@ async fn calls_are_kept_and_declined_when_asked() {
     let auto = api.call("calls.get", json!({ "call": "AUTO" })).await;
     assert_eq!((&auto["state"], &auto["auto_rejected"]), (&json!("declined"), &json!(true)));
     assert_eq!(state(&mut api, "AWAY").await, "missed");
-    assert_eq!(api.whatsapp.world.lock().unwrap().declined, ["AUTO"], "a call that is over is not declined");
+    assert_eq!(api.whatsapp.world.lock().declined, ["AUTO"], "a call that is over is not declined");
     let replies = api.call("messages.list", json!({ "chat": FRIEND })).await;
     assert_eq!(replies["messages"].as_array().unwrap().len(), 1);
     assert_eq!(replies["messages"][0]["text"], "Please write.");
@@ -324,7 +324,7 @@ async fn a_status_goes_to_its_audience() {
     let one = json!({ "text": "Only you", "audience": ["6281200000005"], "wait_seconds": 5 });
     api.call("status.post_text", one).await;
     {
-        let sent = api.whatsapp.sent.lock().unwrap();
+        let sent = api.whatsapp.sent.lock();
         let audience: Vec<_> = sent.iter().map(|m| m.extras.audience[0].0.clone()).collect();
         assert_eq!(audience, [FRIEND_JID, "6281200000005@s.whatsapp.net"]);
         assert!(sent.iter().all(|m| m.chat == "status@broadcast" && matches!(m.content, Content::Text { .. })));

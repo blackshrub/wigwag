@@ -331,7 +331,7 @@ impl Core {
         let chat = jid.ok_or_else(|| ApiError::new(409, "DEVICE_NOT_READY", "No phone is linked."))?;
         let id = crate::outbox::new_message_id();
         let (reply, answer) = oneshot::channel();
-        *line.test.lock().unwrap() = Some((id.clone(), reply));
+        *line.test.lock() = Some((id.clone(), reply));
         let text = "A test from Wigwag: this number works. It deletes itself.".into();
         let message = Outgoing {
             id: id.clone(),
@@ -355,7 +355,7 @@ impl Core {
             }
         });
         let heard = heard.await.unwrap_or(Heard::Silence);
-        *line.test.lock().unwrap() = None;
+        *line.test.lock() = None;
         if matches!(heard, Heard::Answer(_)) {
             let key = Key { chat, id, sender: None, from_me: true };
             let action = Action::DeleteForMe(DeleteForMe { key, sent_at, keep_media: false });

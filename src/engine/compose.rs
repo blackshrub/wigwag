@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use parking_lot::Mutex;
 use serde_json::json;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::upload::{UploadOptions, UploadResponse};
@@ -74,7 +74,7 @@ impl Uploaded {
         }
         let path =
             path_of!(image_message, video_message, ptv_message, audio_message, document_message, sticker_message)?;
-        let kept = self.0.lock().unwrap();
+        let kept = self.0.lock();
         kept.values().find(|(p, _)| p.direct_path == *path).and_then(|(p, _)| p.handle.clone())
     }
 }
@@ -120,13 +120,12 @@ async fn upload(
 ) -> Result<Place, SendFailure> {
     let path = media.file.clone().ok_or_else(|| permanent("MEDIA_NOT_FOUND", "The message has no file."))?;
     let key = (media.id.clone().unwrap_or_default(), if open { kind.mms_type() } else { kind.app_info() });
-    let earlier =
-        uploaded.0.lock().unwrap().get(&key).filter(|(_, at)| at.elapsed() < REUSE_FOR).map(|(u, _)| u.clone());
+    let earlier = uploaded.0.lock().get(&key).filter(|(_, at)| at.elapsed() < REUSE_FOR).map(|(u, _)| u.clone());
     if let Some(earlier) = earlier {
         return Ok(earlier);
     }
     let keep = |done: &Place| {
-        let mut kept = uploaded.0.lock().unwrap();
+        let mut kept = uploaded.0.lock();
         kept.retain(|_, (_, at)| at.elapsed() < REUSE_FOR);
         kept.insert(key, (done.clone(), Instant::now()));
     };
@@ -619,6 +618,9 @@ pub(super) async fn compose(
         }
         Content::Order { .. } => {
             return Err(permanent("NOT_SENDABLE", "Only customers can order from a catalog."));
+        }
+        Content::Unreadable { .. } => {
+            return Err(permanent("NOT_SENDABLE", "Nobody here knows what this message says."));
         }
         Content::Other { kind, .. } => {
             return Err(permanent("NOT_SENDABLE", format!("Messages of the kind \"{kind}\" cannot be sent again.")));

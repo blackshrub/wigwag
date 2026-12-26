@@ -3,13 +3,14 @@
 
 use std::collections::VecDeque;
 use std::io::SeekFrom;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use async_channel::Sender;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use parking_lot::Mutex;
 use rusqlite::params;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -237,22 +238,22 @@ impl Live {
     }
 
     pub fn about(&self) -> LiveCall {
-        self.now.lock().unwrap().about.clone()
+        self.now.lock().about.clone()
     }
 
     /// With the tokens, for the one who started or answered the call.
     pub fn opened(&self) -> LiveCall {
-        let now = self.now.lock().unwrap();
+        let now = self.now.lock();
         let [audio_token, video_token] = now.tokens.clone();
         LiveCall { audio_token, video_token, ..now.about.clone() }
     }
 
     fn is_over(&self) -> bool {
-        self.now.lock().unwrap().about.state == State::Ended
+        self.now.lock().about.state == State::Ended
     }
 
     pub(crate) fn note(&self, step: &str, reason: Option<&str>) {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.lock();
         match step {
             "accept" if now.about.state == State::Calling => {
                 now.about.state = State::Connecting;
@@ -268,13 +269,13 @@ impl Live {
 
     /// The first reason stays.
     pub fn hang_up(&self, reason: &str) {
-        self.now.lock().unwrap().about.reason.get_or_insert_with(|| reason.into());
+        self.now.lock().about.reason.get_or_insert_with(|| reason.into());
         self.stop.notify_one();
     }
 
     /// The next 60 ms for the other side.
     fn speak(&self) -> Vec<i16> {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.lock();
         let mut frame = vec![0i16; FRAME];
         let mut done = false;
         if let Some(clip) = &mut now.clip {
@@ -317,7 +318,7 @@ impl Live {
     }
 
     fn hear(&self, frame: Vec<i16>) {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.lock();
         now.about.received_frames += 1;
         now.about.sound_heard |= loud(&frame);
         if now.about.state != State::Ended {
@@ -335,7 +336,7 @@ impl Live {
     }
 
     fn see(&self, picture: Picture) {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.lock();
         now.about.received_pictures += 1;
         if now.about.state != State::Ended {
             now.about.state = State::Active;
@@ -350,7 +351,7 @@ impl Live {
 
     /// Why this call should not go on.
     fn problem(&self) -> Option<&'static str> {
-        let now = self.now.lock().unwrap();
+        let now = self.now.lock();
         let age = self.since.elapsed();
         if now.about.state != State::Active && age > PATIENCE {
             return Some(if now.about.answered_at.is_some() { "no_media" } else { "no_answer" });
@@ -368,7 +369,7 @@ impl Live {
         if !data.len().is_multiple_of(2) {
             return false;
         }
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.lock();
         now.spoke = Instant::now();
         // Sound from before the answer would only come late.
         if now.connected {
@@ -384,7 +385,7 @@ impl Live {
         if picture.is_empty() || data.len() > BIGGEST_PICTURE {
             return false;
         }
-        if self.now.lock().unwrap().connected
+        if self.now.lock().connected
             && let Some(camera) = &self.camera
         {
             let _ = camera.try_send(Picture { turns: *turns, data: picture.to_vec() });
@@ -393,7 +394,7 @@ impl Live {
     }
 
     fn open_with(&self, kind: Kind, given: &str) -> bool {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.lock();
         let slot = &mut now.tokens[kind as usize];
         let fits = slot.as_ref().is_some_and(|t| bool::from(t.as_bytes().ct_eq(given.trim().as_bytes())));
         if fits {
@@ -415,7 +416,7 @@ impl Live {
         }
         let (to_client, mut out) = mpsc::channel(16);
         {
-            let mut now = self.now.lock().unwrap();
+            let mut now = self.now.lock();
             if now.about.state != State::Ended {
                 let place = if kind == Kind::Sound { &mut now.ear } else { &mut now.screen };
                 *place = Some(to_client.clone());
@@ -450,7 +451,7 @@ impl Live {
                     }
                     Some(Ok(Message::Text(word))) => match word.trim() {
                         // Stops what is still waiting, for when the other side interrupts.
-                        "clear" => self.now.lock().unwrap().mouth.clear(),
+                        "clear" => self.now.lock().mouth.clear(),
                         "keyframe" => if let Some(engine) = self.engine.get() { engine.ask_keyframe() },
                         _ => {}
                     },
@@ -460,7 +461,7 @@ impl Live {
             }
         }
         {
-            let mut now = self.now.lock().unwrap();
+            let mut now = self.now.lock();
             // Another client may have taken over by now.
             let place = if kind == Kind::Sound { &mut now.ear } else { &mut now.screen };
             if let (Some(mine), Some(there)) = (mine.upgrade(), &place)
@@ -478,7 +479,7 @@ impl Live {
 impl Core {
     /// The call this device is in, or was in last.
     pub fn live_call(&self, device: &str) -> Result<Option<Arc<Live>>, ApiError> {
-        Ok(self.line(device)?.talk.lock().unwrap().clone())
+        Ok(self.line(device)?.talk.lock().clone())
     }
 
     /// The running call with this id.
@@ -537,7 +538,7 @@ impl Core {
         };
         let live = Arc::new(Live::new(peer.clone(), answers.is_some(), &plan, clip, filmed));
         {
-            let mut place = line.talk.lock().unwrap();
+            let mut place = line.talk.lock();
             if place.as_ref().is_some_and(|other| !other.is_over()) {
                 return Err(ApiError::new(409, "DEVICE_IN_CALL", "This device is in a call already. Hang up first."));
             }
@@ -554,12 +555,12 @@ impl Core {
         let engine = match timeout(PATIENCE, setup).await.map_err(slow).and_then(|r| r) {
             Ok(engine) => engine,
             Err(e) => {
-                live.now.lock().unwrap().about.state = State::Ended;
-                *line.talk.lock().unwrap() = None;
+                live.now.lock().about.state = State::Ended;
+                *line.talk.lock() = None;
                 return Err(e);
             }
         };
-        live.now.lock().unwrap().about.id = engine.id().to_owned();
+        live.now.lock().about.id = engine.id().to_owned();
         let _ = live.engine.set(engine.clone());
         let about = live.about();
         let row = device.to_owned();
@@ -583,14 +584,14 @@ impl Core {
     pub async fn mute_call(&self, live: &Live, on: bool) -> Result<LiveCall, ApiError> {
         let engine = live.engine.get().filter(|_| !live.is_over());
         engine.ok_or_else(|| no_live("its microphone cannot be changed"))?.mute(on).await?;
-        live.now.lock().unwrap().about.muted = on;
+        live.now.lock().about.muted = on;
         Ok(live.about())
     }
 
     /// Plays a file instead of the microphone. It starts when the call is answered.
     pub async fn play(&self, live: &Live, file: Media, then_hang_up: bool) -> Result<LiveCall, ApiError> {
         let samples = self.sound(Some(file)).await?.unwrap_or_default();
-        let mut now = live.now.lock().unwrap();
+        let mut now = live.now.lock();
         if now.about.state == State::Ended {
             return Err(no_live("nothing can be played"));
         }
@@ -600,7 +601,7 @@ impl Core {
     }
 
     pub fn stop_playing(&self, live: &Live) -> LiveCall {
-        let mut now = live.now.lock().unwrap();
+        let mut now = live.now.lock();
         now.clip = None;
         now.about.playing = false;
         now.about.clone()
@@ -609,7 +610,7 @@ impl Core {
     /// Records both sides from the answer on. Your own side is left, the other side is right.
     pub async fn record(&self, device: &str, live: &Arc<Live>) -> Result<LiveCall, ApiError> {
         let core = self.me.upgrade().ok_or_else(|| anyhow::anyhow!("the gateway is closing"))?;
-        let mut now = live.now.lock().unwrap();
+        let mut now = live.now.lock();
         if now.about.state == State::Ended {
             return Err(no_live("it cannot be recorded"));
         }
@@ -623,7 +624,7 @@ impl Core {
             tokio::spawn(async move {
                 if let Err(e) = keep_tape(&core, &device, &live, frames).await {
                     tracing::error!(device, error = %e, "a recording was lost");
-                    live.now.lock().unwrap().about.recording = false;
+                    live.now.lock().about.recording = false;
                 }
             });
         }
@@ -631,7 +632,7 @@ impl Core {
     }
 
     pub fn stop_recording(&self, live: &Live) -> LiveCall {
-        let mut now = live.now.lock().unwrap();
+        let mut now = live.now.lock();
         now.tape = None;
         now.about.clone()
     }
@@ -641,7 +642,7 @@ impl Core {
         let gone = || ApiError::new(404, "NO_RECORDING", "This call has no finished recording.");
         let id = self.call(device, call)?.recording_id.ok_or_else(gone)?;
         if let Ok(live) = self.talk(device, call) {
-            live.now.lock().unwrap().about.recording_id = None;
+            live.now.lock().about.recording_id = None;
         }
         let (row, call) = (device.to_owned(), call.to_owned());
         let sql = "UPDATE calls SET recording = NULL WHERE device_id = ?1 AND id = ?2";
@@ -673,7 +674,7 @@ async fn keep_tape(core: &Core, device: &str, live: &Live, mut frames: mpsc::Rec
     core.store.write(move |c| c.execute(sql, params![row, one, media])).await?;
     {
         // Only now, so whoever sees that it is ready can also get it.
-        let mut now = live.now.lock().unwrap();
+        let mut now = live.now.lock();
         now.about.recording = now.tape.is_some();
         now.about.recording_id = Some(id.clone());
     }
@@ -703,7 +704,7 @@ async fn run(
                 None => break,
                 Some(TalkNews::Connected) => {
                     let about = {
-                        let mut now = live.now.lock().unwrap();
+                        let mut now = live.now.lock();
                         (now.connected, now.spoke) = (true, Instant::now());
                         if now.about.state == State::Calling {
                             now.about.state = State::Connecting;
@@ -717,11 +718,11 @@ async fn run(
                     }
                 }
                 Some(TalkNews::Keyframe) => {
-                    if let Some(screen) = &live.now.lock().unwrap().screen {
+                    if let Some(screen) = &live.now.lock().screen {
                         let _ = screen.try_send(Message::text("keyframe"));
                     }
                 }
-                Some(TalkNews::PeerMuted(on)) => live.now.lock().unwrap().about.peer_muted = on,
+                Some(TalkNews::PeerMuted(on)) => live.now.lock().about.peer_muted = on,
                 Some(TalkNews::Failed(why)) => {
                     tracing::warn!(device, why, "a call has no sound");
                     live.hang_up("failed");
@@ -733,7 +734,7 @@ async fn run(
             },
             Some(picture) = watch(&pictures) => live.see(picture),
             _ = beat.tick() => {
-                if live.now.lock().unwrap().connected {
+                if live.now.lock().connected {
                     // A full line means the other side is behind. The oldest sound goes.
                     let _ = mic.force_send(live.speak());
                 }
@@ -754,7 +755,7 @@ async fn run(
 
 async fn finish(core: &Core, device: &str, live: &Live) -> Result<()> {
     let about = {
-        let mut now = live.now.lock().unwrap();
+        let mut now = live.now.lock();
         now.about.state = State::Ended;
         now.about.ended_at = Some(crate::core::now());
         now.about.playing = false;

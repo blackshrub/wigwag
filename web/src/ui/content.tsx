@@ -81,6 +81,13 @@ const Votes = (p: { message: Message; options: string[] }) => {
   );
 };
 
+const LOST: Record<string, string> = {
+  waiting: 'This message came without its text. WhatsApp was asked to send it again.',
+  view_once: 'This can be opened once, and only on the phone.',
+  phone_only: 'WhatsApp shows this message only on the phone.',
+  fault: 'Wigwag could not read this message. The log says why. It is on the phone.',
+};
+
 type Of<T extends string> = Extract<Content, { type: T }>;
 export const Inside = (p: { message: Message }) => {
   const c = () => p.message.content;
@@ -107,6 +114,13 @@ export const Inside = (p: { message: Message }) => {
         <p class="quiet">
           <i>This message was deleted.</i>
         </p>
+      </Match>
+      <Match when={as('unreadable')}>
+        {(x) => (
+          <p class="quiet">
+            <i>{LOST[x().reason] ?? LOST.waiting}</i>
+          </p>
+        )}
       </Match>
       <Match when={gone()}>
         <Missing />

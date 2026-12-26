@@ -1,8 +1,8 @@
 //! Files in a bucket. The server here checks every signature the way Amazon describes it, with its own code.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::Router;
@@ -10,6 +10,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use hmac::{Hmac, KeyInit, Mac};
+use parking_lot::Mutex;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use wigwag::bucket::Place;
@@ -70,7 +71,7 @@ async fn serve(
         return (StatusCode::FORBIDDEN, b"<Error><Code>SignatureDoesNotMatch</Code></Error>".into());
     }
     let name = uri.path().strip_prefix("/files/wa/").expect("the bucket and the prefix").to_owned();
-    let mut files = server.files.lock().unwrap();
+    let mut files = server.files.lock();
     match method {
         Method::PUT => {
             files.insert(name, body.to_vec());
@@ -119,7 +120,7 @@ async fn a_file_moves_to_the_bucket_and_comes_back() {
     let id = api.call("media.upload", json!({ "file": { "base64": base64 } })).await["id"].as_str().unwrap().to_owned();
     let bucket = api.core.media.bucket.clone().unwrap();
     until("the file is in the bucket", async || bucket.has(&id).await.unwrap()).await;
-    assert_eq!(server.files.lock().unwrap()[&id], text.as_bytes());
+    assert_eq!(server.files.lock()[&id], text.as_bytes());
     // The bucket has the file a moment before its answer is here.
     until("nothing waits", async || serde_json::to_value(bucket.metrics()).unwrap() == json!({ "waiting": 0 })).await;
 
@@ -167,10 +168,10 @@ async fn what_is_removed_here_is_removed_there() {
     let erased = api.core.media.put(b"about a person").await.unwrap();
     let content = json!({ "type": "document", "file": { "id": wanted } });
     api.call("templates.save", json!({ "id": "price", "content": content })).await;
-    until("all three are there", async || server.files.lock().unwrap().len() == 3).await;
+    until("all three are there", async || server.files.lock().len() == 3).await;
 
     assert!(api.core.media.remove(&erased).await.unwrap());
-    until("the erased one is gone", async || !server.files.lock().unwrap().contains_key(&erased)).await;
+    until("the erased one is gone", async || !server.files.lock().contains_key(&erased)).await;
     assert!(api.core.media.here(&erased).await.unwrap().is_none());
 
     // Both left the disk long ago. Only the one that nothing needs leaves the bucket as well.
@@ -181,8 +182,8 @@ async fn what_is_removed_here_is_removed_there() {
     let long_ago = now() - 91 * 86_400;
     api.core.store.write(move |c| c.execute("UPDATE bucket_files SET used_at = ?1", [long_ago])).await.unwrap();
     assert_eq!(api.core.sweep(now()).await.unwrap().files, 1);
-    until("the old one is gone", async || server.files.lock().unwrap().len() == 1).await;
-    assert!(server.files.lock().unwrap().contains_key(&wanted));
+    until("the old one is gone", async || server.files.lock().len() == 1).await;
+    assert!(server.files.lock().contains_key(&wanted));
 }
 
 #[tokio::test]
@@ -204,7 +205,7 @@ async fn files_from_before_the_bucket_go_there_and_old_copies_leave_the_disk() {
     let core = open(Some(place.clone())).await;
     let bucket = core.media.bucket.clone().unwrap();
     until("it went to the bucket", async || bucket.has(&id).await.unwrap()).await;
-    assert_eq!(server.files.lock().unwrap()[&id], b"from before");
+    assert_eq!(server.files.lock()[&id], b"from before");
     assert!(path.is_file(), "it stays until the next look");
     drop((core, bucket));
 

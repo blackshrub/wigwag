@@ -263,6 +263,7 @@ async fn forward(cx: &Context, i: Forward) -> Result<Message, ApiError> {
         Content::Image { view_once: true, .. } | Content::Video { view_once: true, .. } => {
             return Err(refuse("A view once message cannot be forwarded."));
         }
+        Content::Unreadable { .. } => return Err(refuse("Nobody here knows what this message says.")),
         Content::Other { .. } | Content::Choice { .. } | Content::Order { .. } | Content::Album { .. } => {
             return Err(refuse("This kind of message cannot be forwarded. The pictures of an album can, one by one."));
         }

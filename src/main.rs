@@ -79,6 +79,7 @@ async fn run() -> Result<()> {
     let filing = matches!(command.as_deref(), Some("backup" | "restore" | "export"));
     let usual = if moving || looking || filing { "off" } else { "wigwag=info,warn" };
     tracing_subscriber::fmt().with_env_filter(env(&["WIGWAG_LOG"]).unwrap_or_else(|| usual.into())).init();
+    wigwag::guard::watch();
     let listen = env(&["WIGWAG_LISTEN"]).unwrap_or_else(|| "127.0.0.1:3000".into());
     if looking {
         let offline = std::env::args().any(|a| a == "--offline");

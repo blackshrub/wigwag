@@ -55,7 +55,7 @@ async fn a_person_approves_what_a_key_sends() {
     // What the owner sends goes past them.
     let own = api.call("messages.send_text", json!({ "to": ANA, "text": "mine" })).await;
     ends(&mut api, &own["id"], "read").await;
-    assert_eq!(api.whatsapp.sent.lock().unwrap().len(), 1);
+    assert_eq!(api.whatsapp.sent.lock().len(), 1);
 
     let waiting = api.call("messages.waiting", json!({})).await;
     let seen: Vec<_> = waiting.as_array().unwrap().iter().map(|w| (&w["key"], &w["message"]["text"])).collect();

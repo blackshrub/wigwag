@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use parking_lot::{Mutex, RwLock};
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -17,6 +18,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::access::Access;
 use crate::bucket::Bucket;
 use crate::engine::{Engine, Inbound, Link, LinkEvent, Passkey, Proxy, Reach, Sink};
+use crate::guard;
 use crate::health::{Counts, Health};
 use crate::media::MediaStore;
 use crate::ops::whatsapp::Act;
@@ -173,6 +175,8 @@ pub(crate) struct Line {
     pub(crate) heard: AtomicI64,
     /// When a connection without an answer was last replaced.
     pub(crate) revived: AtomicI64,
+    /// When a fault last broke this connection, and how many did shortly after each other.
+    faults: Mutex<(i64, u32)>,
     /// The message to the own number that waits for its answer: nothing, or the code of a refusal.
     pub(crate) test: Mutex<Option<(String, oneshot::Sender<Option<String>>)>>,
     /// One test at a time.
@@ -181,7 +185,7 @@ pub(crate) struct Line {
 
 impl Line {
     pub(crate) fn passkey(&self) -> PasskeyStep {
-        self.passkey.lock().unwrap().clone()
+        self.passkey.lock().clone()
     }
 }
 
@@ -195,8 +199,8 @@ struct Ear {
 #[async_trait]
 impl Sink for Ear {
     async fn event(&self, device: &str, event: LinkEvent) {
-        use LinkEvent::{Offline, Online, Passkey, Qr, QrExpired};
-        let own = matches!(event, Online { .. } | Offline { .. } | Qr { .. } | QrExpired | Passkey(_));
+        use LinkEvent::{Broken, Offline, Online, Passkey, Qr, QrExpired};
+        let own = matches!(event, Broken | Online { .. } | Offline { .. } | Qr { .. } | QrExpired | Passkey(_));
         let current = self.line.upgrade().is_some_and(|l| l.turn.load(Ordering::Relaxed) == self.turn);
         if current || !own {
             self.core.event(device, event).await;
@@ -301,19 +305,19 @@ impl Core {
                 tracing::error!(device = id, error = %format!("{e:#}"), "could not open the device");
             }
         }
-        tokio::spawn(webhook::deliver(core.clone()));
-        tokio::spawn(crate::chatwoot::serve(core.clone()));
+        guard::lasting(core.clone(), webhook::deliver);
+        guard::lasting(core.clone(), crate::chatwoot::serve);
         if let Some(bucket) = &core.media.bucket {
-            tokio::spawn(crate::bucket::run(Arc::downgrade(bucket)));
+            guard::lasting(Arc::downgrade(bucket), crate::bucket::run);
         }
         core.mirror.as_ref().map_or(Ok(()), crate::mirror::run)?;
-        tokio::spawn(crate::schedule::run_clock(Arc::downgrade(&core)));
-        tokio::spawn(crate::live::run(Arc::downgrade(&core)));
-        tokio::spawn(crate::keep::run(Arc::downgrade(&core)));
-        tokio::spawn(crate::access::run(Arc::downgrade(&core)));
-        tokio::spawn(crate::condition::run(Arc::downgrade(&core)));
+        guard::lasting(core.me.clone(), crate::schedule::run_clock);
+        guard::lasting(core.me.clone(), crate::live::run);
+        guard::lasting(core.me.clone(), crate::keep::run);
+        guard::lasting(core.me.clone(), crate::access::run);
+        guard::lasting(core.me.clone(), crate::condition::run);
         if core.settings.guests > 0 {
-            tokio::spawn(crate::guests::clean(Arc::downgrade(&core)));
+            guard::lasting(core.me.clone(), crate::guests::clean);
         }
         Ok(core)
     }
@@ -347,16 +351,17 @@ impl Core {
             counts: Counts::default(),
             heard: AtomicI64::new(0),
             revived: AtomicI64::new(0),
+            faults: Mutex::default(),
             test: Mutex::default(),
             testing: Arc::default(),
         });
-        self.lines.write().unwrap().insert(id.into(), line.clone());
-        tokio::spawn(run_queue(self.me.clone(), id.into(), Arc::downgrade(&line)));
+        self.lines.write().insert(id.into(), line.clone());
+        guard::lasting((self.me.clone(), id.to_owned(), Arc::downgrade(&line)), run_queue);
         line
     }
 
     pub(crate) fn line(&self, id: &str) -> Result<Arc<Line>, ApiError> {
-        self.lines.read().unwrap().get(id).cloned().ok_or_else(|| {
+        self.lines.read().get(id).cloned().ok_or_else(|| {
             ApiError::new(
                 404,
                 "DEVICE_NOT_FOUND",
@@ -370,7 +375,7 @@ impl Core {
         if let Some(id) = named {
             return self.line(id).map(|_| id.to_owned());
         }
-        let lines = self.lines.read().unwrap();
+        let lines = self.lines.read();
         match (lines.len(), lines.keys().next()) {
             (1, Some(only)) => Ok(only.clone()),
             (0, _) => Err(ApiError::new(404, "DEVICE_NOT_FOUND", "No device yet. Create one with POST /devices.")),
@@ -459,8 +464,8 @@ impl Core {
         if let Some(link) = line.link.lock().await.take() {
             link.stop().await;
         }
-        *line.qr.lock().unwrap() = None;
-        *line.passkey.lock().unwrap() = NO_PASSKEY;
+        *line.qr.lock() = None;
+        *line.passkey.lock() = NO_PASSKEY;
         if line.online.swap(false, Ordering::Relaxed) {
             self.device_event(id, "device.disconnected", json!({ "reason": reason })).await?;
         }
@@ -546,7 +551,7 @@ impl Core {
             .map(|mut d| {
                 if self.is_online(&d.id) {
                     d.state = "logged_in";
-                } else if self.line(&d.id).is_ok_and(|l| l.qr.lock().unwrap().is_some()) {
+                } else if self.line(&d.id).is_ok_and(|l| l.qr.lock().is_some()) {
                     d.state = "connecting";
                 }
                 if d.restricted_until.is_some_and(|t| t <= now()) {
@@ -572,7 +577,7 @@ impl Core {
             if line.online.load(Ordering::Relaxed) {
                 return Ok(Login::AlreadyLinked);
             }
-            if let Some(qr) = line.qr.lock().unwrap().clone().filter(|q| q.expires_at > now()) {
+            if let Some(qr) = line.qr.lock().clone().filter(|q| q.expires_at > now()) {
                 return Ok(Login::Scan(qr));
             }
             if timeout_at(deadline, notices.recv()).await.is_err() {
@@ -598,8 +603,8 @@ impl Core {
     }
 
     pub fn qr_by_token(&self, token: &str) -> Option<Qr> {
-        let lines = self.lines.read().unwrap();
-        lines.values().find_map(|l| l.qr.lock().unwrap().clone().filter(|q| q.token == token && q.expires_at > now()))
+        let lines = self.lines.read();
+        lines.values().find_map(|l| l.qr.lock().clone().filter(|q| q.token == token && q.expires_at > now()))
     }
 
     /// Whether the phone still lists this device, because WhatsApp did not confirm the goodbye.
@@ -622,7 +627,7 @@ impl Core {
     /// Like `logout`, it tells whether the phone still lists the device.
     pub async fn remove_device(&self, id: &str) -> Result<bool, ApiError> {
         let listed = self.logout(id).await?;
-        let line = self.lines.write().unwrap().remove(id);
+        let line = self.lines.write().remove(id);
         let row = id.to_owned();
         self.store.write(move |c| c.execute("DELETE FROM devices WHERE id = ?1", [row])).await?;
         self.forget_webhooks_of(id);
@@ -666,21 +671,38 @@ impl Core {
             line.heard.store(now(), Ordering::Relaxed);
         }
         if let LinkEvent::Ack { id, refused } = &event {
-            let test = line.test.lock().unwrap().take_if(|(sent, _)| sent == id);
+            let test = line.test.lock().take_if(|(sent, _)| sent == id);
             if let Some((_, reply)) = test {
                 let _ = reply.send(refused.clone());
                 return Ok(());
             }
         }
         match event {
+            LinkEvent::Broken => {
+                let pause = {
+                    let mut faults = line.faults.lock();
+                    let again = now() - faults.0 < 3600;
+                    *faults = (now(), if again { faults.1 + 1 } else { 0 });
+                    Duration::from_secs(5 << faults.1.min(6))
+                };
+                let (core, device, turn) = (self.arc(), device.to_owned(), line.turn.load(Ordering::Relaxed));
+                tokio::spawn(async move {
+                    tokio::time::sleep(pause).await;
+                    // Several parts can break at once, and one new connection cures them all.
+                    let same = core.line(&device).is_ok_and(|line| line.turn.load(Ordering::Relaxed) == turn);
+                    if same && let Err(e) = core.reconnect_for(&device, "fault").await {
+                        tracing::warn!(device, error = e.message, "could not connect after a fault");
+                    }
+                });
+            }
             LinkEvent::Qr { code, ttl } => {
                 let token = uuid::Uuid::new_v4().to_string();
                 let expires_at = now() + ttl.as_secs() as i64;
-                *line.qr.lock().unwrap() = Some(Qr { code, token, expires_at });
+                *line.qr.lock() = Some(Qr { code, token, expires_at });
                 self.tell("device.qr", device, vec![], json!({ "expires_at": expires_at }));
             }
             LinkEvent::QrExpired => {
-                *line.qr.lock().unwrap() = None;
+                *line.qr.lock() = None;
                 if let Some(link) = line.link.lock().await.take() {
                     link.stop().await;
                 }
@@ -732,8 +754,8 @@ impl Core {
                         )
                     })
                     .await?;
-                *line.qr.lock().unwrap() = None;
-                *line.passkey.lock().unwrap() = NO_PASSKEY;
+                *line.qr.lock() = None;
+                *line.passkey.lock() = NO_PASSKEY;
                 line.online.store(true, Ordering::Relaxed);
                 line.wake.notify_one();
                 self.renew_live(device).await?;
@@ -863,7 +885,7 @@ impl Core {
                     Passkey::Failed(error) => PasskeyStep { error: Some(error), ..NO_PASSKEY },
                 };
                 let data = json!({ "status": step.status, "code": step.code, "error": step.error });
-                *line.passkey.lock().unwrap() = step;
+                *line.passkey.lock() = step;
                 self.device_event(device, "device.passkey", data).await?;
             }
             LinkEvent::Call(news) => self.call_news(device, news).await?,
@@ -875,11 +897,18 @@ impl Core {
     }
 }
 
+/// Whether taking in messages met a fault, here or in the store.
+fn broke(done: &Result<Result<()>, guard::Broken>) -> bool {
+    done.as_ref().map_or(true, |done| done.as_ref().is_err_and(|e| e.is::<guard::Broken>()))
+}
+
 #[async_trait]
 impl Sink for Core {
     async fn event(&self, device: &str, event: LinkEvent) {
-        if let Err(e) = self.handle(device, event).await {
-            tracing::error!(device, error = %format!("{e:#}"), "could not store a WhatsApp event");
+        match guard::task(self.handle(device, event)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::error!(device, error = %format!("{e:#}"), "could not store a WhatsApp event"),
+            Err(_) => tracing::error!(device, "a WhatsApp event was left out"),
         }
     }
 
@@ -887,6 +916,24 @@ impl Sink for Core {
         if let Ok(line) = self.line(device) {
             line.heard.store(now(), Ordering::Relaxed);
         }
-        self.receive(device, batch).await
+        let batch = Arc::new(batch);
+        let done = guard::task(self.receive(device, batch.clone())).await;
+        if !broke(&done) {
+            return done?;
+        }
+        // WhatsApp brings what is not accepted again and again, so one message must not hold up the others for ever.
+        for m in batch.iter() {
+            let done = guard::task(self.receive(device, Arc::new(vec![m.clone()]))).await;
+            if !broke(&done) {
+                done??;
+                continue;
+            }
+            tracing::error!(device, id = m.id, "this message broke Wigwag, so only its place is kept");
+            let done = guard::task(self.receive(device, Arc::new(vec![m.unreadable("fault")]))).await;
+            if !broke(&done) {
+                done??;
+            }
+        }
+        Ok(())
     }
 }

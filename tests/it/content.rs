@@ -63,7 +63,7 @@ async fn send(api: &mut Api, kind: &str, mut body: Value) -> (Value, Content) {
     body["wait_seconds"] = 20.into();
     let answer = api.call(&format!("messages.send_{kind}"), body).await;
     assert!(["accepted", "delivered", "read"].contains(&answer["state"].as_str().unwrap()), "{kind}: {answer}");
-    let sent = api.whatsapp.sent.lock().unwrap();
+    let sent = api.whatsapp.sent.lock();
     let found = sent.iter().find(|m| answer["id"] == m.id.as_str()).unwrap_or_else(|| panic!("{kind} never arrived"));
     (answer, found.content.clone())
 }
@@ -181,12 +181,12 @@ async fn a_file_can_come_from_a_link_a_form_or_an_id() {
     assert_eq!((status, answer["parts"].as_array().unwrap().len()), (202, 3), "{answer}");
     let last = answer["parts"][2].as_str().unwrap();
     for _ in 0..500 {
-        if api.whatsapp.sent.lock().unwrap().iter().any(|m| m.id == last) {
+        if api.whatsapp.sent.lock().iter().any(|m| m.id == last) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let sent = api.whatsapp.sent.lock().unwrap();
+    let sent = api.whatsapp.sent.lock();
     let start = sent.iter().position(|m| answer["id"] == m.id.as_str()).unwrap();
     let kinds: Vec<&str> = sent[start..].iter().map(|m| m.content.kind()).collect();
     assert_eq!(kinds, ["album", "image", "video", "image"]);
@@ -219,7 +219,7 @@ async fn every_other_kind_arrives() {
         let (answer, content) = send(&mut api, kind, body).await;
         assert_eq!((&answer["kind"], content.kind()), (&json!(kind), kind));
     }
-    let secrets: Vec<bool> = api.whatsapp.sent.lock().unwrap().iter().map(|m| m.extras.secret.is_some()).collect();
+    let secrets: Vec<bool> = api.whatsapp.sent.lock().iter().map(|m| m.extras.secret.is_some()).collect();
     assert_eq!(secrets.iter().filter(|s| **s).count(), 3);
 
     // The one general route takes them all.
@@ -290,7 +290,7 @@ async fn one_request_is_one_message_and_can_wait_or_be_taken_back() {
     assert_eq!((status, &gone["state"], &gone["error_code"]), (200, &json!("failed"), &json!("CANCELLED")));
     let (status, refused) = api.ask("owner", "POST", &cancel(&soon["id"]), Value::Null).await;
     assert_eq!((status, &refused["error"]["code"]), (409, &json!("ALREADY_SENT")));
-    assert!(!api.whatsapp.sent.lock().unwrap().iter().any(|m| later["id"] == m.id.as_str()));
+    assert!(!api.whatsapp.sent.lock().iter().any(|m| later["id"] == m.id.as_str()));
 }
 
 #[tokio::test]
@@ -304,12 +304,12 @@ async fn a_slow_upload_holds_up_its_own_chat_only() {
     send(&mut api, "text", json!({ "text": "Quick" })).await;
     assert!(start.elapsed() < Duration::from_secs(2), "another chat waited {:?}", start.elapsed());
     for _ in 0..1000 {
-        if api.whatsapp.sent.lock().unwrap().len() == 3 {
+        if api.whatsapp.sent.lock().len() == 3 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let order: Vec<Value> = api.whatsapp.sent.lock().unwrap().iter().map(|m| json!(m.id)).collect();
+    let order: Vec<Value> = api.whatsapp.sent.lock().iter().map(|m| json!(m.id)).collect();
     assert_eq!(order[1..], [image, after]);
 }
 
@@ -376,7 +376,7 @@ async fn a_received_file_can_be_opened_marked_and_passed_on() {
     let sent = api.call("messages.forward", json!({ "id": "IN1", "to": "6281200000002", "wait_seconds": 20 })).await;
     let stored = sent["content"]["file"]["id"].as_str().unwrap().to_owned();
     assert_eq!(get(&format!("/media/{stored}"), None).await.bytes().await.unwrap(), photo);
-    let all = api.whatsapp.sent.lock().unwrap();
+    let all = api.whatsapp.sent.lock();
     let passed = all.iter().find(|m| sent["id"] == m.id.as_str()).unwrap();
     assert!(passed.extras.forwarded && passed.content.text() == Some("Look"));
 }
@@ -388,7 +388,7 @@ async fn answers_changes_and_votes_belong_to_their_message() {
     let deliver = async |message: Inbound| whatsapp.deliver("shop", message).await.unwrap();
     deliver(received("Q1", words("Are you open?"), None)).await;
     let (_, _) = send(&mut api, "text", json!({ "text": "Yes", "reply_to": "Q1" })).await;
-    let quote = whatsapp.sent.lock().unwrap().last().unwrap().reply.clone().unwrap();
+    let quote = whatsapp.sent.lock().last().unwrap().reply.clone().unwrap();
     assert_eq!((quote.author.as_str(), quote.text.as_deref()), (FRIEND_JID, Some("Are you open?")));
 
     let change = |change: Change| received("C1", words(""), Some(change));

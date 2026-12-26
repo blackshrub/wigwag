@@ -40,7 +40,7 @@ pub struct Progress {
 
 impl Core {
     pub fn chatwoot_history(&self, device: &str) -> Progress {
-        let known = self.bridges().history.lock().unwrap().get(device).cloned();
+        let known = self.bridges().history.lock().get(device).cloned();
         known.unwrap_or(Progress { state: "idle", ..Progress::default() })
     }
 
@@ -69,7 +69,7 @@ impl Core {
             ..Progress::default()
         };
         {
-            let mut all = self.bridges().history.lock().unwrap();
+            let mut all = self.bridges().history.lock();
             if all.get(device).is_some_and(|p| p.state == "running") {
                 let text = "The messages from before are already on their way to Chatwoot.";
                 return Err(ApiError::new(409, "SYNC_ALREADY_RUNNING", text));
@@ -101,7 +101,7 @@ impl Core {
     }
 
     fn note_history(&self, device: &str, change: impl FnOnce(&mut Progress)) {
-        if let Some(progress) = self.bridges().history.lock().unwrap().get_mut(device) {
+        if let Some(progress) = self.bridges().history.lock().get_mut(device) {
             change(progress);
         }
     }

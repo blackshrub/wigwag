@@ -1,6 +1,7 @@
 //! What arrives from WhatsApp: messages, and changes to earlier ones.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -12,6 +13,7 @@ use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, STATUS, now};
 use crate::engine::{Change, Inbound, Sealed};
 use crate::gowa;
+use crate::guard;
 use crate::health::Counts;
 use crate::outbox;
 use crate::people::number;
@@ -71,7 +73,25 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
             m.raw,
             m.at
         ])?;
-    if new == 0 {
+    let known = matches!(m.content, Content::Unreadable { .. });
+    let words = new == 0 && !known && c
+        .prepare_cached(
+            "UPDATE messages SET kind = ?3, body = ?4, content = ?5, extras = ?6, reply_to = ?7, raw = ?8, updated_at = ?9
+             WHERE device_id = ?1 AND id = ?2 AND kind = 'unreadable'",
+        )?
+        .execute(params![
+            device,
+            m.id,
+            m.content.kind(),
+            text,
+            text_of(&m.content),
+            text_of(&extras),
+            m.reply_to,
+            m.raw,
+            now()
+        ])?
+        > 0;
+    if new == 0 && !words {
         return Ok(None);
     }
     if !m.from_me && !m.name.is_empty() && !m.sender.is_empty() {
@@ -90,9 +110,15 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
          ON CONFLICT DO UPDATE SET last_in_at = coalesce(excluded.last_in_at, last_in_at),
             last_out_at = coalesce(excluded.last_out_at, last_out_at), last_at = max(coalesce(last_at, 0), ?4),
             first_out_at = coalesce(first_out_at, excluded.first_out_at),
-            name = coalesce(?3, name), unread = iif(?5, 0, unread + 1)",
+            name = coalesce(?3, name), unread = iif(?5, 0, unread + ?6)",
     )?
-    .execute(params![device, m.chat, name, m.at, m.from_me])?;
+    // The place of a message without its words was counted when it came.
+    .execute(params![device, m.chat, name, m.at, m.from_me, !words])?;
+    if let Content::Unreadable { reason } = &m.content {
+        let mut payload = about(c, device, m)?;
+        payload.insert("reason".into(), json!(reason));
+        return Ok(Some(("message.unreadable", m.id.clone(), payload.into())));
+    }
     let hidden: Vec<&str> = m.mentions.iter().map(|a| a.0.as_str()).filter(|a| a.ends_with("@lid")).collect();
     let mut payload = about(c, device, m)?;
     let more = json!({
@@ -371,7 +397,7 @@ impl Core {
     }
 
     /// Returns only after everything is on disk.
-    pub(crate) async fn receive(&self, device: &str, batch: Vec<Inbound>) -> Result<()> {
+    pub(crate) async fn receive(&self, device: &str, batch: Arc<Vec<Inbound>>) -> Result<()> {
         let mut opened: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for (index, m) in batch.iter().enumerate() {
             if let Some(votes) = self.opened(device, m).await? {
@@ -408,7 +434,10 @@ impl Core {
             })
             .await?;
         if let Ok(line) = self.line(device) {
-            Counts::add(&line.counts.received, fresh.iter().filter(|m| !m.from_me).count());
+            let (lost, read): (Vec<_>, Vec<_>) =
+                fresh.iter().partition(|m| matches!(m.content, Content::Unreadable { .. }));
+            Counts::add(&line.counts.unreadable, lost.len());
+            Counts::add(&line.counts.received, read.iter().filter(|m| !m.from_me).count());
         }
         for (event, id, payload) in stored {
             self.tell(event, device, vec![id], payload);
@@ -417,8 +446,8 @@ impl Core {
         self.line(device).ok().inspect(|line| line.wake.notify_one());
         let (core, device) = (self.arc(), device.to_owned());
         tokio::spawn(async move {
-            for m in fresh {
-                core.react_to(&device, m).await;
+            for m in fresh.into_iter().filter(|m| !matches!(m.content, Content::Unreadable { .. })) {
+                let _ = guard::task(core.react_to(&device, m)).await;
             }
         });
         Ok(())
@@ -442,7 +471,7 @@ impl Core {
             raw: None,
             at: now(),
         };
-        self.receive(device, vec![m]).await.map_err(ApiError::from)
+        self.receive(device, Arc::new(vec![m])).await.map_err(ApiError::from)
     }
 
     /// The secret of a poll or an event this number sent itself.

@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -18,6 +18,7 @@ pub(crate) struct Counts {
     pub sent: AtomicU64,
     pub received: AtomicU64,
     pub failed: AtomicU64,
+    pub unreadable: AtomicU64,
 }
 
 impl Counts {
@@ -61,6 +62,8 @@ pub struct Metrics {
     /// Only when a copy goes to PostgreSQL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub postgres: Option<crate::mirror::MirrorMetrics>,
+    /// Faults in Wigwag since the start. The log names the place of each.
+    pub faults: u64,
     pub system: SystemMetrics,
 }
 
@@ -77,6 +80,8 @@ pub struct DeviceMetrics {
     pub sent: u64,
     pub received: u64,
     pub failed: u64,
+    /// Messages that came without their words.
+    pub unreadable: u64,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -157,7 +162,7 @@ fn folders(data: &Path) -> BTreeMap<String, u64> {
 impl Core {
     fn system(&self) -> SystemMetrics {
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        let mut kept = self.health.folders.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = self.health.folders.lock();
         if kept.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(60)) {
             *kept = Some((Instant::now(), folders(&self.store.folder)));
         }
@@ -187,6 +192,7 @@ impl Core {
                 sent: read(&line.counts.sent),
                 received: read(&line.counts.received),
                 failed: read(&line.counts.failed),
+                unreadable: read(&line.counts.unreadable),
                 id: d.id,
             })
         });
@@ -207,6 +213,7 @@ impl Core {
             },
             bucket: self.media.bucket.as_ref().map(|b| b.metrics()),
             postgres: self.mirror.as_ref().map(|m| m.metrics()).transpose()?,
+            faults: crate::guard::FAULTS.load(Ordering::Relaxed),
             system,
         })
     }
@@ -237,6 +244,8 @@ impl Metrics {
         family("messages_sent_total", "counter", "Messages that WhatsApp accepted.", each(|d| d.sent as f64));
         family("messages_received_total", "counter", "Messages that came in.", each(|d| d.received as f64));
         family("messages_failed_total", "counter", "Messages that were not sent.", each(|d| d.failed as f64));
+        let help = "Messages that came without their words.";
+        family("messages_unreadable_total", "counter", help, each(|d| d.unreadable as f64));
         let answers = [("delivered", self.webhooks.delivered), ("refused", self.webhooks.refused)];
         let answers = answers.map(|(name, n)| (format!("{{result=\"{name}\"}}"), n as f64)).to_vec();
         family("webhook_attempts_total", "counter", "Webhook requests by result.", answers);
@@ -253,6 +262,7 @@ impl Metrics {
             family("postgres_up", "gauge", help, one(copy.error.is_none().into()));
         }
         let s = &self.system;
+        family("faults_total", "counter", "Faults in Wigwag.", one(self.faults as f64));
         family("cpu_seconds_total", "counter", "Processor time used.", one(s.cpu_seconds));
         family("memory_bytes", "gauge", "Memory in use.", one(s.memory_bytes as f64));
         family("disk_free_bytes", "gauge", "Free space where the data is kept.", one(s.disk_free_bytes as f64));

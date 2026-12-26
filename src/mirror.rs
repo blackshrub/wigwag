@@ -6,10 +6,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use parking_lot::Mutex;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
@@ -466,7 +467,7 @@ impl Mirror {
 
     pub fn metrics(&self) -> Result<MirrorMetrics> {
         let waiting = self.store.read_now(|c| c.query_row("SELECT count(*) FROM mirror_waiting", [], |r| r.get(0)))?;
-        Ok(MirrorMetrics { waiting, error: self.trouble.lock().unwrap_or_else(|e| e.into_inner()).clone() })
+        Ok(MirrorMetrics { waiting, error: self.trouble.lock().clone() })
     }
 
     /// Opens a connection, and begins the copy again when the two sides do not belong together.
@@ -592,7 +593,7 @@ fn work(mirror: &Weak<Mirror>, runtime: &tokio::runtime::Handle) {
     let mut pause = OFTEN;
     while let Some(here) = mirror.upgrade() {
         let trouble = here.carry(&mut server, runtime).err().map(|e| format!("{e:#}"));
-        let before = std::mem::replace(&mut *here.trouble.lock().unwrap_or_else(|e| e.into_inner()), trouble.clone());
+        let before = std::mem::replace(&mut *here.trouble.lock(), trouble.clone());
         drop(here);
         match (&before, &trouble) {
             (None, Some(why)) => tracing::warn!(error = why, "PostgreSQL does not take the copy, so changes wait here"),

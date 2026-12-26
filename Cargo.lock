@@ -4278,6 +4278,7 @@ dependencies = [
  "image",
  "jiff",
  "md-5",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "qrcode",
  "rand 0.10.5",

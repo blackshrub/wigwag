@@ -16,6 +16,7 @@ pub mod doctor;
 pub mod engine;
 pub mod events;
 mod gowa;
+pub mod guard;
 pub mod guests;
 pub mod health;
 pub mod http;

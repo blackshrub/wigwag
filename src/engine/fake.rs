@@ -2,14 +2,15 @@
 //! Numbers that end in 463 are refused the way WhatsApp refuses a new chat from a restricted number.
 //! With `--demo` the people behind the other numbers take their time and have habits, see `PEOPLE`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use parking_lot::Mutex;
 use serde_json::Value;
 
 use crate::content::Content;
@@ -73,6 +74,8 @@ pub struct Fake {
     sinks: Arc<Mutex<HashMap<String, Arc<dyn Sink>>>>,
     /// Numbers that were linked before they came here.
     moved: Mutex<HashMap<i32, (String, String)>>,
+    /// What breaks Wigwag: a chat it writes to, a poll whose vote it opens, or the word `act`.
+    pub breaks: Arc<Mutex<HashSet<String>>>,
     /// The other side of each call. Sending something hangs up there.
     peers: Peers,
     /// When set, "WhatsApp" refuses this version until it is renewed.
@@ -94,7 +97,7 @@ impl Fake {
 
     /// Anything else "WhatsApp" can tell a device.
     pub async fn tell(&self, device: &str, event: LinkEvent) {
-        let sink = self.sinks.lock().unwrap().get(device).cloned();
+        let sink = self.sinks.lock().get(device).cloned();
         if let Some(sink) = sink {
             sink.event(device, event).await;
         }
@@ -102,14 +105,14 @@ impl Fake {
 
     /// The other side of a call hangs up.
     pub fn hang_up(&self, call: &str) {
-        if let Some(peer) = self.peers.lock().unwrap().remove(call) {
+        if let Some(peer) = self.peers.lock().remove(call) {
             let _ = peer.try_send(());
         }
     }
 
     /// Lets something arrive on a device, as if someone had sent it.
     pub async fn deliver(&self, device: &str, message: Inbound) -> Result<()> {
-        let sink = self.sinks.lock().unwrap().get(device).cloned();
+        let sink = self.sinks.lock().get(device).cloned();
         match sink {
             Some(sink) => sink.inbound(device, vec![message]).await,
             None => anyhow::bail!("the device {device} was never opened"),
@@ -127,6 +130,7 @@ struct FakeLink {
     sent: Arc<Mutex<Vec<Outgoing>>>,
     upload_ms: Arc<AtomicU64>,
     lose_answers: Arc<AtomicBool>,
+    breaks: Arc<Mutex<HashSet<String>>>,
     peers: Peers,
 }
 
@@ -161,7 +165,7 @@ impl Talk for Echo {
 impl FakeLink {
     fn talk(&self, id: String, wires: Wires, answered: Option<CallNews>) -> Arc<dyn Talk> {
         let ((tell, news), (over, ended)) = (async_channel::bounded(8), async_channel::bounded(1));
-        self.peers.lock().unwrap().insert(id.clone(), over.clone());
+        self.peers.lock().insert(id.clone(), over.clone());
         let (sink, device) = (self.sink.clone(), self.device.clone());
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -197,7 +201,7 @@ impl Engine for Fake {
     async fn adopt(&self, keys: &Keys) -> Result<Adopted> {
         let session = self.create().await?;
         let phone = keys.jid.split([':', '@']).next().unwrap_or_default();
-        self.moved.lock().unwrap().insert(session, (format!("{phone}@s.whatsapp.net"), keys.name.clone()));
+        self.moved.lock().insert(session, (format!("{phone}@s.whatsapp.net"), keys.name.clone()));
         Ok(Adopted { session, conversations: keys.sessions.len(), unreadable: 0 })
     }
 
@@ -215,11 +219,11 @@ impl Engine for Fake {
         shown: &str,
         sink: Arc<dyn Sink>,
     ) -> Result<Arc<dyn Link>> {
-        let known = self.moved.lock().unwrap().get(&session).cloned();
+        let known = self.moved.lock().get(&session).cloned();
         let scan = known.is_none();
         let (jid, name) = known.unwrap_or_else(|| (format!("628{session:09}@s.whatsapp.net"), "Demo".to_owned()));
         let world = match self.lively {
-            true => self.worlds.lock().unwrap().entry(device.into()).or_default().clone(),
+            true => self.worlds.lock().entry(device.into()).or_default().clone(),
             false => self.world.clone(),
         };
         let link = Arc::new(FakeLink {
@@ -232,10 +236,11 @@ impl Engine for Fake {
             sent: self.sent.clone(),
             upload_ms: self.upload_ms.clone(),
             lose_answers: self.lose_answers.clone(),
+            breaks: self.breaks.clone(),
             peers: self.peers.clone(),
         });
-        self.sinks.lock().unwrap().insert(device.into(), sink.clone());
-        self.shown.lock().unwrap().insert(device.into(), shown.into());
+        self.sinks.lock().insert(device.into(), sink.clone());
+        self.shown.lock().insert(device.into(), shown.into());
         let device = device.to_owned();
         let outdated = self.outdated.load(Ordering::Relaxed);
         tokio::spawn(async move {
@@ -285,6 +290,12 @@ fn reply(to: &Outgoing) -> Inbound {
     }
 }
 
+impl FakeLink {
+    fn may_break(&self, on: &str) {
+        assert!(!self.breaks.lock().contains(on), "a fault that a test asked for");
+    }
+}
+
 #[async_trait]
 impl Link for FakeLink {
     async fn prepare(&self, message: &Outgoing) -> Result<Vec<u8>, SendFailure> {
@@ -306,6 +317,7 @@ impl Link for FakeLink {
 
     /// A simulated vote is not encrypted: it is the numbers of the chosen options.
     async fn unseal(&self, vote: Sealed) -> Option<Vec<String>> {
+        self.may_break(&vote.message);
         if vote.is_event {
             return String::from_utf8(vote.sealed).ok().map(|word| vec![word]);
         }
@@ -313,9 +325,10 @@ impl Link for FakeLink {
     }
 
     async fn send(&self, message: &Outgoing) -> Result<(), SendFailure> {
+        self.may_break(&message.chat);
         // Only tests ask for these two lists, and in a playground they would grow for ever.
         if !self.lively {
-            *self.seen.lock().unwrap().entry(message.id.clone()).or_default() += 1;
+            *self.seen.lock().entry(message.id.clone()).or_default() += 1;
         }
         if self.lose_answers.load(Ordering::Relaxed) {
             return Ok(());
@@ -331,7 +344,7 @@ impl Link for FakeLink {
         let refused = (habit == Habit::IsRefused).then(|| "463".to_owned());
         let accepted = refused.is_none();
         if accepted && !self.lively {
-            self.sent.lock().unwrap().push(message.clone());
+            self.sent.lock().push(message.clone());
         }
         self.sink.event(&self.device, LinkEvent::Ack { id: message.id.clone(), refused }).await;
         if accepted && !(self.lively && habit == Habit::IsOff) {
@@ -363,6 +376,7 @@ impl Link for FakeLink {
     }
 
     async fn act(&self, action: Action) -> Result<Value, ApiError> {
+        self.may_break("act");
         if let Action::AskHistory(ask) = &action {
             // The phone knows one message from a minute earlier.
             let (sink, device, chat, at) = (self.sink.clone(), self.device.clone(), ask.chat.clone(), ask.at - 60);
@@ -385,7 +399,7 @@ impl Link for FakeLink {
             let past = Past { chats: vec![chat], messages: vec![earlier], ..Past::default() };
             tokio::spawn(async move { sink.event(&device, LinkEvent::Past(past)).await });
         }
-        self.world.lock().unwrap().act(&self.jid, action)
+        self.world.lock().act(&self.jid, action)
     }
 
     /// Numbers that end in 404 never answer.

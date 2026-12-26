@@ -7,8 +7,9 @@ mod to;
 mod words;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 
+use parking_lot::{Mutex, RwLock};
 use rusqlite::{Connection as Db, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -166,7 +167,7 @@ impl Bridges {
     }
 
     pub fn wish(&self, device: &str) -> Option<Wish> {
-        if let Some(kept) = self.all.read().unwrap().get(device) {
+        if let Some(kept) = self.all.read().get(device) {
             return Some(kept.wish.clone());
         }
         let (named, wish) = self.server.as_ref()?;
@@ -186,7 +187,7 @@ impl Bridges {
     }
 
     pub fn forget(&self, device: &str) {
-        self.all.write().unwrap().remove(device);
+        self.all.write().remove(device);
     }
 
     fn http(&self) -> &reqwest::Client {
@@ -194,13 +195,13 @@ impl Bridges {
     }
 
     fn turn(&self, device: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.turns.lock().unwrap().entry(device.into()).or_default().clone()
+        self.turns.lock().entry(device.into()).or_default().clone()
     }
 
     /// The device whose inbox this is.
     fn device_of(&self, account: i64, inbox: i64) -> Option<String> {
         let fits = |w: &Wish| w.account_id == account && w.inbox_id == Some(inbox);
-        let all = self.all.read().unwrap();
+        let all = self.all.read();
         let own = all.iter().find(|(_, kept)| fits(&kept.wish)).map(|(device, _)| device.clone());
         own.or_else(|| self.server.as_ref().filter(|(_, w)| fits(w)).map(|(d, _)| d.clone().unwrap_or_default()))
     }
@@ -268,7 +269,7 @@ impl Core {
     }
 
     pub async fn chatwoot(&self, device: &str) -> Result<Connection, ApiError> {
-        let kept = self.bridges().all.read().unwrap().get(device).cloned();
+        let kept = self.bridges().all.read().get(device).cloned();
         let wish = self.bridges().wish(device).ok_or_else(missing)?;
         let row = device.to_owned();
         let last = self.store.read(move |c| crate::webhook::last_of(c, RECEIVER, Some(&row))).await?;
@@ -300,7 +301,7 @@ impl Core {
     pub async fn connect_chatwoot(&self, device: &str, mut wish: Wish, as_told: bool) -> Result<Connection, ApiError> {
         self.line(device)?;
         wish.tidy()?;
-        let known = self.bridges().all.read().unwrap().get(device).cloned();
+        let known = self.bridges().all.read().get(device).cloned();
         let moved = known.as_ref().is_some_and(|k| {
             let inbox = wish.inbox_id.is_some() && k.wish.inbox_id != wish.inbox_id;
             k.wish.url != wish.url || k.wish.account_id != wish.account_id || inbox
@@ -337,7 +338,7 @@ impl Core {
                 )
             })
             .await?;
-        self.bridges().all.write().unwrap().insert(device.into(), Kept { wish, created_at, updated_at: at });
+        self.bridges().all.write().insert(device.into(), Kept { wish, created_at, updated_at: at });
         Ok(())
     }
 
@@ -422,7 +423,7 @@ impl Core {
 
     /// The conversations stay in Chatwoot. Here nothing of them is kept.
     pub async fn disconnect_chatwoot(&self, device: &str) -> Result<(), ApiError> {
-        if !self.bridges().all.read().unwrap().contains_key(device) {
+        if !self.bridges().all.read().contains_key(device) {
             let text =
                 "This connection comes from the environment of the gateway. Take the CHATWOOT settings out there.";
             let there = self.bridges().wish(device).is_some();

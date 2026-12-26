@@ -2,6 +2,7 @@
 //! fake one used in tests all sit behind these traits.
 
 mod actions;
+mod careful;
 mod channel;
 mod compose;
 pub mod fake;
@@ -36,6 +37,8 @@ pub enum LinkEvent {
         code: String,
         ttl: Duration,
     },
+    /// A fault in the connection. A part of it may have stopped, so it has to be made anew.
+    Broken,
     /// The code expired without a scan.
     QrExpired,
     /// A phone was just linked. `business` when it runs WhatsApp Business.
@@ -261,6 +264,14 @@ pub struct Inbound {
     /// WhatsApp's own form of the message, for its files and for quoting it.
     pub raw: Option<Vec<u8>>,
     pub at: i64,
+}
+
+impl Inbound {
+    /// The same message, when nobody here can know what it says.
+    pub fn unreadable(&self, reason: &str) -> Self {
+        let content = Content::Unreadable { reason: reason.into() };
+        Self { content, change: None, reply_to: None, mentions: Vec::new(), origin: None, raw: None, ..self.clone() }
+    }
 }
 
 /// The message an outgoing one answers.

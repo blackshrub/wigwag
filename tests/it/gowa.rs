@@ -414,7 +414,7 @@ async fn sending(c: &mut Client) {
     let image = json!({ "phone": "status@broadcast", "image": file("a.png"), "allow_reshare": true });
     c.call("POST", "/send/image", image).await;
     {
-        let sent = c.api.whatsapp.sent.lock().unwrap();
+        let sent = c.api.whatsapp.sent.lock();
         assert_eq!(sent.iter().map(|m| m.extras.reshare).collect::<Vec<_>>(), [false, false, true, false, true]);
         assert_eq!((sent[0].extras.forwarded, sent[0].extras.disappearing_seconds), (true, Some(86400)));
         assert!(sent[1].reply.is_some());
@@ -499,7 +499,7 @@ async fn chatwoot(c: &mut Client) {
         (&made["inbox_id"], &made["inbox_created"], &made["api_token"]),
         (&json!(7), &json!(true), &json!("****oken"))
     );
-    assert_eq!(there.has.lock().unwrap().inboxes[0]["name"], "Shop");
+    assert_eq!(there.has.lock().inboxes[0]["name"], "Shop");
     // The masked token keeps the one that is stored, and an empty secret takes it away.
     let same = json!({
         "device_id": "shop", "chatwoot_url": there.url, "account_id": 4, "inbox_id": 7, "api_token": "****oken",
@@ -511,7 +511,7 @@ async fn chatwoot(c: &mut Client) {
     assert_eq!((&all["data"][0]["device_id"], &all["pagination"]["total"]), (&json!("shop"), &json!(1)));
     // First with a token that no longer works, and then again.
     for (broken, end) in [(Some(401), "failed"), (None, "completed")] {
-        there.has.lock().unwrap().broken = broken;
+        there.has.lock().broken = broken;
         let sync = json!({ "device_id": "shop", "days_limit": 2, "include_media": false, "include_groups": true });
         c.call("POST", "/chatwoot/sync", sync).await;
         let mut state = json!(null);

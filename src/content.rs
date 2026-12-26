@@ -181,6 +181,10 @@ macro_rules! kinds {
             $( $Name { $( $(#[$meta])* $field: $ty ),* }, )*
             /// A message this version cannot describe. Its text, when it has one, is still there.
             Other { kind: String, text: Option<String> },
+            /// A message that came without its words. `reason` is `waiting` when WhatsApp was asked to send it again,
+            /// `view_once` when it can only be opened on the phone, `phone_only` for other messages that WhatsApp keeps
+            /// to the phone, and `fault` when it broke Wigwag. When the words come later, they take this place.
+            Unreadable { reason: String },
             /// Someone picked a button or a row of a list. `id` is the one you gave it.
             Choice {
                 id: String,
@@ -207,7 +211,7 @@ macro_rules! kinds {
 
         impl Content {
             pub fn kind(&self) -> &str {
-                match self { $( Self::$Name { .. } => $kind, )* Self::Other { kind, .. } => kind, Self::Choice { .. } => "choice", Self::Order { .. } => "order" }
+                match self { $( Self::$Name { .. } => $kind, )* Self::Other { kind, .. } => kind, Self::Unreadable { .. } => "unreadable", Self::Choice { .. } => "choice", Self::Order { .. } => "order" }
             }
         }
 
@@ -567,6 +571,7 @@ impl Content {
             | Self::Audio { .. }
             | Self::Sticker { .. }
             | Self::Album { .. }
+            | Self::Unreadable { .. }
             | Self::PhoneRequest {} => None,
         }
     }

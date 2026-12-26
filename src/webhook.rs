@@ -2,10 +2,11 @@
 //! answers 2xx.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit, Mac};
+use parking_lot::RwLock;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use tokio::task::JoinSet;
 
 use crate::chatwoot::{Bridges, RECEIVER};
 use crate::core::{ApiError, Core, Settings, now};
+use crate::guard;
 use crate::health::Counts;
 use crate::ops::types::Address;
 
@@ -165,7 +167,7 @@ impl Webhooks {
     }
 
     fn receivers(&self, device: &str, event: &str, payload: &Value) -> Vec<(String, String)> {
-        let all = self.all.read().unwrap();
+        let all = self.all.read();
         let has_own = all.iter().any(|w| w.device.as_deref() == Some(device));
         let mine = all.iter().filter(|w| w.device.as_deref().is_none_or(|d| d == device));
         let mut found: Vec<(&str, &Wish)> = mine.map(|w| (w.id.as_str(), &w.wish)).collect();
@@ -184,7 +186,7 @@ impl Webhooks {
         if id == CONFIGURED {
             return Some(self.server.clone()).filter(|w| !w.url.is_empty());
         }
-        self.all.read().unwrap().iter().find(|w| w.id == id).map(|w| w.wish.clone())
+        self.all.read().iter().find(|w| w.id == id).map(|w| w.wish.clone())
     }
 }
 
@@ -364,7 +366,9 @@ pub async fn deliver(core: Arc<Core>) {
                 busy.insert(lane.clone());
                 let core = core.clone();
                 working.spawn(async move {
-                    core.serve_receiver(&webhook, &url, &device, parcels).await;
+                    if guard::task(core.serve_receiver(&webhook, &url, &device, parcels)).await.is_err() {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
                     lane
                 });
             }
@@ -514,7 +518,7 @@ impl Core {
 
     pub async fn list_webhooks(&self, device: Option<&str>) -> Result<Vec<Webhook>, ApiError> {
         let mut found: Vec<Webhook> = {
-            let all = self.webhooks.all.read().unwrap();
+            let all = self.webhooks.all.read();
             all.iter().filter(|w| device.is_none() || w.device.as_deref() == device).cloned().map(shown).collect()
         };
         let with_last = self.store.read(move |c| {
@@ -527,7 +531,7 @@ impl Core {
     }
 
     pub fn webhook(&self, id: &str) -> Result<Webhook, ApiError> {
-        let all = self.webhooks.all.read().unwrap();
+        let all = self.webhooks.all.read();
         all.iter().find(|w| w.id == id).cloned().map(shown).ok_or_else(|| missing(id))
     }
 
@@ -555,7 +559,7 @@ impl Core {
             })
             .await?;
         {
-            let mut all = self.webhooks.all.write().unwrap();
+            let mut all = self.webhooks.all.write();
             match all.iter_mut().find(|w| w.id == id) {
                 Some(known) => (known.has_secret, known.wish) = (wish.secret.is_some(), wish),
                 None => {
@@ -578,12 +582,12 @@ impl Core {
                 c.execute("DELETE FROM webhooks WHERE id = ?1", [row])
             })
             .await?;
-        self.webhooks.all.write().unwrap().retain(|w| w.id != id);
+        self.webhooks.all.write().retain(|w| w.id != id);
         Ok(())
     }
 
     pub(crate) fn forget_webhooks_of(&self, device: &str) {
-        self.webhooks.all.write().unwrap().retain(|w| w.device.as_deref() != Some(device));
+        self.webhooks.all.write().retain(|w| w.device.as_deref() != Some(device));
         self.webhooks.chatwoot.forget(device);
     }
 

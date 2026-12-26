@@ -18,6 +18,7 @@ const NAMES = [
   'message.failed',
   'message.reaction',
   'message.revoked',
+  'message.unreadable',
   'message.edited',
   'message.deleted',
   'message.needs_approval',

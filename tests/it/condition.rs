@@ -98,7 +98,7 @@ async fn a_dead_connection_is_found_and_replaced() {
     assert_eq!((told("device.self_test", "ok", json!(true)), told("device.self_test", "ok", json!(false))), (1, 1));
     // The test never shows up as a message, and it was taken off the phone again.
     assert_eq!(api.call("messages.list", json!({})).await["messages"], json!([]));
-    assert_eq!(api.whatsapp.world.lock().unwrap().deleted.len(), 1);
+    assert_eq!(api.whatsapp.world.lock().deleted.len(), 1);
 }
 
 #[tokio::test]
@@ -190,7 +190,7 @@ async fn a_link_that_fails_says_why() {
 #[tokio::test]
 async fn phones_list_the_name_that_was_chosen() {
     let mut api = Api::set(Arc::default(), |s| s.name_on_phone = Some("Our office".into())).await;
-    let shown = |api: &Api, device: &str| api.whatsapp.shown.lock().unwrap()[device].clone();
+    let shown = |api: &Api, device: &str| api.whatsapp.shown.lock()[device].clone();
     api.call("devices.create", json!({ "id": "shop" })).await;
     api.call("devices.qr", json!({})).await;
     assert_eq!(shown(&api, "shop"), "Our office");

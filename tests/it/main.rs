@@ -10,6 +10,7 @@ mod condition;
 mod content;
 mod dashboard;
 mod devices;
+mod faults;
 mod flow;
 mod gowa;
 mod guests;

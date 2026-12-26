@@ -1,12 +1,13 @@
 //! The promises in PRODUCT.md, checked against the fake engine.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wigwag::content::Content;
@@ -85,7 +86,7 @@ async fn a_crash_before_the_answer_loses_nothing_and_repeats_the_same_id() {
         }
         ids
     };
-    until(|| async { before.seen.lock().unwrap().len() == 50 }).await;
+    until(|| async { before.seen.lock().len() == 50 }).await;
     assert_eq!(state(&core, &ids[0]).await, "sending", "no answer means it is not called accepted");
 
     let after = Arc::new(Fake::remembering(&before));
@@ -93,7 +94,7 @@ async fn a_crash_before_the_answer_loses_nothing_and_repeats_the_same_id() {
     for id in &ids {
         until(|| async { matches!(state(&core, id).await, "accepted" | "delivered" | "read") }).await;
     }
-    let seen = before.seen.lock().unwrap().clone();
+    let seen = before.seen.lock().clone();
     assert_eq!(seen.len(), 50, "a retry must reuse the message id");
     assert!(seen.values().all(|n| *n == 2));
 }
@@ -124,7 +125,7 @@ async fn a_restricted_number_stops_new_chats_but_keeps_old_ones() {
 
     let fresh = core.send(to("6281200000002", "hello")).await.unwrap();
     assert_eq!(core.settle("shop", &fresh.id, wait).await.unwrap().state, "failed");
-    assert!(!engine.seen.lock().unwrap().contains_key(&fresh.id), "it must not reach WhatsApp");
+    assert!(!engine.seen.lock().contains_key(&fresh.id), "it must not reach WhatsApp");
     let old = core.send(to("6281200000001", "two")).await.unwrap();
     assert_ne!(core.settle("shop", &old.id, wait).await.unwrap().state, "failed");
 }
@@ -137,7 +138,7 @@ async fn webhooks_are_signed_ordered_and_repeated_with_the_same_id() {
     let app = axum::Router::new().route(
         "/hook",
         post(move |headers: HeaderMap, body: Bytes| async move {
-            let mut seen = record.lock().unwrap();
+            let mut seen = record.lock();
             seen.push((headers, body));
             if seen.len() == 1 { StatusCode::BAD_GATEWAY } else { StatusCode::OK }
         }),
@@ -152,9 +153,9 @@ async fn webhooks_are_signed_ordered_and_repeated_with_the_same_id() {
         open(&dir, Arc::default(), Settings { webhook_url: Some(url), webhook_events: events, ..settings() }).await;
     linked(&core).await;
     core.send(to("6281200000001", "hello")).await.unwrap();
-    until(|| async { seen.lock().unwrap().len() >= 3 }).await;
+    until(|| async { seen.lock().len() >= 3 }).await;
 
-    let seen = seen.lock().unwrap();
+    let seen = seen.lock();
     let header = |i: usize, name: &str| seen[i].0[name].to_str().unwrap().to_owned();
     let failed = header(0, "x-webhook-request-id");
     let again =

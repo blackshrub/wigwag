@@ -85,6 +85,7 @@ const KINDS: Record<string, string> = {
   location_request: 'Asks for a location',
   phone_request: 'Asks for a phone number',
   order: 'Order',
+  unreadable: 'Not readable here',
   call: 'Call',
 };
 export const kind = (name: string | null | undefined) => (name ? (KINDS[name] ?? name.replaceAll('_', ' ')) : '');

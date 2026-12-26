@@ -1,12 +1,13 @@
 //! Calls over the protocol library: its events and its sound and picture channels, in Wigwag's words.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use async_channel::{Receiver, Sender};
 use async_trait::async_trait;
+use parking_lot::Mutex;
 use whatsapp_rust::prelude::Client;
 use whatsapp_rust::types::call::CallAction;
 use whatsapp_rust::types::events::Event;
@@ -28,7 +29,7 @@ pub(super) struct Offers(Mutex<HashMap<String, (Instant, Arc<Event>)>>);
 impl Offers {
     pub(super) fn note(&self, event: &Arc<Event>) {
         let Event::IncomingCall(call) = &**event else { return };
-        let mut offers = self.0.lock().unwrap();
+        let mut offers = self.0.lock();
         offers.retain(|_, (since, _)| since.elapsed() < RINGS);
         match &call.action {
             CallAction::Offer { call_id, .. } if !call.offline => {
@@ -42,7 +43,7 @@ impl Offers {
     }
 
     fn take(&self, call: &str) -> Option<Arc<Event>> {
-        self.0.lock().unwrap().remove(call).map(|(_, event)| event)
+        self.0.lock().remove(call).map(|(_, event)| event)
     }
 }
 

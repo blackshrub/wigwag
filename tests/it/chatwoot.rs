@@ -1,7 +1,7 @@
 //! The connection with Chatwoot, against a small server that answers the way Chatwoot 4 does.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -9,6 +9,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, KeyInit, Mac};
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use wigwag::content::Content;
@@ -78,7 +79,7 @@ async fn account(
     body: axum::body::Bytes,
 ) -> Response {
     let sent = read(&headers, body.to_vec()).await;
-    let mut has = has.lock().unwrap();
+    let mut has = has.lock();
     let path: Vec<&str> = uri.path().trim_start_matches('/').split('/').collect();
     let no =
         |status: u16| (StatusCode::from_u16(status).unwrap(), axum::Json(json!({ "error": "no" }))).into_response();
@@ -201,11 +202,11 @@ impl Chatwoot {
 
     /// What people wrote or read there, in order, without the changes of a status.
     fn said(&self) -> Vec<Value> {
-        self.has.lock().unwrap().messages.iter().filter(|m| m["patched"] != true).cloned().collect()
+        self.has.lock().messages.iter().filter(|m| m["patched"] != true).cloned().collect()
     }
 
     fn statuses(&self, message: i64) -> Vec<Value> {
-        let has = self.has.lock().unwrap();
+        let has = self.has.lock();
         has.messages.iter().filter(|m| m["patched"] == true && m["id"] == message).cloned().collect()
     }
 
@@ -250,7 +251,7 @@ async fn connected() -> (Api, Chatwoot) {
 }
 
 fn sent(api: &Api) -> Vec<(String, Content)> {
-    api.whatsapp.sent.lock().unwrap().iter().map(|o| (o.chat.clone(), o.content.clone())).collect()
+    api.whatsapp.sent.lock().iter().map(|o| (o.chat.clone(), o.content.clone())).collect()
 }
 
 async fn wait_sent(api: &Api, count: usize) -> Vec<(String, Content)> {
@@ -286,7 +287,7 @@ pub async fn every_operation(api: &mut Api) {
 #[tokio::test]
 async fn a_person_becomes_a_conversation_with_all_they_write() {
     let (mut api, there) = connected().await;
-    let place = there.has.lock().unwrap().inboxes[0]["webhook_url"].clone();
+    let place = there.has.lock().inboxes[0]["webhook_url"].clone();
     assert_eq!(place, format!("{}{DOOR}", api.base), "the inbox knows where the answers go");
 
     api.whatsapp.deliver("shop", received("A1", words("*Hello* there"), None)).await.unwrap();
@@ -304,7 +305,7 @@ async fn a_person_becomes_a_conversation_with_all_they_write() {
     assert_eq!((&said[1]["content"], &said[1]["file"]), (&json!("our roof"), &json!("image.jpg")));
     assert_eq!(said[1]["content_attributes"]["in_reply_to"], said[0]["id"]);
     {
-        let has = there.has.lock().unwrap();
+        let has = there.has.lock();
         assert_eq!(has.files["image.jpg"], sample("photo.jpg"));
         assert_eq!((has.contacts.len(), has.conversations.len()), (1, 1));
         assert_eq!(
@@ -334,16 +335,16 @@ async fn a_person_becomes_a_conversation_with_all_they_write() {
     assert_eq!(said[4]["content_attributes"]["in_reply_to"], said[1]["id"]);
 
     // A thumb under a conversation that is done does not open it again.
-    there.has.lock().unwrap().conversations[0]["status"] = "resolved".into();
+    there.has.lock().conversations[0]["status"] = "resolved".into();
     let thumb = Change::Reaction { target: "A1".into(), emoji: "🙏".into() };
     api.whatsapp.deliver("shop", received("B4", words(""), Some(thumb))).await.unwrap();
     there.wait("a quiet thumb", |t| t.said().len() == 6).await;
     assert_eq!(there.said()[5]["private"], true);
-    assert_eq!(there.has.lock().unwrap().conversations[0]["status"], "resolved");
+    assert_eq!(there.has.lock().conversations[0]["status"], "resolved");
 
     // Somebody deleted the conversation there. The next message gets a new one.
-    there.has.lock().unwrap().conversations[0]["gone"] = true.into();
-    there.has.lock().unwrap().conversations[0]["contact_id"] = 0.into();
+    there.has.lock().conversations[0]["gone"] = true.into();
+    there.has.lock().conversations[0]["contact_id"] = 0.into();
     api.whatsapp.deliver("shop", received("A3", words("still there?"), None)).await.unwrap();
     there.wait("a new conversation", |t| t.said().len() == 7).await;
     assert_eq!(there.said()[6]["conversation"], 201);
@@ -370,7 +371,7 @@ async fn groups_status_updates_and_programs() {
     api.whatsapp.deliver("shop", from("G1", "120363000000000002@g.us")).await.unwrap();
     there.wait("the group", |t| t.said().len() == 1).await;
     assert_eq!(there.said()[0]["content"], "**Ana**\nHi all");
-    assert_eq!(there.has.lock().unwrap().contacts[0]["identifier"], "120363000000000002@g.us");
+    assert_eq!(there.has.lock().contacts[0]["identifier"], "120363000000000002@g.us");
 
     // What this number writes on the phone is an answer. What a program sends is shown only when that was asked for.
     let own = Inbound { from_me: true, ..received("P1", words("I will call you"), None) };
@@ -409,7 +410,7 @@ async fn an_agent_answers_and_sees_what_became_of_it() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(sent(&api).len(), 2, "each answer once");
     assert_eq!((all[0].0.as_str(), all[0].1.text()), (FRIEND, Some("*Hi Ana*, see our page (https://a.id/x)")));
-    let first = api.whatsapp.sent.lock().unwrap()[0].clone();
+    let first = api.whatsapp.sent.lock()[0].clone();
     assert_eq!(first.reply.map(|q| q.id), Some("A1".into()));
 
     // The ticks of WhatsApp. The status is shown at the message of the agent.
@@ -427,7 +428,7 @@ async fn an_agent_answers_and_sees_what_became_of_it() {
     assert_eq!(there.said().len(), 1);
 
     // A file, reached at the address of Chatwoot and not at the name it has for the world.
-    there.has.lock().unwrap().files.insert("our roof.jpg".into(), sample("photo.jpg"));
+    there.has.lock().files.insert("our roof.jpg".into(), sample("photo.jpg"));
     let mut file = there.answer(902, conversation, "Look");
     let url = "https://chat.example.com/rails/active_storage/blobs/our%20roof.jpg";
     file["attachments"] = json!([{ "id": 1, "file_type": "image", "data_url": url }]);
@@ -483,7 +484,7 @@ async fn nothing_of_an_agent_gets_lost_without_a_word() {
     assert_eq!(knock(&api, DOOR, &lost).await, 200);
     wait_sent(&api, before + 2).await;
     // Another time the person has it already. Nothing is sent again, and the ticks come back.
-    let id = api.whatsapp.sent.lock().unwrap().last().unwrap().id.clone();
+    let id = api.whatsapp.sent.lock().last().unwrap().id.clone();
     let read = LinkEvent::Receipt {
         ids: vec![id],
         chat: "6281200000009@s.whatsapp.net".into(),
@@ -503,8 +504,8 @@ async fn nothing_of_an_agent_gets_lost_without_a_word() {
     assert_eq!(sent(&api).len(), before + 2);
 
     // An older Chatwoot cannot show a failure at the message, so it becomes a note.
-    there.has.lock().unwrap().old = true;
-    there.has.lock().unwrap().conversations.push(json!({ "id": 503, "contact_id": 1 }));
+    there.has.lock().old = true;
+    there.has.lock().conversations.push(json!({ "id": 503, "contact_id": 1 }));
     assert_eq!(knock(&api, DOOR, &begin(3, "")).await, 200);
     there.wait("a note", |t| t.said().iter().any(|m| m["private"] == true)).await;
 
@@ -533,7 +534,7 @@ async fn nothing_of_an_agent_gets_lost_without_a_word() {
     assert_eq!(sent(&api).len(), before);
 
     // WhatsApp itself refuses this one, and the agent reads why.
-    there.has.lock().unwrap().old = false;
+    there.has.lock().old = false;
     api.call("chatwoot.connect", json!({ "paused": false })).await;
     assert_eq!(knock(&api, DOOR, &begin(1, "+62 812-0000-0463")).await, 200);
     there.wait("a refusal", |t| t.statuses(1).iter().any(|s| s["status"] == "failed")).await;
@@ -544,7 +545,7 @@ async fn nothing_of_an_agent_gets_lost_without_a_word() {
 #[tokio::test]
 async fn a_chatwoot_that_is_away_gets_it_later_and_only_once() {
     let (mut api, there) = connected().await;
-    there.has.lock().unwrap().broken = Some(500);
+    there.has.lock().broken = Some(500);
     api.whatsapp.deliver("shop", received("A1", words("Hello"), None)).await.unwrap();
     for _ in 0..500 {
         if api.call("chatwoot.get", json!({})).await["last"]["error"].is_string() {
@@ -554,7 +555,7 @@ async fn a_chatwoot_that_is_away_gets_it_later_and_only_once() {
     }
     let last = api.call("chatwoot.get", json!({})).await["last"].clone();
     assert_eq!((&last["state"], &last["status"]), (&json!("waiting"), &json!(500)));
-    there.has.lock().unwrap().broken = None;
+    there.has.lock().broken = None;
     there.wait("the message after all", |t| t.said().len() == 1).await;
 }
 
@@ -579,15 +580,15 @@ async fn connecting_says_what_is_wrong() {
         { "id": 3, "channel_type": "Channel::WebWidget" },
         { "id": 4, "channel_type": "Channel::Api", "webhook_url": "https://shop.example.com/hook", "secret": SECRET },
     ]);
-    there.has.lock().unwrap().inboxes = others.as_array().unwrap().clone();
+    there.has.lock().inboxes = others.as_array().unwrap().clone();
     refused(json!({ "inbox_id": 3 }), 400, "CHATWOOT_INBOX_KIND").await;
     refused(json!({ "inbox_id": 4 }), 409, "CHATWOOT_INBOX_IN_USE").await;
-    assert_eq!(there.has.lock().unwrap().inboxes[1]["webhook_url"], "https://shop.example.com/hook");
+    assert_eq!(there.has.lock().inboxes[1]["webhook_url"], "https://shop.example.com/hook");
 
     let mut wish = there.wish(&api);
     (wish["inbox_id"], wish["take_over"]) = (4.into(), true.into());
     api.call("chatwoot.connect", wish).await;
-    assert_eq!(there.has.lock().unwrap().inboxes[1]["webhook_url"], format!("{}{DOOR}", api.base));
+    assert_eq!(there.has.lock().inboxes[1]["webhook_url"], format!("{}{DOOR}", api.base));
     // The token went to one server. Another one does not get it.
     let (status, _) = api.ask("owner", "PATCH", path, json!({ "url": "http://127.0.0.1:9" })).await;
     assert_eq!(status, 400);
@@ -601,10 +602,10 @@ async fn connecting_says_what_is_wrong() {
     assert_eq!((status, &answer["error"]["code"]), (404, &json!("CHATWOOT_NOT_CONNECTED")));
 
     // An older Chatwoot signs nothing. Then the address itself has a secret.
-    there.has.lock().unwrap().old = true;
-    there.has.lock().unwrap().inboxes.clear();
+    there.has.lock().old = true;
+    there.has.lock().inboxes.clear();
     let made = api.call("chatwoot.connect", there.wish(&api)).await;
-    let place = there.has.lock().unwrap().inboxes.last().unwrap()["webhook_url"].as_str().unwrap().to_owned();
+    let place = there.has.lock().inboxes.last().unwrap()["webhook_url"].as_str().unwrap().to_owned();
     assert!(place.contains("?secret=") && !made.to_string().contains("secret="), "{made}");
     let mut answer = there.answer(1, 77, "Good morning");
     answer["conversation"] =
@@ -643,7 +644,7 @@ async fn the_messages_from_before_come_along_once() {
 async fn gowas_own_settings_still_work() {
     let there = Chatwoot::start().await;
     let inbox = json!({ "id": 7, "channel_type": "Channel::Api", "webhook_url": "https://gateway.example.com/chatwoot/webhook", "secret": "" });
-    there.has.lock().unwrap().inboxes.push(inbox);
+    there.has.lock().inboxes.push(inbox);
     let wish = wigwag::chatwoot::Wish {
         url: there.url.clone(),
         account_id: 4,

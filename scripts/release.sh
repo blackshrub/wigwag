@@ -14,7 +14,6 @@ target=${CARGO_TARGET_DIR:-$root/target}
 
 # Programs that run on every Linux since 2019: Debian 10, Ubuntu 20.04, Red Hat 8. Both at once, because the last step of each
 # is mostly one thread.
-export RUSTFLAGS="-C force-unwind-tables=no"
 if [ ! -f web/dist/index.html ] || [ -n "$(find web/src web/public web/index.html web/package.json -newer web/dist/index.html)" ]; then
   (cd web && npx --yes pnpm@12.23.0 install --frozen-lockfile --silent && npx pnpm@12.23.0 run --silent build)
 fi
