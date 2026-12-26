@@ -704,7 +704,7 @@ impl Core {
                     let data = json!({
                         "reason": "other_number",
                         "message": "This device holds the chats of another number, so the new one was unlinked again.",
-                        "todo": "Make a new device for this number. To hand this device over with its chats, set allow_other_number first.",
+                        "todo": "Make a new device for this number. To hand this device over with its chats, first allow another number in its settings (allow_other_number).",
                     });
                     self.device_event(device, "device.link_failed", data).await?;
                     // Not in here: the connection waits for this event before it hears the answer to the goodbye.

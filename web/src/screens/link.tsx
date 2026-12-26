@@ -37,6 +37,12 @@ export const Link = () => {
       next = setTimeout(scan, 5000);
     }
   };
+  /** A code is gone once it was scanned, and the news of that can come before this page listens. */
+  const gone = () => {
+    setPicture('');
+    clearTimeout(next);
+    next = setTimeout(scan, 1000);
+  };
   onCleanup(
     listen((e) => {
       if (e.device !== device()) return;
@@ -130,7 +136,7 @@ export const Link = () => {
           <div class="scan">
             <div class="qr">
               <Show when={picture()} fallback={<span class="busy" role="status" aria-label="Asking WhatsApp for a code" />}>
-                <img src={picture()} alt="Code to scan with WhatsApp" width="264" height="264" />
+                <img src={picture()} alt="Code to scan with WhatsApp" width="264" height="264" onError={gone} />
               </Show>
             </div>
             <div class="form">

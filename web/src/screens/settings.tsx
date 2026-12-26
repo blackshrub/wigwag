@@ -65,6 +65,12 @@ export const Settings = (p: { device: string; may: boolean }) => {
             />
           </Field>
           <h2>Safety</h2>
+          <Switch
+            label="Let another number take over this device"
+            hint="It gets the chats that are here. Without this, another number that scans the code is unlinked again."
+            on={!!s().allow_other_number}
+            set={(on) => save({ allow_other_number: on })}
+          />
           <div class="two">
             <Field label="New people each day" hint="Empty takes the limit of the server. 0 means no limit.">
               <input

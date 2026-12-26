@@ -202,7 +202,7 @@ fn facts(n: Numbers, online: bool, limit: Option<i64>) -> Vec<Fact> {
             "connection",
             Stopped,
             text,
-            Some("Link it again with a QR code or a pairing code."),
+            Some("Link it with a QR code or a pairing code."),
             Some(at).filter(|a| *a > 0),
         );
         return all;

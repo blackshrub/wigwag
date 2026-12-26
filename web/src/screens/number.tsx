@@ -106,7 +106,7 @@ export const NumberScreen = () => (
               </Act>
             </div>
           </Show>
-          <Show when={d.jid && may('read')}>
+          <Show when={may('read')}>
             <Settings device={d.id} may={may('manage')} />
           </Show>
           <Show when={d.jid && may('admin')}>

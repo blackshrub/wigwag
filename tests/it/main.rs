@@ -9,6 +9,7 @@ mod common;
 mod condition;
 mod content;
 mod dashboard;
+mod devices;
 mod flow;
 mod gowa;
 mod guests;
