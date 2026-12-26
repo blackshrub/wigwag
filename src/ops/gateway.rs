@@ -285,7 +285,7 @@ async fn described(cx: &Context, media: Media) -> Result<FileInfo, ApiError> {
         Some(mime) => mime,
         None => cx.core.media.kind(&path).await?.unwrap_or("application/octet-stream").into(),
     };
-    Ok(FileInfo { url: format!("/v1/media/{id}"), id, name: media.name, mime, size })
+    Ok(FileInfo { url: format!("{}/v1/media/{id}", cx.core.settings.base_path), id, name: media.name, mime, size })
 }
 
 fn devices() -> Vec<Op> {
@@ -345,7 +345,7 @@ fn devices() -> Vec<Op> {
                     Login::Scan(qr) => Scan {
                         linked: false,
                         code: Some(qr.code),
-                        picture: Some(format!("/statics/qrcode/{}.png", qr.token)),
+                        picture: Some(format!("{}/statics/qrcode/{}.png", cx.core.settings.base_path, qr.token)),
                         expires_at: Some(qr.expires_at),
                     },
                 })

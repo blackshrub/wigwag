@@ -9,7 +9,7 @@ fn path_fields(path: &str) -> Vec<&str> {
     path.split('{').skip(1).filter_map(|part| part.split('}').next()).collect()
 }
 
-pub fn document(registry: &Registry) -> Value {
+pub fn document(registry: &Registry, base: &str) -> Value {
     let mut generator =
         SchemaSettings::draft2020_12().with(|s| s.definitions_path = "/components/schemas".into()).into_generator();
     let mut paths: Map<String, Value> = Map::new();
@@ -87,7 +87,7 @@ pub fn document(registry: &Registry) -> Value {
             "version": env!("CARGO_PKG_VERSION"),
             "description": "WhatsApp gateway. Every operation here is also an MCP tool with the same name.",
         },
-        "servers": [{ "url": "/" }],
+        "servers": [{ "url": format!("{base}/") }],
         "security": [{ "key": [] }, { "login": [] }],
         "tags": areas.iter().map(|a| json!({ "name": a })).collect::<Vec<_>>(),
         "paths": paths,

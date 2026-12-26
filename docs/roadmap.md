@@ -44,7 +44,8 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 - [ ] An update that goes back by itself when the new version is not healthy
 - [ ] A second server that takes over
 - [x] Rules for how long messages, events and files stay
-- [ ] Log of who did what, request limits, a path in front of every address, metrics
+- [x] A path in front of every address, for a server behind a shared proxy
+- [ ] Log of who did what, request limits, metrics
 
 ## AI agents that can be trusted
 

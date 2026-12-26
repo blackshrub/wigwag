@@ -1,6 +1,7 @@
 //! Every operation, called over HTTP against the engine without WhatsApp. An operation without a line here fails the test.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::common::Api;
 use serde_json::{Value, json};
@@ -360,4 +361,21 @@ async fn mcp_follows_the_current_version() {
     let (status, _) =
         ask(&[headers[0], headers[1], ("origin", "https://evil.example")], "tools/list", json!({}), now).await;
     assert_eq!(status, 403);
+}
+
+#[tokio::test]
+async fn a_path_goes_in_front_of_every_address() {
+    let base = wigwag::settings::base_path("whatsapp/").unwrap();
+    assert_eq!(base, "/whatsapp");
+    assert!(wigwag::settings::base_path("/a b").is_err());
+    let mut api = Api::set(Arc::default(), |s| s.base_path = base).await;
+    let ask = async |api: &Api, path: &str| api.ask("owner", "GET", path, Value::Null).await;
+    assert_eq!(ask(&api, "/v1/devices").await.0, 404);
+    assert_eq!(ask(&api, "/health").await.0, 200, "a container looks here");
+    api.base += "/whatsapp";
+    assert_eq!(ask(&api, "/v1/devices").await.0, 200);
+    assert_eq!(ask(&api, "/v1/openapi.json").await.1["servers"][0]["url"], "/whatsapp/");
+    assert_eq!(ask(&api, "/devices").await.0, 200, "the paths of GOWA too");
+    let file = api.call("media.upload", json!({ "file": { "base64": PNG } })).await;
+    assert!(file["url"].as_str().unwrap().starts_with("/whatsapp/v1/media/"), "{file}");
 }

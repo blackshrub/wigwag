@@ -80,6 +80,8 @@ pub struct Settings {
     /// How many visitors a `--demo` server takes at once. None means that it is no playground.
     pub guests: usize,
     pub keep: crate::keep::Keep,
+    /// In front of every address, such as `/whatsapp`, for a server behind a proxy that shares its name. Empty for none.
+    pub base_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

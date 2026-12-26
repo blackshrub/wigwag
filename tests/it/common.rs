@@ -8,7 +8,6 @@ use tempfile::TempDir;
 use wigwag::core::{Core, Settings};
 use wigwag::engine::fake::Fake;
 use wigwag::http::router;
-use wigwag::keep::Keep;
 use wigwag::store::Store;
 
 pub struct Api {
@@ -26,20 +25,19 @@ impl Api {
     }
 
     pub async fn with(whatsapp: Arc<Fake>, guests: usize) -> Self {
-        Self::keeping(whatsapp, guests, Keep::default()).await
+        Self::set(whatsapp, |s| s.guests = guests).await
     }
 
-    pub async fn keeping(whatsapp: Arc<Fake>, guests: usize, keep: Keep) -> Self {
+    pub async fn set(whatsapp: Arc<Fake>, wish: impl FnOnce(&mut Settings)) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let settings = Settings {
-            guests,
-            keep,
+        let mut settings = Settings {
             owner_secrets: vec!["owner".into()],
             new_chats_per_minute: 100,
             answer_within: 30,
             media_hosts: vec!["127.0.0.1".into()],
             ..Default::default()
         };
+        wish(&mut settings);
         let store = Store::open(&dir.path().join("t.db")).unwrap();
         let core = Core::start(store, whatsapp.clone(), settings).await.unwrap();
         let shared = core.clone();

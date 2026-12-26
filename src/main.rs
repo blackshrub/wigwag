@@ -125,6 +125,7 @@ async fn run() -> Result<()> {
     let settings = Settings {
         guests,
         keep,
+        base_path: wigwag::settings::base_path(&env(&["WIGWAG_BASE_PATH", "APP_BASE_PATH"]).unwrap_or_default())?,
         owner_secrets: logins.chain([key]).collect(),
         webhook_url: env(&["WIGWAG_WEBHOOK", "WHATSAPP_WEBHOOK"]),
         webhook_secret,

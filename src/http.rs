@@ -33,9 +33,16 @@ impl IntoResponse for ApiError {
 type App = State<Arc<Core>>;
 
 pub fn router(core: Arc<Core>) -> Router {
+    let base = core.settings.base_path.clone();
+    let all = routes(core);
+    // A proxy or a container asks for the state without knowing the path.
+    if base.is_empty() { all } else { Router::new().route("/health", get(async || "OK")).nest(&base, all) }
+}
+
+fn routes(core: Arc<Core>) -> Router {
     let registry = Arc::new(crate::ops::all());
-    let described = registry.clone();
-    let description = LazyLock::new(move || Bytes::from(crate::ops::openapi::document(&described).to_string()));
+    let (described, base) = (registry.clone(), core.settings.base_path.clone());
+    let description = LazyLock::new(move || Bytes::from(crate::ops::openapi::document(&described, &base).to_string()));
     let description = Arc::new(description);
     let guarded = core.clone();
     let private = Router::new()

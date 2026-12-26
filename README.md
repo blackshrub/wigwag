@@ -249,6 +249,7 @@ Everything has a default that is safe. Set these in the environment or in `setti
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `WIGWAG_LISTEN` | `127.0.0.1:3000` | Address and port |
+| `WIGWAG_BASE_PATH` | none | A path in front of every address, such as `/whatsapp`, for a server behind a proxy that shares its name |
 | `WIGWAG_DATA` | `data` | The folder everything is kept in |
 | `WIGWAG_WEBHOOK` | none | Where events go, more than one with commas between them |
 | `WIGWAG_WEBHOOK_EVENTS` | all | Only these events |

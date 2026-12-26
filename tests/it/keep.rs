@@ -42,7 +42,7 @@ fn on_disk(api: &Api, text: &str) -> bool {
 #[tokio::test]
 async fn old_things_go_and_what_is_planned_stays() {
     let keep = Keep::days(30, 90, None, false);
-    let mut api = Api::keeping(Arc::<Fake>::default(), 0, keep).await.link().await;
+    let mut api = Api::set(Arc::<Fake>::default(), |s| s.keep = keep).await.link().await;
     sent(&mut api, FRIEND, "old").await;
     let planned = json!({ "to": FRIEND, "text": "later", "send_at": now() + 200 * DAY });
     let planned = api.call("messages.send_text", planned).await["id"].clone();
@@ -77,7 +77,7 @@ async fn nothing_is_removed_unless_somebody_asked_for_it() {
 #[tokio::test]
 async fn without_content_only_the_state_of_a_message_stays() {
     let keep = Keep::days(30, 0, None, true);
-    let mut api = Api::keeping(Arc::<Fake>::default(), 0, keep).await.link().await;
+    let mut api = Api::set(Arc::<Fake>::default(), |s| s.keep = keep).await.link().await;
     let id = sent(&mut api, FRIEND, "Xylophone tomorrow").await;
     api.whatsapp.deliver("shop", received("IN1", words("Marmalade please"), None)).await.unwrap();
     assert!(on_disk(&api, "Xylophone") && on_disk(&api, "Marmalade"));

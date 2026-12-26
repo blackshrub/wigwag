@@ -18,6 +18,7 @@ fn read(data: &Path) -> BTreeMap<String, String> {
 
 /// Every setting there is. A name that is not here does nothing, and `unknown` finds it.
 const KNOWN: &[&str] = &[
+    "WIGWAG_BASE_PATH",
     "WIGWAG_BASIC_AUTH",
     "WIGWAG_DATA",
     "WIGWAG_GUESTS",
@@ -57,6 +58,14 @@ pub fn env(names: &[&str]) -> Option<String> {
     let kept = |name: &&str| KEPT.get().and_then(|k| k.get(*name).cloned());
     let found = names.iter().find_map(|n| std::env::var(n).ok()).filter(|v| !v.trim().is_empty());
     found.or_else(|| names.iter().find_map(kept)).filter(|v| !v.trim().is_empty())
+}
+
+/// A path as people write it, `whatsapp/` or `/whatsapp`, in the form that goes in front of an address.
+pub fn base_path(text: &str) -> Result<String> {
+    let path = text.trim().trim_matches('/');
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/');
+    anyhow::ensure!(path.chars().all(plain), "WIGWAG_BASE_PATH is a path such as /whatsapp");
+    Ok(if path.is_empty() { String::new() } else { format!("/{path}") })
 }
 
 /// Adds settings to the file. One that is there already stays as it is.

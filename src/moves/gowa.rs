@@ -365,6 +365,7 @@ pub fn settings(env: &HashMap<String, String>) -> (Vec<(&'static str, String)>, 
         ("WHATSAPP_WEBHOOK_SECRET", "WIGWAG_WEBHOOK_SECRET"),
         ("WHATSAPP_WEBHOOK_EVENTS", "WIGWAG_WEBHOOK_EVENTS"),
         ("WHATSAPP_PROXY", "WIGWAG_PROXY"),
+        ("APP_BASE_PATH", "WIGWAG_BASE_PATH"),
     ] {
         ours.extend(get(theirs).map(|value| (name, value.clone())));
     }
@@ -378,7 +379,6 @@ pub fn settings(env: &HashMap<String, String>) -> (Vec<(&'static str, String)>, 
     say(get("WHATSAPP_AUTO_REPLY").is_some(), "The automatic reply. Make a rule for it under automatic replies.");
     say(on("WHATSAPP_AUTO_MARK_READ"), "Marking messages as read by itself. Turn it on in the settings of the device.");
     say(on("WHATSAPP_AUTO_REJECT_CALL"), "Declining calls by itself. Turn it on in the settings of the device.");
-    say(get("APP_BASE_PATH").is_some(), "The path in front of every address (APP_BASE_PATH).");
     say(on("CHATWOOT_ENABLED"), "The connection to Chatwoot.");
     say(
         env.get("DB_URI").is_some_and(|u| u.starts_with("postgres")),

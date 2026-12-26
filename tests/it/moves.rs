@@ -42,7 +42,8 @@ async fn a_number_of_gowa_goes_on_here() {
     assert_eq!(setting("WIGWAG_BASIC_AUTH"), Some("admin:a-made-up-password,cashier:another-one"));
     assert_eq!(setting("WIGWAG_LISTEN"), Some("0.0.0.0:3000"));
     assert_eq!(setting("WIGWAG_WEBHOOK_SECRET"), Some("a-made-up-secret"));
-    assert_eq!(found.left.len(), 2, "{:?}", found.left);
+    assert_eq!(setting("WIGWAG_BASE_PATH"), Some("/gowa"));
+    assert_eq!(found.left.len(), 1, "{:?}", found.left);
 
     let mut api = Api::start().await;
     let shop = found.numbers.remove(0);
