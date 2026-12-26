@@ -96,7 +96,7 @@ async fn account(
     if let Some(status) = has.broken {
         return no(status);
     }
-    if headers.get("api_access_token").is_none_or(|t| t != "token") {
+    if headers.get("api-access-token").is_none_or(|t| t != "token") {
         return no(401);
     }
     let ["api", "v1", "accounts", "4", rest @ ..] = &path[..] else { return no(404) };
@@ -159,6 +159,7 @@ async fn account(
         }
         ("POST", ["conversations"]) => {
             let mut made = fields;
+            made["asked"] = made["status"].clone();
             made["id"] = next(&has.conversations, 200).into();
             has.conversations.push(made.clone());
             say(made)
@@ -167,6 +168,11 @@ async fn account(
             Some(found) => say(found.clone()),
             None => no(404),
         },
+        ("POST", ["conversations", one, "update_last_seen"]) => {
+            let found = has.conversations.iter_mut().find(|c| c["id"] == id(one)).unwrap();
+            found["seen"] = true.into();
+            say(json!({}))
+        }
         ("GET", ["conversations", one, "messages"]) => {
             let found: Vec<&Value> = has.messages.iter().filter(|m| m["conversation"] == id(one)).collect();
             say(json!({ "payload": found }))
@@ -396,6 +402,9 @@ async fn groups_status_updates_and_programs() {
         (&there.said()[1]["message_type"], &there.said()[1]["content"]),
         (&json!("outgoing"), &json!("I will call you"))
     );
+    // Whoever answered on the phone has read what came before.
+    there.wait("read there too", |t| t.has.lock().conversations.last().unwrap()["seen"] == true).await;
+    assert!(there.has.lock().conversations[0]["seen"].is_null());
     api.call("chatwoot.connect", json!({ "api_messages": true, "skip_groups": true })).await;
     api.call("messages.send_text", json!({ "to": FRIEND, "text": "Order 6", "wait_seconds": 5 })).await;
     api.whatsapp.deliver("shop", from("G2", "120363000000000002@g.us")).await.unwrap();
@@ -634,13 +643,22 @@ async fn the_messages_from_before_come_along_once() {
     for id in ["A1", "A2", "A3"] {
         api.whatsapp.deliver("shop", received(id, words(id), None)).await.unwrap();
     }
+    let photo = api.core.media.put(&sample("photo.jpg")).await.unwrap();
+    let name = Some("image.jpg".to_owned());
+    let file =
+        wigwag::ops::types::Media { id: Some(photo), mime: Some("image/jpeg".into()), name, ..Default::default() };
+    let picture = Content::Image { file, caption: Some("our roof".into()), view_once: false, compress: false };
+    api.whatsapp.deliver("shop", received("PIC", picture, None)).await.unwrap();
     let there = Chatwoot::start().await;
     let wish = there.wish(&api);
     api.call("chatwoot.connect", wish).await;
     api.whatsapp.deliver("shop", received("A4", words("A4"), None)).await.unwrap();
     there.wait("the new one", |t| t.said().len() == 1).await;
+    let (status, _) =
+        api.ask("owner", "POST", "/v1/devices/shop/chatwoot/history", json!({ "timezone": "Mars/Base" })).await;
+    assert_eq!(status, 400);
     for _ in 0..2 {
-        api.call("chatwoot.bring_history", json!({ "days": 1 })).await;
+        api.call("chatwoot.bring_history", json!({ "days": 1, "timezone": "Asia/Jakarta", "skip_files": true })).await;
         for _ in 0..500 {
             if api.call("chatwoot.history", json!({})).await["state"] == "completed" {
                 break;
@@ -649,8 +667,160 @@ async fn the_messages_from_before_come_along_once() {
         }
     }
     let said: Vec<Value> = there.said().iter().map(|m| m["content"].clone()).collect();
-    assert_eq!(said, ["A4", "A1", "A2", "A3"]);
-    assert!(there.said()[1]["external_created_at"].is_i64());
+    // Chatwoot shows the time of the import at each message, so a line above them names the day.
+    let day = jiff::Timestamp::now().in_tz("Asia/Jakarta").unwrap().strftime("**%A, %-d %B %Y**").to_string();
+    assert_eq!(said[0], "A4");
+    assert_eq!(said[2..], ["A1", "A2", "A3", "(image.jpg: not brought along)\nour roof"]);
+    assert_eq!((&said[1], &there.said()[1]["private"]), (&json!(day), &json!(true)));
+    assert!(there.said()[2]["external_created_at"].is_i64());
+}
+
+#[tokio::test]
+async fn a_closed_conversation_stays_closed_when_asked() {
+    let (mut api, there) = connected().await;
+    api.whatsapp.deliver("shop", received("A1", words("Is it in stock?"), None)).await.unwrap();
+    there.wait("the first", |t| t.said().len() == 1).await;
+    let resolve = |at: usize| there.has.lock().conversations[at]["status"] = "resolved".into();
+    let place = |at: usize| there.said()[at]["conversation"].clone();
+    let status = |at: usize| there.has.lock().conversations[at]["status"].clone();
+    // Without the setting the same conversation goes on.
+    resolve(0);
+    api.whatsapp.deliver("shop", received("A2", words("Hello?"), None)).await.unwrap();
+    there.wait("the second", |t| t.said().len() == 2).await;
+    assert_eq!((place(1), status(0)), (place(0), json!("open")));
+
+    api.call("chatwoot.connect", json!({ "new_conversation": true, "pending": true })).await;
+    api.whatsapp.deliver("shop", received("A3", words("Open, so it goes on"), None)).await.unwrap();
+    there.wait("the third", |t| t.said().len() == 3).await;
+    assert_eq!(place(2), place(0));
+    resolve(0);
+    let answer = Inbound { reply_to: Some("A1".into()), ..received("A4", words("I mean the red one"), None) };
+    api.whatsapp.deliver("shop", answer).await.unwrap();
+    there.wait("a new conversation", |t| t.said().len() == 4).await;
+    assert_ne!(place(3), place(0));
+    assert_eq!(status(0), "resolved");
+    // It began as pending. What the fake Chatwoot does with an incoming message is its own business.
+    assert_eq!(there.has.lock().conversations[1]["asked"], "pending");
+    // The question is in the closed one, where Chatwoot does not look for it, so its words come along.
+    assert_eq!(there.said()[3]["content"], "> Is it in stock?\n\nI mean the red one");
+    // What happens to an old message is a note at its place, and opens nothing.
+    let gone = Change::Revoke { target: "A2".into(), by_admin: false };
+    api.whatsapp.deliver("shop", received("A5", words(""), Some(gone))).await.unwrap();
+    there.wait("the note", |t| t.said().len() == 5).await;
+    assert_eq!((place(4), status(0)), (place(0), json!("resolved")));
+    assert_eq!(there.has.lock().contacts.len(), 1);
+}
+
+#[tokio::test]
+async fn an_agent_sends_files_and_calls_people_in_a_group_by_name() {
+    let (mut api, there) = connected().await;
+    let (group, budi) = ("120363000000000002@g.us", "77000000000009@lid");
+    let from = |id: &str, who: &str, name: &str, text: &str| Inbound {
+        chat: group.into(),
+        sender: who.into(),
+        name: name.into(),
+        ..received(id, words(text), None)
+    };
+    api.whatsapp.deliver("shop", from("G1", budi, "Budi Santoso", "Who is coming?")).await.unwrap();
+    let call = Inbound {
+        mentions: vec![serde_json::from_value(json!(budi)).unwrap()],
+        ..from("G2", FRIEND, "Ana", "Ask @77000000000009")
+    };
+    api.whatsapp.deliver("shop", call).await.unwrap();
+    there.wait("the group", |t| t.said().len() == 2).await;
+    assert_eq!(there.said()[1]["content"], "**Ana**\nAsk @Budi Santoso");
+    let conversation = there.said()[0]["conversation"].as_i64().unwrap();
+    assert_eq!(knock(&api, DOOR, &there.answer(900, conversation, "@budi santoso and @Ana: at ten")).await, 200);
+    let all = wait_sent(&api, 1).await;
+    assert_eq!((all[0].0.as_str(), all[0].1.text()), (group, Some("@77000000000009 and @6281234567890: at ten")));
+    let called: Vec<String> = api.whatsapp.sent.lock()[0].extras.mentions.iter().map(|a| a.0.clone()).collect();
+    assert_eq!(called, [budi, FRIEND]);
+
+    // Several files and a text in one message: each once, in their order, and the text with the first of them.
+    let names = ["roof.jpg", "note.mp3", "price list %202.zip", "clip.mp4"];
+    let kinds = ["image", "audio", "file", "video"];
+    let bytes = [sample("photo.jpg"), sample("song.mp3"), b"PK\x03\x04 not much".to_vec(), sample("clip.mp4")];
+    there.has.lock().files.extend(names.map(str::to_owned).into_iter().zip(bytes));
+    let mut many = there.answer(901, conversation, "All of it");
+    let base = "https://chat.example.com/rails/active_storage/blobs";
+    let coded = |name: &str| name.replace('%', "%25").replace(' ', "%20");
+    let files = names.iter().zip(kinds);
+    let files = files.map(|(name, kind)| json!({ "file_type": kind, "data_url": format!("{base}/{}", coded(name)) }));
+    many["attachments"] = files.collect::<Vec<_>>().into();
+    assert_eq!((knock(&api, DOOR, &many).await, knock(&api, DOOR, &many).await), (200, 200));
+    let all = wait_sent(&api, 5).await;
+    let sent: Vec<&str> = all[1..].iter().map(|(_, content)| content.kind()).collect();
+    assert_eq!(sent, ["image", "voice", "document", "video"]);
+    let written: Vec<Option<&str>> = all[1..].iter().map(|(_, content)| content.text()).collect();
+    assert_eq!(written, [Some("All of it"), None, None, None]);
+    let voice = all[2].1.file().unwrap();
+    assert!(voice.mime.as_deref().unwrap().starts_with("audio/ogg"), "{voice:?}");
+    assert_eq!(all[3].1.file().unwrap().name.as_deref(), Some("price list %202.zip"));
+    // A survey, a greeting and an absence notice are sent as well.
+    let mut survey = there.answer(902, conversation, "How was it? https://chat.example.com/survey/1");
+    survey["message_type"] = "template".into();
+    assert_eq!(knock(&api, DOOR, &survey).await, 200);
+    assert!(wait_sent(&api, 6).await[5].1.text().unwrap().ends_with("/survey/1"));
+
+    // An agent may tidy up in Chatwoot without touching the chat.
+    api.call("chatwoot.connect", json!({ "keep_deleted": true })).await;
+    let id = api.whatsapp.sent.lock()[0].id.clone();
+    let mut gone = there.answer(900, conversation, "This message was deleted");
+    (gone["event"], gone["content_attributes"]) = ("message_updated".into(), json!({ "deleted": true }));
+    assert_eq!(knock(&api, DOOR, &gone).await, 200);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(api.core.message("shop", &id).await.unwrap().deleted_at.is_none());
+}
+
+#[tokio::test]
+async fn only_what_people_write_opens_a_conversation() {
+    let (mut api, there) = connected().await;
+    let person = |event: &'static str| LinkEvent::Person { event, data: json!({ "id": FRIEND, "removed": false }) };
+    api.whatsapp.tell("shop", person("contact.picture")).await;
+    api.whatsapp.tell("shop", person("contact.about")).await;
+    api.call("messages.send_text", json!({ "to": FRIEND, "text": "From a program", "wait_seconds": 5 })).await;
+    let id = api.whatsapp.sent.lock()[0].id.clone();
+    let from: String = FRIEND.into();
+    let read = LinkEvent::Receipt { ids: vec![id], chat: from.clone(), from, lid: None, read: true, at: now() };
+    api.whatsapp.tell("shop", read).await;
+    let thumb = Change::Reaction { target: "NOBODY".into(), emoji: "👍".into() };
+    let own = Inbound { from_me: true, ..received("T1", words(""), Some(thumb)) };
+    api.whatsapp.deliver("shop", own).await.unwrap();
+
+    // A file that Chatwoot does not take is named, and the message comes all the same.
+    let facts = Some(wigwag::ops::types::Facts { size: 90 << 20, ..Default::default() });
+    let file = wigwag::ops::types::Media {
+        name: Some("plan.psd".into()),
+        mime: Some("image/vnd.adobe.photoshop".into()),
+        facts,
+        ..Default::default()
+    };
+    let large = Content::Document { file, caption: Some("The last one".into()) };
+    api.whatsapp.deliver("shop", received("A1", large, None)).await.unwrap();
+    there.wait("the large one", |t| t.said().len() == 1).await;
+    assert_eq!(there.said()[0]["content"], "(plan.psd: too large for Chatwoot, 90 MB)\nThe last one");
+    let has = there.has.lock();
+    assert_eq!((has.contacts.len(), has.conversations.len()), (1, 1));
+}
+
+#[tokio::test]
+async fn every_number_has_its_own_inbox() {
+    let (mut api, there) = connected().await;
+    let (status, made) = api.ask("owner", "POST", "/v1/devices", json!({ "id": "repairs" })).await;
+    assert_eq!(status, 201, "{made}");
+    let mut wish = there.wish(&api);
+    let path = "/v1/devices/repairs/chatwoot";
+    wish["inbox_id"] = 7.into();
+    let (status, answer) = api.ask("owner", "PATCH", path, wish.clone()).await;
+    assert_eq!((status, &answer["error"]["code"]), (409, &json!("CHATWOOT_INBOX_IN_USE")));
+    wish.as_object_mut().unwrap().remove("inbox_id");
+    // Two may have the same name, because the number of the inbox counts.
+    wish["inbox_name"] = there.has.lock().inboxes[0]["name"].clone();
+    let (status, made) = api.ask("owner", "PATCH", path, wish).await;
+    assert_eq!((status, &made["inbox_id"]), (200, &json!(8)), "{made}");
+    assert_eq!(api.call("chatwoot.list", json!({})).await.as_array().unwrap().len(), 2);
+    let places: Vec<Value> = there.has.lock().inboxes.iter().map(|i| i["webhook_url"].clone()).collect();
+    assert_eq!(places, [format!("{}{DOOR}", api.base), format!("{}/chatwoot/webhook/repairs", api.base)]);
 }
 
 #[tokio::test]
@@ -784,6 +954,8 @@ async fn calls_pins_ads_and_quotes_are_shown() {
         (json!("Hello?"), &there.said()[2]["id"])
     );
 
+    let (heard, url) = crate::hooks::receiver().await;
+    api.call("webhooks.create", json!({ "url": url, "events": ["message.pinned"] })).await;
     let pin = |id: &str, on: bool| received(id, words(""), Some(Change::Pin { target: "AD".into(), on }));
     api.whatsapp.deliver("shop", pin("P1", true)).await.unwrap();
     api.whatsapp.deliver("shop", pin("P2", false)).await.unwrap();
@@ -791,9 +963,12 @@ async fn calls_pins_ads_and_quotes_are_shown() {
     let said = there.said();
     assert_eq!((&said[5]["content"], &said[5]["private"]), (&json!("Ana pinned this message."), &json!(true)));
     assert_eq!(said[6]["content"], "Ana unpinned this message.");
-    // Other programs learn where the conversation is.
     let told = crate::people::told(&mut api, "message.pinned").await;
     assert_eq!((&told[0]["pinned_message_id"], &told[0]["pinned"]), (&json!("AD"), &json!(true)));
+    // Other programs learn where the conversation is.
+    crate::automation::until("the webhook", async || !heard.lock().is_empty()).await;
+    let place = json!({ "account_id": 4, "inbox_id": 7, "conversation_id": said[5]["conversation"] });
+    assert_eq!(heard.lock()[0]["payload"]["chatwoot"], place);
 }
 
 #[tokio::test]

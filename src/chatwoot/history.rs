@@ -3,6 +3,7 @@
 use rusqlite::params;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::client::Chatwoot;
 use super::to::Told;
@@ -20,6 +21,16 @@ pub struct History {
     /// Leave pictures, videos, sounds and documents out. Their names are written instead.
     pub skip_files: bool,
     pub skip_groups: bool,
+    /// Whose clock tells the days apart, such as `Asia/Jakarta`. UTC when left out.
+    pub timezone: Option<String>,
+}
+
+/// Which messages come along, and how.
+#[derive(Clone)]
+struct Plan {
+    since: i64,
+    with_file: bool,
+    zone: jiff::tz::TimeZone,
 }
 
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
@@ -48,6 +59,8 @@ impl Core {
     pub async fn bring_history(&self, device: &str, wanted: History) -> Result<Progress, ApiError> {
         let wish = self.bridges().wish(device).filter(|w| !w.paused).ok_or_else(missing)?;
         let since = now() - wanted.days.unwrap_or(3).clamp(1, 365) * DAY;
+        let zone = crate::schedule::zone(wanted.timezone.as_deref())?;
+        let plan = Plan { since, with_file: !wanted.skip_files, zone };
         let row = device.to_owned();
         let mut chats: Vec<(String, i64)> = self
             .store
@@ -81,7 +94,7 @@ impl Core {
             let mut failure = None;
             for (chat, _) in chats {
                 core.note_history(&device, |p| p.current_chat = Some(chat.clone()));
-                let result = core.bring_chat(&wish, &device, &chat, since, !wanted.skip_files).await;
+                let result = core.bring_chat(&wish, &device, &chat, &plan).await;
                 core.note_history(&device, |p| match &result {
                     Ok(()) => p.chats_done += 1,
                     Err(_) => p.chats_failed += 1,
@@ -106,15 +119,8 @@ impl Core {
         }
     }
 
-    async fn bring_chat(
-        &self,
-        wish: &Wish,
-        device: &str,
-        chat: &str,
-        since: i64,
-        with_file: bool,
-    ) -> Result<(), ApiError> {
-        let (row, wanted) = (device.to_owned(), chat.to_owned());
+    async fn bring_chat(&self, wish: &Wish, device: &str, chat: &str, plan: &Plan) -> Result<(), ApiError> {
+        let (row, wanted, since) = (device.to_owned(), chat.to_owned(), plan.since);
         let sql =
             "SELECT id FROM messages WHERE device_id = ?1 AND chat = ?2 AND created_at >= ?3 AND content IS NOT NULL
             AND state >= 1 ORDER BY created_at, seq";
@@ -123,7 +129,7 @@ impl Core {
             .read(move |c| c.prepare(sql)?.query_map(params![row, wanted, since], |r| r.get(0))?.collect())
             .await?;
         let there = Chatwoot { http: self.bridges().http(), wish };
-        let mut failure = None;
+        let (mut failure, mut day) = (None, None);
         for id in ids {
             let m = self.message(device, &id).await?;
             let Some(content) = m.content else { continue };
@@ -139,15 +145,34 @@ impl Core {
                 writer: writer.filter(|_| chat.ends_with("@g.us")),
                 content,
                 reply_to: m.reply_to,
+                mentions: m.mentions,
                 origin: m.origin,
                 by_hand: false,
                 at: Some(m.created_at),
-                with_file,
+                with_file: plan.with_file,
             };
             let turn = self.bridges().turn(device);
             let result = {
                 let _turn = turn.lock().await;
-                self.carry(&there, device, &told, 0).await
+                // Chatwoot shows the time of the import at each message, so a line above them names the day.
+                let this = jiff::Timestamp::from_second(m.created_at)
+                    .ok()
+                    .map(|at| at.to_zoned_datetime(plan.zone.clone()).date());
+                match self.there(device, &told.id).await {
+                    Ok(None) if this != day => {
+                        day = this;
+                        let line = this.map(|d| d.strftime("**%A, %-d %B %Y**").to_string()).unwrap_or_default();
+                        let note = json!({
+                            "content": line, "message_type": "outgoing", "private": true,
+                            "external_created_at": m.created_at,
+                        });
+                        match self.deposit(&there, device, chat, &|_| note.clone(), None, false).await {
+                            Ok(_) => self.carry(&there, device, &told, 0).await,
+                            Err(e) => Err(e),
+                        }
+                    }
+                    _ => self.carry(&there, device, &told, 0).await,
+                }
             };
             match result {
                 Ok(_) => self.note_history(device, |p| p.messages_done += 1),

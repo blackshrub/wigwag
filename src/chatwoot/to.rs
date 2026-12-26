@@ -22,6 +22,7 @@ pub(super) struct Told {
     pub writer: Option<String>,
     pub content: Content,
     pub reply_to: Option<String>,
+    pub mentions: Vec<Address>,
     /// The ad it came from, and whether it was passed on.
     pub origin: Option<Origin>,
     /// Written on the phone of this number.
@@ -84,6 +85,7 @@ impl Core {
         match body["event"].as_str().unwrap_or_default() {
             "message" => {
                 let content = serde_json::from_value(payload["content"].clone()).map_err(|e| anyhow::anyhow!(e))?;
+                let kept = self.message(device, text("id")).await.ok();
                 let told = Told {
                     id: text("id").into(),
                     chat: chat.into(),
@@ -91,7 +93,8 @@ impl Core {
                     writer: chat.ends_with("@g.us").then(who),
                     content,
                     reply_to: payload["replied_to_id"].as_str().map(str::to_owned),
-                    origin: self.message(device, text("id")).await.ok().and_then(|m| m.origin),
+                    mentions: kept.as_ref().map(|m| m.mentions.clone()).unwrap_or_default(),
+                    origin: kept.and_then(|m| m.origin),
                     by_hand: payload["is_from_me"] == true,
                     at: None,
                     with_file: true,
@@ -110,6 +113,7 @@ impl Core {
                     writer: None,
                     content,
                     reply_to,
+                    mentions: m.mentions,
                     origin: None,
                     by_hand: false,
                     at: None,
@@ -161,7 +165,7 @@ impl Core {
                 let source = format!("{SOURCE}{id}");
                 let line =
                     json!({ "content": words, "message_type": "incoming", "private": false, "source_id": source });
-                let place = self.deposit(there, device, text("from"), &line, None, attempts > 0).await?;
+                let place = self.deposit(there, device, text("from"), &|_| line.clone(), None, attempts > 0).await?;
                 Ok(self.link_with_chatwoot(device, &id, place).await?)
             }
             "contact.picture" => self.new_picture(there, device, text("id"), payload["removed"] == true).await,
@@ -301,10 +305,21 @@ impl Core {
         // So that the webhook of our own remark is known as ours.
         let id = payload["id"].as_str().unwrap_or(about);
         message["source_id"] = format!("{SOURCE}{id}").into();
-        if let Some((message_id, _)) = known {
-            message["content_attributes"] = json!({ "in_reply_to": message_id });
+        let compose = |conversation: i64| {
+            let mut message = message.clone();
+            if let Some((about, _)) = known.filter(|(_, place)| *place == conversation) {
+                message["content_attributes"] = json!({ "in_reply_to": about });
+            }
+            message
+        };
+        match known {
+            // A note stands where the message stands. It opens nothing again.
+            Some((_, conversation)) if private => match there.post(conversation, &compose(conversation), None).await {
+                Err(e) if e.is(404) => Ok(()),
+                other => other.map(drop),
+            },
+            _ => self.deposit(there, device, chat, &compose, None, false).await.map(drop),
         }
-        self.deposit(there, device, chat, &message, None, false).await.map(drop)
     }
 
     /// Posts a message that is not in Chatwoot yet. Says whether it was new there.
@@ -320,6 +335,9 @@ impl Core {
             return Ok(false);
         }
         let mut words = words::about(&told.content);
+        if !told.mentions.is_empty() {
+            words = words::named(&words, &self.names(device, &told.mentions).await?);
+        }
         let mut file = None;
         if let Some(media) = told.content.file() {
             let size = media.facts.as_ref().map_or(0, |f| f.size);
@@ -343,59 +361,70 @@ impl Core {
             }
         }
         let quoted = match &told.reply_to {
-            Some(id) => self.there(device, id).await?.map(|(message, _)| message),
+            Some(id) => self.there(device, id).await?,
             None => None,
         };
         let mut above = Vec::new();
         above.extend(told.writer.as_ref().map(|w| format!("**{}**", words::plain(w))));
         above.extend(told.origin.as_ref().filter(|o| o.forwarded).map(|_| "_Forwarded_".to_owned()));
         above.extend(told.origin.as_ref().and_then(words::ad));
-        // Chatwoot shows an answer under the message it quotes, but only when it has that message.
-        if let Some(id) = told.reply_to.as_ref().filter(|_| quoted.is_none()) {
+        // Chatwoot shows an answer under the message it quotes, but only when that is in the same conversation.
+        let mut quote = None;
+        if let Some(id) = &told.reply_to {
             let old = self.message(device, id).await.ok();
             let status = old.as_ref().is_some_and(|m| m.chat == STATUS);
             let old = old.and_then(|m| m.content).map(|c| words::brief(&c));
             let old = old.or_else(|| told.origin.as_ref()?.quoted_body.as_deref().map(words::to_markdown));
-            above.extend(old.map(|text| words::quote(&text, status)));
-        }
-        if !above.is_empty() {
-            words = format!("{}\n{words}", above.join("\n")).trim_end().to_owned();
+            quote = old.map(|text| words::quote(&text, status));
         }
         let note = told.by_hand && there.wish.phone_as_note;
-        let mut message = json!({
-            "content": words, "message_type": if told.from_me { "outgoing" } else { "incoming" }, "private": note,
-            "source_id": format!("{SOURCE}{}", told.id),
-        });
-        if let Some(at) = told.at {
-            message["external_created_at"] = at.into();
-        }
-        if let Some(id) = &told.reply_to {
-            message["content_attributes"] = match quoted {
-                Some(message) => json!({ "in_reply_to": message }),
-                None => json!({ "in_reply_to_external_id": format!("{SOURCE}{id}") }),
-            };
-        }
+        let compose = |conversation: i64| {
+            let here = quoted.filter(|(_, place)| *place == conversation);
+            let lines = above.iter().chain(quote.as_ref().filter(|_| here.is_none())).chain([&words]);
+            let lines = lines.map(String::as_str).collect::<Vec<_>>().join("\n");
+            let mut message = json!({
+                "content": lines.trim_end(), "message_type": if told.from_me { "outgoing" } else { "incoming" },
+                "private": note, "source_id": format!("{SOURCE}{}", told.id),
+            });
+            if let Some(at) = told.at {
+                message["external_created_at"] = at.into();
+            }
+            if let Some(id) = &told.reply_to {
+                message["content_attributes"] = match here {
+                    Some((message, _)) => json!({ "in_reply_to": message }),
+                    None => json!({ "in_reply_to_external_id": format!("{SOURCE}{id}") }),
+                };
+            }
+            message
+        };
         let mime = file.as_ref().and_then(|m| m.mime.clone()).unwrap_or_else(|| "application/octet-stream".into());
         let mime = mime.split(';').next().unwrap_or_default().trim().to_owned();
         let name = file.as_ref().and_then(|m| m.name.clone());
         let name = name.unwrap_or_else(|| format!("{}.{}", told.content.kind(), crate::convert::extension(&mime)));
         let path = file.and_then(|m| m.file);
         let part = path.as_deref().map(|path| File { path, name: &name, mime: &mime });
-        let place = self.deposit(there, device, &told.chat, &message, part, attempts > 0).await?;
+        let place = self.deposit(there, device, &told.chat, &compose, part, attempts > 0).await?;
         self.link_with_chatwoot(device, &told.id, place).await?;
+        if told.by_hand
+            && let Err(e) = there.is_read(place.1).await
+        {
+            tracing::debug!(device, error = e.text, "could not mark a conversation as read");
+        }
         Ok(true)
     }
 
-    /// Posts into the conversation of a chat, and finds or makes that first when it is not known.
-    async fn deposit(
+    /// Posts into the conversation of a chat, and finds or makes that first when it is not known. `compose` gets the
+    /// conversation, because a message may name only messages of the same one.
+    pub(super) async fn deposit(
         &self,
         there: &Chatwoot<'_>,
         device: &str,
         chat: &str,
-        message: &Value,
+        compose: &(dyn Fn(i64) -> Value + Sync),
         file: Option<File<'_>>,
         again: bool,
     ) -> Result<(i64, i64), Trouble> {
+        let message = compose(0);
         let (row, wanted, mark) = (device.to_owned(), chat.to_owned(), nameless(chat));
         // Somebody whose number was hidden at first goes on in the same conversation.
         let sql = "SELECT conversation, chat, EXISTS (SELECT 1 FROM chatwoot_messages WHERE device_id = ?1 AND id = ?3)
@@ -419,7 +448,7 @@ impl Core {
                 && message["message_type"] == "incoming"
                 && there.is_resolved(conversation).await.or_else(|e| if e.is(404) { Ok(true) } else { Err(e) })?;
             if !over {
-                match self.post_once(there, conversation, message, file.as_ref(), again).await {
+                match self.post_once(there, conversation, &compose(conversation), file.as_ref(), again).await {
                     // Somebody deleted the conversation. The person gets a new one.
                     Err(e) if e.is(404) => {}
                     other => return Ok((other?, conversation)),
@@ -457,7 +486,8 @@ impl Core {
                 ])
             })
             .await?;
-        Ok((self.post_once(there, conversation, message, file.as_ref(), again).await?, conversation))
+        let message = compose(conversation);
+        Ok((self.post_once(there, conversation, &message, file.as_ref(), again).await?, conversation))
     }
 
     /// A contact that had only a number gets its name, and one that had only a hidden id gets its number.
@@ -485,6 +515,27 @@ impl Core {
             })
             .await?;
         Ok(())
+    }
+
+    /// Who is meant by the numbers in a text, which are often hidden ones that nobody can read.
+    async fn names(&self, device: &str, mentions: &[Address]) -> Result<Vec<(String, String)>, ApiError> {
+        let (row, wanted) = (device.to_owned(), mentions.to_vec());
+        let found = self.store.read(move |c| {
+            let sql =
+                "SELECT id, coalesce(saved_name, own_name) FROM people WHERE device_id = ?1 AND (id = ?2 OR lid = ?2)
+                ORDER BY coalesce(saved_name, own_name) IS NULL, id = ?2 LIMIT 1";
+            let mut known = c.prepare_cached(sql)?;
+            let mut found = Vec::new();
+            for Address(who) in wanted {
+                let read = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?));
+                if let Some((id, name)) = known.query_row([&row, &who], read).optional()? {
+                    let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| crate::people::number(&id));
+                    found.push((crate::people::number(&who), name));
+                }
+            }
+            Ok(found)
+        });
+        Ok(found.await?)
     }
 
     async fn in_chatwoot(&self, device: &str, chat: &str) -> Result<bool, ApiError> {

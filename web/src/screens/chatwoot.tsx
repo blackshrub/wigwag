@@ -99,7 +99,13 @@ export const Chatwoot = (p: { device: string }) => {
     tell('Disconnected.');
   };
   const bring = async () => {
-    more.mutate(await ask('POST /devices/{device}/chatwoot/history', { device: p.device, days: 7 }));
+    more.mutate(
+      await ask('POST /devices/{device}/chatwoot/history', {
+        device: p.device,
+        days: 7,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      }),
+    );
   };
   const inbox = (c: Connection) => `${c.url}/app/accounts/${c.account_id}/inbox/${c.inbox_id}`;
   return (

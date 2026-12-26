@@ -16,10 +16,10 @@ use crate::payloads::media;
 const FRIEND_JID: &str = "6281234567890@s.whatsapp.net";
 const GROUP: &str = "120363000000000001@g.us";
 
-type Heard = Arc<Mutex<Vec<Value>>>;
+pub type Heard = Arc<Mutex<Vec<Value>>>;
 
 /// A receiver that takes everything, and its address.
-async fn receiver() -> (Heard, String) {
+pub async fn receiver() -> (Heard, String) {
     let heard = Heard::default();
     let record = heard.clone();
     let app = axum::Router::new().route("/", post(async move |body: axum::Json<Value>| record.lock().push(body.0)));

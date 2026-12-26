@@ -396,6 +396,11 @@ impl Core {
         if let Some(agent) = agent.filter(|_| signs) {
             text = format!("*{}*\n{text}", agent.replace(['*', '\n'], "")).trim_end().to_owned();
         }
+        let mut mentions = Vec::new();
+        if chat.ends_with("@g.us") && text.contains('@') {
+            (text, mentions) = words::called(&text, &self.writers(&job.device, &chat).await?);
+        }
+        let mut extras = Extras { mentions: mentions.into_iter().map(Address).collect(), ..Extras::default() };
         let files = body["attachments"].as_array().map_or(&[][..], Vec::as_slice);
         let files: Vec<&Value> = files.iter().filter(|a| a["data_url"].is_string()).collect();
         let mut parts: Vec<Content> = Vec::new();
@@ -442,7 +447,7 @@ impl Core {
                 device: job.device.clone(),
                 chat: chat.clone(),
                 content,
-                extras: Extras::default(),
+                extras: extras.clone(),
                 reply_to: reply_to.clone().filter(|_| index == 0),
                 idempotency_key: Some(format!("chatwoot-{}-{}-{index}", wish.account_id, job.message)),
                 send_at: None,
@@ -457,8 +462,22 @@ impl Core {
                 (sent, _) => sent?,
             };
             self.link_with_chatwoot(&job.device, &sent.id, (job.message, job.conversation)).await?;
+            // The words are in the first part.
+            extras.mentions.clear();
         }
         Ok(())
+    }
+
+    /// Who wrote in a group, with the name that agents see there.
+    async fn writers(&self, device: &str, chat: &str) -> Result<Vec<(String, String)>, ApiError> {
+        let (row, chat) = (device.to_owned(), chat.to_owned());
+        let sql = "SELECT DISTINCT m.sender, coalesce(p.saved_name, p.own_name, '') FROM messages m
+            LEFT JOIN people p ON p.device_id = m.device_id AND p.id = m.sender
+            WHERE m.device_id = ?1 AND m.chat = ?2 AND m.from_me = 0 AND m.sender IS NOT NULL";
+        let found = self
+            .store
+            .read(move |c| c.prepare_cached(sql)?.query_map([row, chat], |r| Ok((r.get(0)?, r.get(1)?)))?.collect());
+        Ok(found.await?)
     }
 
     /// Whoever answers has read what was written before. The person sees that, and so does the phone of this number.

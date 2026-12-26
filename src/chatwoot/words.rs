@@ -69,6 +69,50 @@ pub fn plain(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).flat_map(|c| marked(c).then_some('\\').into_iter().chain([c])).collect()
 }
 
+/// `@6281234567890` with the name of that person. `found` holds the digits and the name.
+pub fn named(text: &str, found: &[(String, String)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('@') {
+        out.push_str(&rest[..=at]);
+        rest = &rest[at + 1..];
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if let Some((_, name)) = found.iter().find(|(number, _)| number.trim_start_matches('+') == &rest[..digits]) {
+            out.push_str(&plain(name));
+            rest = &rest[digits..];
+        }
+    }
+    out + rest
+}
+
+/// The people whom an agent calls by `@name` or `@number`, and the text as WhatsApp wants it, with their numbers.
+pub fn called(text: &str, group: &[(String, String)]) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(text.len());
+    let (mut rest, mut called) = (text, Vec::new());
+    while let Some(at) = rest.find('@') {
+        let free = !rest[..at].ends_with(char::is_alphanumeric);
+        out.push_str(&rest[..=at]);
+        rest = &rest[at + 1..];
+        let whole = |len: usize| free && !rest[len..].starts_with(char::is_alphanumeric);
+        // The longest name that fits, so that "Ana Maria" is not taken for "Ana".
+        let fits = |(who, name): &&(String, String)| {
+            let start = rest.char_indices().map(|(i, c)| i + c.len_utf8()).nth(name.chars().count().wrapping_sub(1));
+            let by_name = start.filter(|end| rest[..*end].to_lowercase() == name.to_lowercase() && whole(*end));
+            let number = who.split('@').next().unwrap_or_default();
+            by_name.or(Some(number.len()).filter(|end| rest.starts_with(number) && !number.is_empty() && whole(*end)))
+        };
+        let found = group.iter().filter_map(|p| fits(&p).map(|end| (end, p))).max_by_key(|(end, _)| *end);
+        if let Some((end, (who, _))) = found {
+            out.push_str(who.split('@').next().unwrap_or_default());
+            rest = &rest[end..];
+            if !called.contains(who) {
+                called.push(who.clone());
+            }
+        }
+    }
+    (out + rest, called)
+}
+
 /// Where no letter lives that people write.
 const ASIDE: u32 = 0xF_0000;
 
@@ -211,6 +255,7 @@ mod tests {
             ("*Hello* _you_ ~old~", "**Hello** _you_ ~~old~~"),
             ("2 * 3 * 4 and 2*3*4", "2 * 3 * 4 and 2*3*4"),
             ("*https://x.com/a_b*c*", "**https://x.com/a_b*c**"),
+            ("https://x.com/-_a-_b?c=~d~ ok", "https://x.com/-_a-_b?c=~d~ ok"),
             ("```*code*``` and `*x*`", "```*code*``` and `*x*`"),
             ("a ~ b, 5~6~7", "a ~ b, 5~6~7"),
             ("*Budi:*\nsaya *ya*", "**Budi:**\nsaya **ya**"),
@@ -237,11 +282,34 @@ mod tests {
     }
 
     #[test]
+    fn people_are_called_by_their_names() {
+        let found = [("77000000000001".to_owned(), "Ana *M*".to_owned()), ("+6281".to_owned(), "Budi".to_owned())];
+        assert_eq!(
+            named("@77000000000001 and @6281, not @62812 or a@b.id", &found),
+            "@Ana \\*M\\* and @Budi, not @62812 or a@b.id"
+        );
+        let group = [("6281@s.whatsapp.net", "Ana"), ("77@lid", "Ana María"), ("6283@s.whatsapp.net", "Budi")];
+        let group = group.map(|(who, name)| (who.to_owned(), name.to_owned()));
+        let (text, who) = called("@ana maría and @Budi: @6283 @Citra, me@budi.id, @Analyst", &group);
+        assert_eq!(text, "@77 and @6283: @6283 @Citra, me@budi.id, @Analyst");
+        assert_eq!(who, ["77@lid", "6283@s.whatsapp.net"]);
+    }
+
+    #[test]
     fn what_has_no_text_gets_words() {
         let place =
             Content::Location { latitude: -6.2, longitude: 106.8, name: Some("Shop".into()), address: None, url: None };
         assert_eq!(about(&place), "Location\nShop\nhttps://maps.google.com/?q=-6.2,106.8");
         let poll = Content::Poll { question: "When?".into(), options: vec!["Now".into(), "Later".into()], choices: 1 };
         assert_eq!(about(&poll), "Poll: When?\n- Now\n- Later");
+        let card = |name: &str, phone: &str| crate::content::ContactCard {
+            name: name.into(),
+            phone: Some(phone.into()),
+            ..Default::default()
+        };
+        let cards = Content::Contacts { contacts: vec![card("Ana", "6281"), card("Budi", "+6282")] };
+        assert_eq!(about(&cards), "Contact: Ana +6281\nContact: Budi +6282");
+        let once = Content::Unreadable { reason: "view_once".into() };
+        assert!(about(&once).contains("Only the phone shows it"));
     }
 }

@@ -88,7 +88,8 @@ impl Chatwoot<'_> {
     async fn call(&self, method: Method, path: &str, body: Option<(String, Vec<u8>)>) -> Result<Value, Trouble> {
         let url = format!("{}/api/v1/accounts/{}/{path}", self.wish.url, self.wish.account_id);
         let token = self.wish.token.as_deref().unwrap_or_default();
-        let mut request = self.http.request(method, url).header("api_access_token", token);
+        // With an underscore in its name, as Chatwoot writes it, nginx and other proxies drop the header.
+        let mut request = self.http.request(method, url).header("api-access-token", token);
         if let Some((kind, body)) = body {
             request = request.header("content-type", kind).body(body);
         }
@@ -199,6 +200,11 @@ impl Chatwoot<'_> {
             .as_i64()
             .or(made["payload"]["id"].as_i64())
             .ok_or_else(|| Trouble { status: None, text: "Chatwoot made a conversation and did not say which.".into() })
+    }
+
+    /// Nobody has to open a conversation that was answered on the phone.
+    pub async fn is_read(&self, conversation: i64) -> Result<(), Trouble> {
+        self.json(Method::POST, &format!("conversations/{conversation}/update_last_seen"), json!({})).await.map(drop)
     }
 
     pub async fn is_resolved(&self, conversation: i64) -> Result<bool, Trouble> {
