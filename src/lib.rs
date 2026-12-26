@@ -24,6 +24,7 @@ pub mod http;
 mod inbox;
 pub mod keep;
 pub mod limits;
+pub mod link_page;
 pub mod live;
 pub mod mcp;
 pub mod media;

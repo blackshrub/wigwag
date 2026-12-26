@@ -18,6 +18,7 @@ mod guests;
 mod hooks;
 mod keep;
 mod limits;
+mod link_page;
 mod moves;
 mod ops;
 mod payloads;

@@ -243,7 +243,7 @@ engines. It joins the gateway when it has passed every crash test. The trial is 
 
 ## What you can build with it
 
-258 operations. Each has a route under `/v1` and a line in the OpenAPI file, and 255 of them are tools for AI agents too.
+261 operations. Each has a route under `/v1` and a line in the OpenAPI file, and 258 of them are tools for AI agents too.
 
 | Area | What is in it |
 | --- | --- |
@@ -258,6 +258,10 @@ engines. It joins the gateway when it has passed every crash test. The trial is 
 
 **Why did this message not arrive?** `GET /v1/devices/{device}/messages/{id}/story` answers with every step and its time, what your webhooks
 were told, and what you can do now.
+
+**A customer links their own number.** `POST /v1/devices/{device}/link-page` gives you a link to send them. The page shows a QR code on a
+computer and a code to type on a phone, and says so the moment the number is linked. It needs no key and shows nothing of your gateway. The
+link works once, for a day and five tries, or for as long and as many as you choose.
 
 **A customer asks for their data, or to be forgotten.** `contacts.export` hands over everything stored about one person. `contacts.erase`
 removes it from the messages, the search index, the event log and the files.
@@ -340,6 +344,8 @@ network unless its own setting `SAFE_FETCH_ALLOW_PRIVATE_NETWORK` is `true`.
   written in two ways stay one contact.
 - Quotes, forwarded messages, missed calls, pinned messages and the ad a customer came from are all in the conversation.
 - An answer marks the chat as read on the phone. When the number is offline, the agent gets a private note that the answer waits.
+- When WhatsApp has ended the link of a number, that note can hold a link to link it again, and the agent hears when that worked. You turn
+  this on, because everybody who reads the note can use it.
 - You choose whether answers carry the name of the agent, links get a preview, and messages from the phone come in as private notes.
 - In a group, agents read names instead of numbers, and `@Ana` in an answer mentions Ana on WhatsApp.
 - An answer from the phone marks the conversation as read in Chatwoot.

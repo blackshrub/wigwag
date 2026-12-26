@@ -28,7 +28,7 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 - [x] The story of a message: each step, its time, the next thing to do
 - [x] Send all events again since a moment
 - [x] A public playground: every visitor of a `--demo` server gets an own device and key for an hour
-- [ ] A page your customer opens to link their own number, without an account on your server
+- [x] A page your customer opens to link their own number, without an account on your server
 - [ ] Events to NATS, Kafka, RabbitMQ and SQS
 - [x] Every request in the dashboard as curl, TypeScript, Python, PHP and Go
 

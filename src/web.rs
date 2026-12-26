@@ -50,8 +50,8 @@ fn kind(name: &str) -> &'static str {
     }
 }
 
-fn page(base: &str) -> Response {
-    let Some(index) = named("index.html") else {
+fn page(base: &str, name: &str) -> Response {
+    let Some(index) = named(name) else {
         return (StatusCode::NOT_FOUND, Html(MISSING)).into_response();
     };
     let text = String::from_utf8_lossy(index.plain);
@@ -95,16 +95,18 @@ fn file(file: &File, asked: &HeaderMap) -> Response {
 /// Every address below `/dashboard/` that is no file is a screen, and the page finds out which.
 pub fn router(base: &str) -> Router {
     let (here, there, first, bare) = (base.to_owned(), base.to_owned(), base.to_owned(), base.to_owned());
+    let guest = base.to_owned();
     Router::new()
+        .route("/link", get(async move || page(&guest, "link.html")))
         .route("/", get(async move || Redirect::temporary(&format!("{first}/dashboard/"))))
         .route("/dashboard", get(async move || Redirect::permanent(&format!("{bare}/dashboard/"))))
-        .route("/dashboard/", get(async move || page(&here)))
+        .route("/dashboard/", get(async move || page(&here, "index.html")))
         .route(
             "/dashboard/{*rest}",
             get(async move |Path(rest): Path<String>, headers: HeaderMap| match named(&rest) {
-                Some(found) if found.name != "index.html" => file(found, &headers),
+                Some(found) if !found.name.ends_with(".html") => file(found, &headers),
                 None if rest.starts_with("assets/") => StatusCode::NOT_FOUND.into_response(),
-                _ => page(&there),
+                _ => page(&there, "index.html"),
             }),
         )
 }

@@ -213,6 +213,18 @@ main:focus {
   color: #53617d;
   border: 1px solid var(--line);
 }
+.elsewhere {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.elsewhere > div:first-child {
+  flex: 1 1 300px;
+}
 .steps {
   display: grid;
   gap: 10px;

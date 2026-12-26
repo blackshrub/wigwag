@@ -22,6 +22,12 @@ const to = process.env.GATEWAY ?? 'http://127.0.0.1:3000';
 export default defineConfig(({ command }) => ({
   base: command === 'serve' ? '/dashboard/' : './',
   plugins: [solid(), packed],
-  build: { target: 'es2023', modulePreload: { polyfill: false }, assetsInlineLimit: 0 },
-  server: { proxy: { '/v1': { target: to, ws: true }, '/statics': to } },
+  build: { target: 'es2023', modulePreload: { polyfill: false }, assetsInlineLimit: 0, rolldownOptions: { input: ['index.html', 'link.html'] } },
+  server: {
+    proxy: {
+      '/v1': { target: to, ws: true },
+      '/statics': to,
+      '/link': { target: to, bypass: (asked) => (asked.method === 'GET' ? '/dashboard/link.html' : undefined) },
+    },
+  },
 }));

@@ -123,7 +123,7 @@ async fn an_export_holds_every_table_and_no_key() {
     assert_eq!(lines("schedules.jsonl")[0]["plan"]["repeat"], "daily", "JSON inside is JSON");
     assert_eq!(found["media/ab/abcdef"], "a picture");
 
-    let left_out = ["key_limits", "key_sends", "key_uses", "keys", "sessions"];
+    let left_out = ["key_limits", "key_sends", "key_uses", "keys", "link_pages", "sessions"];
     let sql =
         "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB 'words*'";
     let tables: Vec<String> =

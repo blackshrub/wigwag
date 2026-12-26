@@ -13,6 +13,7 @@ use crate::content::{self, Content, Extras, SendAny};
 use crate::core::{ApiError, Device, Login, Message, NewDevice, NewMessage, STATUS, now};
 use crate::engine::Change;
 use crate::limits::Limits;
+use crate::link_page::NewLinkPage;
 use crate::outbox::Which;
 use crate::webhook::Wish;
 
@@ -404,6 +405,31 @@ fn devices() -> Vec<Op> {
             Session,
             "Get a code to type on the phone instead of scanning.",
             |cx, i: Phone| async move { cx.core.pair_code(&cx.device, &i.phone).await.map(|code| PairCode { code }) },
+        ),
+        op(
+            "devices.make_link_page",
+            Post,
+            "/devices/{device}/link-page",
+            Session,
+            "Make a link that somebody opens to link their own number here, without a key. It works once, and a new one ends the one before it.",
+            |cx, i: NewLinkPage| async move { cx.core.new_link_page(&cx.device, i).await },
+        )
+        .status(201),
+        op(
+            "devices.link_page",
+            Get,
+            "/devices/{device}/link-page",
+            Session,
+            "Read until when the link for linking works, how many tries are left and whether a number was linked with it.",
+            |cx, _: Nothing| async move { cx.core.link_page(&cx.device) },
+        ),
+        op(
+            "devices.end_link_page",
+            Delete,
+            "/devices/{device}/link-page",
+            Session,
+            "End the link for linking before its time.",
+            |cx, _: Nothing| async move { cx.core.end_link_page(&cx.device).await.map(|()| DONE) },
         ),
         op(
             "devices.logout",

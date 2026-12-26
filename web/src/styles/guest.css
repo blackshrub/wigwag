@@ -1,0 +1,125 @@
+/* The page of a link. One column that begins at the flag, and the flag climbs as the number gets linked. */
+.guest {
+  height: 100%;
+  overflow: auto;
+  font-size: 1rem;
+}
+.sheet-of {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 24px;
+  max-width: 712px;
+  margin: 0 auto;
+  padding: clamp(28px, 9vh, 88px) max(24px, env(safe-area-inset-right)) max(40px, env(safe-area-inset-bottom))
+    max(24px, env(safe-area-inset-left));
+}
+.climbs {
+  overflow: visible;
+}
+.climbs .mast-line {
+  stroke: var(--quiet);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+.climbs .knob {
+  fill: var(--quiet);
+}
+.climbs .cloth {
+  fill: var(--cloth);
+  stroke: var(--edge);
+  stroke-width: 1.5;
+  transition: fill 0.5s;
+}
+.climbs .heart {
+  fill: var(--flag);
+  transition: fill 0.5s;
+}
+.climbs .cloth-up {
+  transform: translateY(50px);
+  transition: transform 0.9s var(--ease);
+}
+.climbs .cloth-wave {
+  transform-origin: 6px 16px;
+}
+.climbs[data-state="codes"] .cloth-up {
+  transform: translateY(29px);
+}
+.climbs[data-state="codes"] .cloth-wave {
+  animation: guest-wave 1.6s ease-in-out infinite alternate;
+}
+.climbs[data-state="linked"] .cloth-up {
+  transform: translateY(8px);
+}
+.climbs[data-state="linked"] .cloth {
+  fill: var(--sun);
+}
+.climbs[data-state="ended"] .cloth,
+.climbs[data-state="ended"] .heart {
+  fill: var(--sunk);
+}
+@keyframes guest-wave {
+  from {
+    transform: skewY(-3deg);
+  }
+  to {
+    transform: skewY(4deg) scaleX(0.95);
+  }
+}
+@keyframes guest-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.sheet-of .say {
+  display: grid;
+  gap: 12px;
+}
+.sheet-of .say,
+.sheet-of .form,
+.sheet-of .scan,
+.sheet-of .note {
+  animation: guest-in 0.24s var(--ease);
+}
+.sheet-of p {
+  max-width: 34em;
+}
+.sheet-of h1 {
+  font-size: clamp(1.625rem, 1.3rem + 1.4vw, 2.125rem);
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+}
+.sheet-of .form,
+.sheet-of .note,
+.sheet-of .scan {
+  width: 100%;
+}
+.sheet-of .form {
+  max-width: 400px;
+}
+.sheet-of .in,
+.sheet-of .btn {
+  min-height: 48px;
+}
+.sheet-of .btn {
+  padding: 0 20px;
+}
+.sheet-of .plain.other {
+  margin: -12px 0 0 -20px;
+  color: var(--link);
+}
+.sheet-of .pair {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  font-size: clamp(1.75rem, 9vw, 2.25rem);
+}
+.sheet-of .pair svg {
+  color: var(--quiet);
+}
+.sheet-of .steps {
+  gap: 14px;
+}

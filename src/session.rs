@@ -45,7 +45,7 @@ pub(crate) struct Sessions {
     cookie: String,
 }
 
-fn random() -> String {
+pub(crate) fn random() -> String {
     [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()].map(|u| u.simple().to_string()).concat()
 }
 

@@ -1,10 +1,105 @@
 // Linking a number. The code on the screen is always one that still works.
 import { createSignal, onCleanup, onMount, Show } from 'solid-js';
-import { ask, root } from '../api';
+import { ask, type Out, Refusal, root } from '../api';
 import { listen } from '../live';
 import { go, href, parts } from '../route';
 import { devices, readDevices } from '../state';
-import { Act, copy, Field, Head, Note, wrong } from '../ui/parts';
+import { Act, copy, Field, Head, Note, Sheet, tell, wrong } from '../ui/parts';
+import { PairSteps, ScanSteps } from '../ui/steps';
+import { inText, many } from '../words';
+
+type Page = Out<'GET /devices/{device}/link-page'>;
+
+/** The phone is with somebody else, who gets a page of their own for it. */
+const Elsewhere = (p: { device: string }) => {
+  const [page, setPage] = createSignal<Page>();
+  const [open, setOpen] = createSignal(false);
+  const [address, setAddress] = createSignal('');
+  let who!: HTMLInputElement;
+  const works = () => page() && !page()!.linked_at && page()!.tries_left > 0;
+  onMount(() =>
+    ask('GET /devices/{device}/link-page', { device: p.device }, { quiet: true }).then(setPage, (e) => {
+      if (!(e instanceof Refusal && e.status === 404)) wrong(e);
+    }),
+  );
+  const make = async () => {
+    const made = await ask('POST /devices/{device}/link-page', { device: p.device, name: who.value.trim() || undefined });
+    setPage(made);
+    setOpen(false);
+    setAddress(new URL(made.path!, location.origin).href);
+  };
+  const end = async () => {
+    await ask('DELETE /devices/{device}/link-page', { device: p.device });
+    setPage();
+    setAddress('');
+    tell('The link has ended.');
+  };
+  return (
+    <div class="elsewhere">
+      <div>
+        <h2>Is the phone with somebody else?</h2>
+        <p class="quiet">
+          <Show when={works()} fallback="Send them a link. They link the number themselves, and see nothing of this dashboard.">
+            A link works until {inText(page()!.expires_at)}, with {many(page()!.tries_left, 'code')} left.
+          </Show>
+        </p>
+      </div>
+      <div class="row">
+        <button type="button" class="btn" onClick={() => setOpen(true)}>
+          {works() ? 'Make a new link' : 'Make a link'}
+        </button>
+        <Show when={works()}>
+          <Act class="plain" run={end}>
+            End the link
+          </Act>
+        </Show>
+      </div>
+      <Show when={open()}>
+        <Sheet
+          title="A link for somebody else"
+          onClose={() => setOpen(false)}
+          foot={
+            <Act class="go" run={make}>
+              Make the link
+            </Act>
+          }
+        >
+          <div class="form">
+            <Field label="Your business name" hint="The page shows it, so they know who asks. You can leave it empty.">
+              <input class="in" ref={who} name="name" maxlength="60" placeholder="Harbour Bakery" />
+            </Field>
+            <Show when={works()}>
+              <Note kind="ask">The link from before stops working.</Note>
+            </Show>
+          </div>
+        </Sheet>
+      </Show>
+      <Show when={address()}>
+        <Sheet
+          title="Send this link"
+          onClose={() => setAddress('')}
+          foot={
+            <Act class="go" run={() => copy(address(), 'Link copied')}>
+              Copy the link
+            </Act>
+          }
+        >
+          <div class="form">
+            <Field label="The link" hint="It is shown only now.">
+              <textarea class="in mono" rows="4" readonly onFocus={(e) => e.currentTarget.select()}>
+                {address()}
+              </textarea>
+            </Field>
+            <p>
+              It works once, until {inText(page()!.expires_at)}. Whoever has it can link their number here, so send it only to the person
+              you mean.
+            </p>
+          </div>
+        </Sheet>
+      </Show>
+    </div>
+  );
+};
 
 export const Link = () => {
   const [device, setDevice] = createSignal(parts()[1] ?? '');
@@ -120,15 +215,7 @@ export const Link = () => {
                 <button type="button" class="pair mono" onClick={() => copy(code())} aria-label={`Copy the code ${code()}`}>
                   {code()}
                 </button>
-                <ol class="steps">
-                  <li>
-                    Open WhatsApp on the phone, then <b>Linked devices</b>.
-                  </li>
-                  <li>
-                    Tap <b>Link a device</b>, then <b>Link with phone number</b>.
-                  </li>
-                  <li>Type the code above.</li>
-                </ol>
+                <PairSteps />
               </Show>
             </div>
           }
@@ -140,15 +227,7 @@ export const Link = () => {
               </Show>
             </div>
             <div class="form">
-              <ol class="steps">
-                <li>Open WhatsApp on the phone.</li>
-                <li>
-                  Go to <b>Settings</b>, then <b>Linked devices</b>.
-                </li>
-                <li>
-                  Tap <b>Link a device</b> and scan this code.
-                </li>
-              </ol>
+              <ScanSteps />
               <p class="quiet small">A new code appears here by itself when this one ends.</p>
               <button type="button" class="btn" onClick={() => (clearTimeout(next), setWay('type'))}>
                 Type a code instead
@@ -156,6 +235,7 @@ export const Link = () => {
             </div>
           </div>
         </Show>
+        <Elsewhere device={device()} />
         <Note kind="ask">Begin with a number you can spare. WhatsApp may restrict numbers that use unofficial programs.</Note>
       </Show>
     </div>

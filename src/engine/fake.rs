@@ -79,6 +79,8 @@ pub struct Fake {
     dead: Arc<Mutex<HashSet<i32>>>,
     /// How many connections were opened for each device.
     pub opened: Arc<Mutex<HashMap<String, u32>>>,
+    /// Nobody scans a code by themselves. The test says when, with `tell`.
+    pub no_hands: AtomicBool,
     /// WhatsApp cannot be reached, as when the network is down.
     pub away: AtomicBool,
     /// Numbers that were linked before they came here.
@@ -278,6 +280,7 @@ impl Engine for Fake {
         let device = device.to_owned();
         let outdated = self.outdated.load(Ordering::Relaxed);
         let dead = self.dead.lock().contains(&session);
+        let no_hands = self.no_hands.load(Ordering::Relaxed);
         tokio::spawn(async move {
             if outdated {
                 return sink.event(&device, LinkEvent::Outdated).await;
@@ -289,6 +292,9 @@ impl Engine for Fake {
             if scan {
                 let code = format!("wigwag-demo-{session}");
                 sink.event(&device, LinkEvent::Qr { code, ttl: Duration::from_secs(20) }).await;
+                if no_hands {
+                    return;
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 sink.event(&device, LinkEvent::Paired { business: true }).await;
             }

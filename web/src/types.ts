@@ -27,7 +27,7 @@ export type Collection = { id?: string | null; name?: string | null; products: A
 export type Collections = { collections: Array<Collection>; next?: string | null };
 export type CommunityCreate = { approve_members?: boolean; description?: string | null; members_can_add_groups?: boolean; name: string };
 export type Condition = { facts: Array<Fact>; next?: string | null; state: Mood; summary: string };
-export type Connection = { account_id?: number; api_messages?: boolean; created_at?: number | null; device: string; from_environment: boolean; gateway?: string | null; has_secret: boolean; has_token: boolean; inbox_id?: number | null; inbox_name?: string | null; keep_deleted?: boolean; keep_unread?: boolean; last?: Last | null; new_conversation?: boolean; no_previews?: boolean; paused?: boolean; pending?: boolean; phone_as_note?: boolean; secret?: string | null; sign?: boolean; skip_chats?: Array<Address>; skip_groups?: boolean; take_over?: boolean; token?: string | null; updated_at?: number | null; url?: string; webhook_url?: string | null };
+export type Connection = { account_id?: number; api_messages?: boolean; created_at?: number | null; device: string; from_environment: boolean; gateway?: string | null; has_secret: boolean; has_token: boolean; inbox_id?: number | null; inbox_name?: string | null; keep_deleted?: boolean; keep_unread?: boolean; last?: Last | null; link_page?: boolean; new_conversation?: boolean; no_previews?: boolean; paused?: boolean; pending?: boolean; phone_as_note?: boolean; secret?: string | null; sign?: boolean; skip_chats?: Array<Address>; skip_groups?: boolean; take_over?: boolean; token?: string | null; updated_at?: number | null; url?: string; webhook_url?: string | null };
 export type Contact = { id: string; lid?: string | null; name?: string | null; note?: string | null; own_name?: string | null; saved_name?: string | null; username?: string | null };
 export type ContactCard = { email?: string | null; name: string; organization?: string | null; phone?: string | null; url?: string | null; vcard?: string | null };
 export type ContactCheck = { phones: Array<Address> };
@@ -70,6 +70,7 @@ export type Last = { at: number; error?: string | null; state: string; status?: 
 export type Limits = { approval?: boolean; hours?: Hours | null; messages_per_day?: number | null; only_to?: Array<Address> };
 export type Link = { link: string };
 export type Linked = { failed: Array<string>; groups: Array<string> };
+export type LinkPage = { created_at: number; device: string; expires_at: number; linked_at?: number | null; name?: string | null; path?: string | null; tries_left: number };
 export type ListRow = { description?: string | null; id: string; title: string };
 export type ListSection = { rows: Array<ListRow>; title?: string };
 export type LiveCall = { answered_at?: number | null; audio_token?: string | null; direction: string; ended_at?: number | null; id: string; muted: boolean; peer: string; peer_muted: boolean; playing: boolean; reason?: string | null; received_frames: number; received_pictures: number; recording: boolean; recording_id?: string | null; sound_heard: boolean; started_at: number; state: State; video: boolean; video_token?: string | null };
@@ -83,6 +84,7 @@ export type MirrorMetrics = { error?: string | null; waiting: number };
 export type Mood = "good" | "attention" | "stopped";
 export type NewBlast = { check_numbers?: boolean; content: Content; csv?: string | null; interval_seconds?: number | null; name: string; recipients?: Array<Person>; starts_at?: number | null };
 export type NewKey = { created_at: number; devices: Array<string>; expires_at?: number | null; id: string; last_used_at?: number | null; limits?: Limits | null; name: string; permissions: Array<Scope>; secret: string };
+export type NewLinkPage = { hours?: number | null; name?: string | null; tries?: number | null };
 export type Opening = { closes?: number | null; day: string; mode: string; opens?: number | null };
 export type OptOut = { at: number; chat: string; source: string };
 export type Order = { created_at?: number | null; lines: Array<OrderLine>; subtotal?: Price | null; total?: Price | null };
@@ -259,7 +261,7 @@ export type Operations = {
   'POST /devices/{device}/chats/{chat}/unread': { in: { device: string; chat: string }; out: Done };
   'DELETE /devices/{device}/chatwoot': { in: { device: string }; out: Done };
   'GET /devices/{device}/chatwoot': { in: { device: string }; out: Connection };
-  'PATCH /devices/{device}/chatwoot': { in: { device: string } & { account_id?: number; api_messages?: boolean; gateway?: string | null; inbox_id?: number | null; inbox_name?: string | null; keep_deleted?: boolean; keep_unread?: boolean; new_conversation?: boolean; no_previews?: boolean; paused?: boolean; pending?: boolean; phone_as_note?: boolean; secret?: string | null; sign?: boolean; skip_chats?: Array<Address>; skip_groups?: boolean; take_over?: boolean; token?: string | null; url?: string }; out: Connection };
+  'PATCH /devices/{device}/chatwoot': { in: { device: string } & { account_id?: number; api_messages?: boolean; gateway?: string | null; inbox_id?: number | null; inbox_name?: string | null; keep_deleted?: boolean; keep_unread?: boolean; link_page?: boolean; new_conversation?: boolean; no_previews?: boolean; paused?: boolean; pending?: boolean; phone_as_note?: boolean; secret?: string | null; sign?: boolean; skip_chats?: Array<Address>; skip_groups?: boolean; take_over?: boolean; token?: string | null; url?: string }; out: Connection };
   'GET /devices/{device}/chatwoot/history': { in: { device: string }; out: Progress };
   'POST /devices/{device}/chatwoot/history': { in: { device: string } & History; out: Progress };
   'GET /devices/{device}/communities': { in: { device: string }; out: Array<Group> };
@@ -318,6 +320,9 @@ export type Operations = {
   'PUT /devices/{device}/labels/{label}': { in: { device: string; label: string } & { color?: number; name: string }; out: Done };
   'DELETE /devices/{device}/labels/{label}/chats/{chat}': { in: { device: string; label: string; chat: string }; out: Done };
   'POST /devices/{device}/labels/{label}/chats/{chat}': { in: { device: string; label: string; chat: string }; out: Done };
+  'DELETE /devices/{device}/link-page': { in: { device: string }; out: Done };
+  'GET /devices/{device}/link-page': { in: { device: string }; out: LinkPage };
+  'POST /devices/{device}/link-page': { in: { device: string } & NewLinkPage; out: LinkPage };
   'GET /devices/{device}/live-channels': { in: { device: string }; out: Array<LiveChannel> };
   'POST /devices/{device}/logout': { in: { device: string }; out: Unlinked };
   'GET /devices/{device}/messages': { in: { device: string; before?: number | null; chat?: string | null; count?: boolean; from_me?: boolean | null; limit?: number | null; offset?: number; query?: string | null; since?: number | null; state?: "failed" | "queued" | "sending" | "accepted" | "delivered" | "read" | null; until?: number | null; with_files?: boolean }; out: Found };

@@ -16,6 +16,9 @@ async fn every_operation_answers() {
     let friend_jid = "6281234567890@s.whatsapp.net";
 
     api.call("devices.create", json!({ "id": "shop" })).await;
+    assert!(api.call("devices.make_link_page", json!({})).await["path"].as_str().unwrap().starts_with("/link#"));
+    assert_eq!(api.call("devices.link_page", json!({})).await["tries_left"], 5);
+    api.call("devices.end_link_page", json!({})).await;
     assert_eq!(api.call("devices.qr", json!({})).await["linked"], false);
     api.call("devices.pair_code", json!({ "phone": friend })).await;
     for _ in 0..100 {
@@ -344,7 +347,7 @@ async fn the_description_and_the_tools_list_every_operation() {
         assert!(tool["inputSchema"].get("oneOf").is_none(), "{}", tool["name"]);
     }
     let (_, few) = api.ask("owner", "POST", "/mcp?areas=devices", rpc("tools/list", json!({}))).await;
-    assert!(few["result"]["tools"].as_array().unwrap().len() < 25);
+    assert!(few["result"]["tools"].as_array().unwrap().len() < 30);
     let create = rpc("tools/call", json!({ "name": "devices_create", "arguments": { "id": "shop" } }));
     let (_, made) = api.ask("owner", "POST", "/mcp", create).await;
     assert_eq!(made["result"]["structuredContent"]["id"], "shop");

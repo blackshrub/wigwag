@@ -98,6 +98,8 @@ fn routes(core: Arc<Core>) -> Router {
         .route("/chatwoot/webhook", post(crate::chatwoot::knock))
         .route("/chatwoot/webhook/{device}", post(crate::chatwoot::knock))
         .route("/v1/session", post(crate::session::enter))
+        .route("/link/now", post(crate::link_page::look))
+        .route("/link/begin", post(crate::link_page::begin))
         .route("/v1/devices/{device}/calls/{call}/audio", get(call_sound))
         .route("/v1/devices/{device}/calls/{call}/video", get(call_pictures))
         .with_state(core)

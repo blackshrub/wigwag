@@ -101,6 +101,9 @@ pub struct Wish {
     pub keep_unread: bool,
     /// Send links without a preview.
     pub no_previews: bool,
+    /// When the number is no longer linked, tell the agent who answers a link that links it again. Whoever reads that
+    /// conversation in Chatwoot can use it, once. The browser of an agent has to reach `gateway` for it.
+    pub link_page: bool,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -142,6 +145,8 @@ pub struct Bridges {
     history: Mutex<HashMap<String, Progress>>,
     /// Conversations whose agents know that WhatsApp is away.
     told_away: Mutex<HashSet<(String, i64)>>,
+    /// The code of the link page of a device that stands in conversations, and which ones. They hear when the number is back.
+    shared: tokio::sync::Mutex<HashMap<String, (String, Vec<i64>)>>,
 }
 
 /// A device from the environment, and the connection it has.

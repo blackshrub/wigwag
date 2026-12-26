@@ -250,7 +250,7 @@ pub struct Core {
     pub mirror: Option<Arc<crate::mirror::Mirror>>,
     pub access: Access,
     proxy: Option<Proxy>,
-    name_on_phone: String,
+    pub(crate) name_on_phone: String,
     engine: Arc<dyn Engine>,
     lines: RwLock<HashMap<String, Arc<Line>>>,
     notices: broadcast::Sender<Arc<Notice>>,
@@ -782,7 +782,7 @@ impl Core {
             }
             LinkEvent::LinkFailed { reason, message, todo } => {
                 let data = json!({ "reason": reason, "message": message, "todo": todo });
-                self.device_event(device, "device.link_failed", data).await?;
+                self.could_not_link(device, data).await?;
             }
             LinkEvent::Online { jid, name } => {
                 let row = device.to_owned();
@@ -795,7 +795,7 @@ impl Core {
                         "message": "This device holds the chats of another number, so the new one was unlinked again.",
                         "todo": "Make a new device for this number. To hand this device over with its chats, first allow another number in its settings (allow_other_number).",
                     });
-                    self.device_event(device, "device.link_failed", data).await?;
+                    self.could_not_link(device, data).await?;
                     // Not in here: the connection waits for this event before it hears the answer to the goodbye.
                     let (core, device) = (self.arc(), device.to_owned());
                     tokio::spawn(async move {
@@ -814,6 +814,8 @@ impl Core {
                             params![row, jid_, name_, now()],
                         )?;
                         c.execute("INSERT OR REPLACE INTO device_numbers (device_id, jid) VALUES (?1, ?2)", [&row, &jid_])?;
+                        let used = "UPDATE link_pages SET linked_at = ?2, problem = NULL WHERE device_id = ?1 AND linked_at IS NULL";
+                        c.execute(used, params![row, now()])?;
                         // Handed over before the connection dropped, never answered: send the same id again now. The lost
                         // connection is not the message's fault, so that try does not count. One stays, since the limits for new
                         // chats have counted it. After an hour tries count again, so a message that breaks the program itself
@@ -835,6 +837,7 @@ impl Core {
                 line.online.store(true, Ordering::Relaxed);
                 line.wake.notify_one();
                 self.renew_live(device).await?;
+                self.say_when_linked(device);
                 if self.device_settings(device)?.show_online {
                     let (core, device) = (self.arc(), device.to_owned());
                     tokio::spawn(async move { core.appear(&device, true).await });

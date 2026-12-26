@@ -289,7 +289,7 @@ pub async fn restore(data: &Path, from: impl BufRead, password: &str, look: bool
 }
 
 /// Tables that hold what opens something, or only help the program.
-const LEFT_OUT: &[&str] = &["keys", "key_limits", "key_uses", "key_sends", "sessions"];
+const LEFT_OUT: &[&str] = &["keys", "key_limits", "key_uses", "key_sends", "sessions", "link_pages"];
 const HIDDEN: &[&str] = &["raw", "request_hash", "idempotency_key", "request_key", "session", "proxy"];
 /// Columns that hold JSON. A message that only looks like it stays text.
 const JSON: &[&str] = &["settings", "content", "extras", "metadata", "options", "config", "data", "plan", "variables"];

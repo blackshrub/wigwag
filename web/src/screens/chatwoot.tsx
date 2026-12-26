@@ -172,6 +172,12 @@ export const Chatwoot = (p: { device: string }) => {
                   on={!c().keep_unread}
                   set={(on) => save({ keep_unread: !on })}
                 />
+                <Switch
+                  label="Give agents a link to link the number again"
+                  hint="When WhatsApp has ended the link, the first agent who answers finds one in a private note. Everybody who reads the note can use it, once."
+                  on={!!c().link_page}
+                  set={(on) => save({ link_page: on })}
+                />
                 <Switch label="Send links with a preview" on={!c().no_previews} set={(on) => save({ no_previews: !on })} />
               </Show>
               <Show when={past()?.state !== 'idle' && past()}>

@@ -22,6 +22,7 @@ use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, address, now};
 use crate::engine::Change;
 use crate::guard;
+use crate::link_page::{LinkPage, NewLinkPage};
 use crate::ops::types::{Address, Key, Media};
 use crate::ops::whatsapp::{ChatRead, MarkRead, Revoke};
 use crate::outbox::{DELIVERED, NewMessage, READ};
@@ -529,17 +530,68 @@ impl Core {
                 return;
             }
             let Some(wish) = core.bridges().wish(device).filter(|w| !w.paused) else { return };
-            let state = core.device(device).await.map(|d| d.state).unwrap_or_default();
-            let why = match state {
+            let Ok(now) = core.device(device).await else { return };
+            let why = match now.state {
+                _ if now.jid.is_none() => "This number is no longer linked with WhatsApp.",
                 "stopped" => "This number is stopped in Wigwag.",
-                "logged_out" => "This number is no longer linked with WhatsApp.",
                 _ => "This number is not connected to WhatsApp right now.",
             };
-            let text = format!("{why} Answers wait and go out when it is back.");
-            let note = json!({ "content": text, "message_type": "outgoing", "private": true });
-            let there = Chatwoot { http: core.bridges().http(), wish: &wish };
-            if let Err(e) = there.post(conversation, &note, None).await {
-                tracing::warn!(device, error = e.text, "could not tell the agent that WhatsApp is away");
+            let mut text = format!("{why} Answers wait and go out when it is back.");
+            if now.jid.is_none()
+                && wish.link_page
+                && let Some(gateway) = &wish.gateway
+                && let Some(code) = core.page_for_agents(device, conversation).await
+            {
+                // A path in front of every address is part of `gateway` already.
+                let link = format!("{}/link#{code}", gateway.trim_end_matches('/'));
+                text +=
+                    &format!("\n\nTo link it again, open {link} next to the phone. The link works once, for a day.");
+            }
+            core.note(device, &wish, conversation, &text).await;
+        });
+    }
+
+    async fn note(&self, device: &str, wish: &Wish, conversation: i64, text: &str) {
+        let note = json!({ "content": text, "message_type": "outgoing", "private": true });
+        let there = Chatwoot { http: self.bridges().http(), wish };
+        if let Err(e) = there.post(conversation, &note, None).await {
+            tracing::warn!(device, error = e.text, "could not leave a note for the agents");
+        }
+    }
+
+    /// One link for all conversations of a device. A link that somebody made by hand stays as it is, and out of here.
+    async fn page_for_agents(&self, device: &str, conversation: i64) -> Option<String> {
+        let mut shared = self.bridges().shared.lock().await;
+        let works = |p: &LinkPage| p.linked_at.is_none() && p.tries_left > 0;
+        if let Some((code, told)) = shared.get_mut(device)
+            && self.invited(code).is_ok_and(|p| works(&p))
+        {
+            told.push(conversation);
+            return Some(code.clone());
+        }
+        if self.link_page(device).is_ok_and(|p| works(&p)) {
+            return None;
+        }
+        let made = self.new_link_page(device, NewLinkPage::default()).await;
+        let path = made.inspect_err(|e| tracing::warn!(device, error = e.message, "no link page")).ok()?.path?;
+        let code = path.split_once('#')?.1.to_owned();
+        // Whoever read of an earlier link wants to know it too.
+        let ours = shared.entry(device.to_owned()).or_default();
+        ours.0.clone_from(&code);
+        ours.1.push(conversation);
+        Some(code)
+    }
+
+    /// The agents who were given a link hear that it worked.
+    pub(crate) fn say_when_linked(&self, device: &str) {
+        let (core, device) = (self.arc(), device.to_owned());
+        tokio::spawn(async move {
+            let Some((_, told)) = core.bridges().shared.lock().await.remove(&device) else { return };
+            core.bridges().told_away.lock().retain(|(d, _)| *d != device);
+            let Some(wish) = core.bridges().wish(&device).filter(|w| !w.paused) else { return };
+            for conversation in told {
+                let text = "This number is linked with WhatsApp again. The answers that waited go out now.";
+                core.note(&device, &wish, conversation, text).await;
             }
         });
     }

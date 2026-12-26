@@ -1040,3 +1040,45 @@ async fn an_answer_reads_the_chat_and_a_bot_signs_nothing() {
     wait_sent(&api, 5).await;
     assert_eq!(there.said().len(), 4, "said once");
 }
+
+#[tokio::test]
+async fn an_agent_links_the_number_again_from_a_note() {
+    let (mut api, there) = connected().await;
+    let own = api.call("devices.get", json!({})).await["jid"].as_str().unwrap().to_owned();
+    api.call("chatwoot.connect", json!({ "link_page": true })).await;
+    for (id, text) in [("L1", "Hello"), ("L2", "Anyone?")] {
+        api.whatsapp.deliver("shop", received(id, words(text), None)).await.unwrap();
+    }
+    there.wait("the questions", |t| t.said().len() == 2).await;
+    let conversation = there.said()[0]["conversation"].as_i64().unwrap();
+
+    api.whatsapp.no_hands.store(true, std::sync::atomic::Ordering::Relaxed);
+    api.call("devices.logout", json!({})).await;
+    assert_eq!(knock(&api, DOOR, &there.answer(910, conversation, "We are here")).await, 200);
+    there.wait("the note", |t| t.said().len() == 3).await;
+    let note = there.said()[2].clone();
+    let text = note["content"].as_str().unwrap();
+    assert!(note["private"] == true && text.starts_with("This number is no longer linked with WhatsApp."), "{note}");
+    let code = text.split_once("/link#").expect(text).1.split_whitespace().next().unwrap().to_owned();
+
+    // Another conversation hears of the same link.
+    let other = received("L3", words("Hi"), None);
+    let other =
+        Inbound { chat: "6281299999999@s.whatsapp.net".into(), sender: "6281299999999@s.whatsapp.net".into(), ..other };
+    api.whatsapp.deliver("shop", other).await.unwrap();
+    there.wait("the other person", |t| t.said().len() == 4).await;
+    let second = there.said()[3]["conversation"].as_i64().unwrap();
+    assert_ne!(second, conversation);
+    assert_eq!(knock(&api, DOOR, &there.answer(911, second, "Hello")).await, 200);
+    there.wait("the second note", |t| t.said().len() == 5).await;
+    assert!(there.said()[4]["content"].as_str().unwrap().contains(&code));
+
+    let (status, begun) = crate::link_page::talk(&api, "begin", json!({ "code": code })).await;
+    assert_eq!((status, &begun["now"]["state"]), (200, &json!("codes")));
+    api.whatsapp.tell("shop", LinkEvent::Online { jid: own, name: "Shop".into() }).await;
+    there.wait("the good news", |t| t.said().len() == 7).await;
+    for news in &there.said()[5..] {
+        assert!(news["private"] == true && news["content"].as_str().unwrap().contains("linked with WhatsApp again"));
+    }
+    wait_sent(&api, 2).await;
+}
