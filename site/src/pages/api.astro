@@ -5,14 +5,18 @@ import data from '../../public/operations.json';
 const ORDER = ['messages', 'devices', 'webhooks', 'events', 'chats', 'contacts', 'groups', 'blasts', 'schedules', 'templates', 'rules'];
 const place = (area: string) => (ORDER.indexOf(area) + 1 || 99);
 const areas = Object.entries(data.areas).sort(([a], [b]) => place(a) - place(b));
+// What most people come for is the first one, open.
+const FIRST = 'messages_send_text';
+areas[0][1].sort((a, b) => Number(b.id === FIRST) - Number(a.id === FIRST));
 const total = areas.reduce((sum, [, list]) => sum + list.length, 0);
+const words = (text: string) => text.split('`');
 const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_', ' ');
 ---
 <Page title={`Wigwag API: ${total} operations you can run here`} about={`Every operation of the Wigwag WhatsApp gateway, with its fields and an example. Run any of them on your own sandbox, without an account.`} at="/api">
   <div class="wrap page">
     <aside>
       <label class="hidden" for="find">Search the operations</label>
-      <input id="find" type="search" placeholder="Search, for example poll" autocomplete="off" />
+      <input id="find" type="search" placeholder="Search, e.g. poll" autocomplete="off" />
       <nav aria-label="Areas">
         {areas.map(([area, list]) => <a href={`#${area}`}>{name(area)} <span>{list.length}</span></a>)}
       </nav>
@@ -21,15 +25,16 @@ const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_'
       <h1>{total} operations to try right here</h1>
       <p class="lead">
         Open one, change the example, press Run. It goes to a sandbox of your own that lasts an hour. For your code there is
-        <a href="/v1/openapi.json">the OpenAPI file</a>, and all but three of these are also tools for AI agents at <code>/mcp</code>.
+        <a href="/v1/openapi.json">the OpenAPI file</a>, and all but three of these are also
+        tools for AI agents at <code>/mcp</code>. An agent sees only the ones its key may use.
       </p>
       <p id="none" hidden>Nothing has that word. Try a shorter one, or look through the areas.</p>
       {areas.map(([area, list]) => (
         <section id={area}>
           <h2>{name(area)}</h2>
           {list.map((op) => (
-            <details id={op.id}>
-              <summary><b class={op.verb}>{op.verb}</b><span class="about">{op.about}</span><code>{op.path.replace('/v1', '')}</code></summary>
+            <details id={op.id} class:list={{ first: op.id === FIRST }}>
+              <summary><b class={op.verb}>{op.verb}</b><span class="about">{words(op.about).map((part, i) => (i % 2 ? <code>{part}</code> : part))}</span><code>{op.path.replace('/v1', '')}</code></summary>
             </details>
           ))}
         </section>
@@ -42,6 +47,9 @@ const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_'
   .page { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 56px; padding-top: 40px; }
   .page aside { position: sticky; top: 76px; align-self: start; max-height: calc(100vh - 90px); overflow: auto; padding: 4px; }
   .page input, .page textarea { width: 100%; min-height: 44px; padding: 8px 12px; border: 1.5px solid var(--line); border-radius: 10px; background: #111f3a; }
+  .page input:focus-visible, .page textarea:focus-visible { outline-offset: 0; }
+  .page .then { margin: 0 0 12px; font: 500 0.8125rem/1.6 var(--mono); color: var(--yellow); }
+  .page .then.no { color: #ff9c8a; }
   .page ::placeholder { color: #93a4c8; opacity: 1; }
   .page aside nav { display: grid; margin-top: 14px; }
   .page aside a { display: flex; justify-content: space-between; padding: 5px 10px; border-radius: 8px; font-size: 0.9375rem; text-decoration: none; }
@@ -59,7 +67,7 @@ const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_'
   .page summary b { font: 500 0.8125rem var(--mono); color: var(--mint); }
   .page summary b:is(.POST, .PUT, .PATCH) { color: var(--yellow); }
   .page summary b.DELETE { color: #ff9c8a; }
-  .page summary code { color: var(--mist); overflow-wrap: anywhere; font-size: 0.8125rem; }
+  .page summary > code { color: var(--mist); overflow-wrap: anywhere; font-size: 0.8125rem; }
   .page .open { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 28px; padding: 18px 8px 30px; }
   .page .open h3 { margin-bottom: 8px; font-size: 1rem; }
   .page .open dl > div { padding: 8px 0; border-top: 1px solid var(--line); font-size: 0.9375rem; line-height: 1.45; }
@@ -75,12 +83,13 @@ const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_'
   .page .acts output { font: 500 0.875rem var(--mono); color: var(--mint); }
   .page .acts output.no { color: #ff9c8a; }
   .page .open pre { max-height: 380px; padding: 14px 16px; overflow: auto; border-radius: 12px; background: #111f3a; font-size: 0.8125rem; }
+  @media (min-width: 861px) { .page .first { min-height: 885px; } }
   @media (max-width: 860px) {
     .page { grid-template-columns: minmax(0, 1fr); gap: 20px; padding-top: 16px; }
     .page aside { top: 60px; z-index: 2; margin-inline: -4px; background: var(--ink); max-height: none; padding-block: 8px; }
     .page aside nav { display: flex; overflow-x: auto; margin-top: 8px; } .page aside a { gap: 6px; padding: 8px 10px; white-space: nowrap; }
-    .page summary { grid-template-columns: 56px minmax(0, 1fr); } .page summary code { grid-column: 2; }
-    .page .open { grid-template-columns: minmax(0, 1fr); }
-    .page section { scroll-margin-top: 90px; }
+    .page summary { grid-template-columns: 56px minmax(0, 1fr); } .page summary > code { grid-column: 2; }
+    .page .open { grid-template-columns: minmax(0, 1fr); } .page .open > :last-child { order: -1; }
+    .page section { scroll-margin-top: 90px; } .page details { scroll-margin-top: 110px; }
   }
 </style>

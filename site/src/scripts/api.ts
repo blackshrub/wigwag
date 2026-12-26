@@ -21,9 +21,26 @@ const make = <K extends keyof HTMLElementTagNameMap>(tag: K, more: Record<string
   return node;
 };
 
+/** Text with `code` in it. */
+const words = (text: string) => text.split('`').map((part, i) => (i % 2 ? make('code', {}, part) : part));
+const span = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
+
+/** A message is only queued when the answer comes. This tells how it went on. */
+async function onward(id: string, tell: (text: string, bad: boolean) => void) {
+  for (let i = 0; i < 40; i++) {
+    const { status, body } = await call('GET', `/v1/devices/{device}/messages/${id}/story`);
+    if (status >= 300) return;
+    const { state, error } = body.message;
+    const steps = body.steps.map((s: any) => `${s.state} ${span(s.after_ms)}`).join(', ');
+    tell(state === 'failed' ? `${steps}. ${error}` : steps, state === 'failed');
+    if (['read', 'failed'].includes(state)) return;
+    await new Promise((done) => setTimeout(done, 250));
+  }
+}
+
 function table(fields: Field[]): HTMLElement {
   return make('dl', {}, ...fields.map((f) =>
-    make('div', {}, make('dt', {}, f.name, ' ', make('span', {}, f.type), ...(f.required ? [make('em', {}, 'needed')] : [])), make('dd', {}, f.about)),
+    make('div', {}, make('dt', {}, f.name, ' ', make('span', {}, f.type), ...(f.required ? [make('em', {}, 'needed')] : [])), make('dd', {}, ...words(f.about))),
   ));
 }
 
@@ -36,7 +53,8 @@ async function fill(row: HTMLDetailsElement) {
   const asks = op.query.slice(0, 12);
   const query = asks.length ? make('input', { placeholder: asks.map((f) => `${f.name}=`).join('&').slice(0, 60) }) : undefined;
   const text = op.body ? make('textarea', { value: JSON.stringify(op.body, null, 2), spellcheck: false, rows: 6 }) : undefined;
-  const [answer, said] = [make('pre', { hidden: true }), make('output')];
+  const [answer, said, then] = [make('pre', { hidden: true }), make('output'), make('p', { className: 'then', hidden: true })];
+  let turn = 0;
   const run = make('button', { type: 'button', className: 'go' }, 'Run');
   const copied = make('button', { type: 'button', className: 'copy' }, 'Copy as curl');
 
@@ -56,6 +74,8 @@ async function fill(row: HTMLDetailsElement) {
     run.disabled = true;
     said.className = '';
     said.textContent = 'Running…';
+    then.hidden = true;
+    const mine = ++turn;
     try {
       const got = await call(op.verb, path(), body);
       said.className = got.status < 400 ? '' : 'no';
@@ -64,6 +84,14 @@ async function fill(row: HTMLDetailsElement) {
       answer.innerHTML = got.body === '' ? 'Done. There is nothing to show for this one.' : paint(got.body);
       const id = got.body?.id ?? got.body?.[0]?.id ?? got.body?.items?.[0]?.id;
       if (id) known[`${area}/id`] = String(id);
+      if (op.verb === 'POST' && got.body?.state === 'queued') {
+        onward(got.body.id, (text, bad) => {
+          if (mine !== turn) return;
+          then.hidden = false;
+          then.textContent = text;
+          then.classList.toggle('no', bad);
+        }).catch(() => {});
+      }
     } catch (e) {
       said.className = 'no';
       said.textContent = (e as Error).message;
@@ -83,13 +111,25 @@ async function fill(row: HTMLDetailsElement) {
   if (query) right.append(make('label', {}, 'After the question mark, if you like', query));
   if (text) right.append(make('label', {}, 'Body', text));
   if (op.scope === 'admin') right.append(make('p', { className: 'lead' }, 'This one needs an admin key. The sandbox does not hand those out, so Run shows you the refusal.'));
-  right.append(make('div', { className: 'acts' }, run, copied, said), answer);
+  right.append(make('div', { className: 'acts' }, run, copied, said), then, answer);
   row.append(make('div', { className: 'open' }, left, right));
 }
 
-for (const row of document.querySelectorAll('details')) row.addEventListener('toggle', () => row.open && fill(row));
+/** The address keeps the search and the open operation, so both survive a reload and can be sent to somebody. */
+function address(hash: string) {
+  const word = find.value.trim();
+  history.replaceState(null, '', `${location.pathname}${word ? `?find=${encodeURIComponent(word)}` : ''}${hash}`);
+}
+for (const row of document.querySelectorAll('details')) {
+  row.addEventListener('toggle', () => {
+    if (row.open) fill(row);
+    if (row.dataset.quiet) return void delete row.dataset.quiet;
+    if (row.open) address(`#${row.id}`);
+    else if (location.hash === `#${row.id}`) address('');
+  });
+}
 
-find.oninput = () => {
+function search() {
   const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
   let any = false;
   for (const section of sections) {
@@ -103,6 +143,24 @@ find.oninput = () => {
     any ||= some;
   }
   document.getElementById('none')!.hidden = any;
+}
+find.oninput = () => {
+  search();
+  address(location.hash);
 };
-const named = location.hash && document.getElementById(location.hash.slice(1));
-if (named instanceof HTMLDetailsElement) named.open = true;
+function open() {
+  const named = location.hash && document.getElementById(location.hash.slice(1));
+  if (!(named instanceof HTMLDetailsElement)) return !!named;
+  named.open = true;
+  named.scrollIntoView();
+  return true;
+}
+addEventListener('hashchange', open);
+find.value = new URLSearchParams(location.search).get('find') ?? '';
+if (find.value) search();
+const first = document.querySelector<HTMLDetailsElement>('details.first')!;
+// On a wide screen one example is open from the start. A phone has no room for it.
+if (!open() && !find.value && matchMedia('(min-width: 861px)').matches) {
+  first.dataset.quiet = 'yes';
+  first.open = true;
+} else first.classList.remove('first');

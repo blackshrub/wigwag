@@ -2,7 +2,7 @@
 @font-face { font-family: 'Bricolage before'; src: local('Arial'); size-adjust: 96%; ascent-override: 97%; descent-override: 28%; line-gap-override: 0%; }
 @font-face { font-family: Plex; src: url(/fonts/plexmono.woff2) format('woff2'); font-weight: 500; font-display: swap; }
 :root {
-  --ink: #0e1a30; --night: #16264a; --dusk: #2c3563; --cream: #fff4df; --paper: #fbf1dd; --red: #e23d28; --red-deep: #c22f1c;
+  --ink: #0e1a30; --night: #16264a; --dusk: #2c3563; --cream: #fff4df; --paper: #fbf1dd; --red: #e23d28; --press: #cf3420; --red-deep: #b52b19;
   --yellow: #f7c65b; --mist: #b9c7e4; --line: #2b3d68; --mint: #7fd6b4;
   --sans: Bricolage, 'Bricolage before', system-ui, sans-serif; --mono: Plex, ui-monospace, Menlo, Consolas, monospace;
   color-scheme: dark;
@@ -23,10 +23,11 @@ pre { overflow-x: auto; line-height: 1.6; tab-size: 2; }
 :focus-visible { outline: 3px solid var(--yellow); outline-offset: 3px; border-radius: 6px; }
 .wrap { width: min(1180px, 100% - 40px); margin-inline: auto; }
 .quiet { color: var(--mist); }
-.go { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 22px; border: 0; border-radius: 12px; background: var(--red); color: #fff; font-weight: 700; text-decoration: none; transition: background 0.15s, transform 0.15s; }
+.go { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 22px; border: 0; border-radius: 12px; background: var(--press); color: #fff; font-weight: 700; text-decoration: none; transition: background 0.15s, transform 0.15s; }
 .go:hover { background: var(--red-deep); }
 .go:active { transform: translateY(1px) scale(0.985); }
 .go[disabled] { opacity: 0.6; cursor: progress; }
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hidden.skip:focus { z-index: 9; top: 8px; left: 20px; width: auto; height: auto; padding: 10px 16px; clip-path: none; border-radius: 9px; background: var(--cream); color: var(--ink); font-weight: 650; }
 .k { color: #9fb6e8; } .s { color: var(--yellow); } .n { color: var(--mint); }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition-duration: 0.01ms !important; } html { scroll-behavior: auto; } }

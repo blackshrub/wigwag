@@ -34,7 +34,7 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
         </p>
         <form id="send" autocomplete="off">
           <fieldset>
-            <legend>Write to</legend>
+            <legend>Write to <small>practice phones only, not WhatsApp</small></legend>
             {people.map(([phone, name, habit], i) => (
               <label><input type="radio" name="to" value={phone} data-name={name} checked={i === 0} /><span><b>{name}</b><small>{habit}</small></span></label>
             ))}
@@ -44,7 +44,7 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
             <input id="text" name="text" value="Your order is ready." maxlength="200" required />
             <button class="go">Send</button>
           </div>
-          <p class="said" id="said" role="status">A real gateway with practice phones. Nothing goes to WhatsApp from here.</p>
+          <p class="said" id="said" role="status">Press Send and watch the flags.</p>
         </form>
       </div>
       <div class="phone" id="phone" data-face="idle" aria-hidden="true">
@@ -103,6 +103,8 @@ const about = 'A self-hosted WhatsApp gateway with a REST API, webhooks and MCP.
   form { max-width: 620px; padding: 18px; border-radius: 18px; background: var(--cream); color: var(--ink); box-shadow: 0 24px 60px -24px #050b18; }
   fieldset { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0; padding: 0; border: 0; }
   legend { padding: 0 0 8px; font-weight: 650; }
+  fieldset legend small { display: inline; margin-left: 6px; opacity: 1; font-weight: 400; color: #4a5571; }
+  form :focus-visible { outline-color: var(--red-deep); }
   fieldset label { position: relative; cursor: pointer; }
   fieldset input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
   fieldset span { display: block; padding: 8px 12px; border-radius: 10px; background: #f3e4c6; transition: background 0.15s, color 0.15s; }

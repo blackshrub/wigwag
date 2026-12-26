@@ -18,12 +18,13 @@ class Tape {
     this.at.append(row);
     return b;
   }
-  sum(text: string) {
+  sum(text: string, bad = false): HTMLElement {
     const line = document.createElement('p');
     line.className = 'sum';
     line.textContent = text;
     this.at.append(line);
-    this.at.classList.replace('live', 'done');
+    this.at.classList.replace('live', bad ? 'bad' : 'done');
+    return line;
   }
 }
 
@@ -42,6 +43,14 @@ async function until(path: string, so: (body: any) => boolean): Promise<any> {
   }
 }
 
+/** Waits for the end of a message, so that nothing is called received before it was. */
+async function arrived(id: string, best = ['delivered', 'read']): Promise<any> {
+  const message = await until(`/v1/devices/{device}/messages/${id}`, (m) => m.state === 'failed' || best.includes(m.state));
+  if (message.state === 'failed') throw new Error(`It was not delivered. ${message.error}`);
+  if (!best.includes(message.state)) throw new Error(`After ten seconds it is still ${message.state}.`);
+  return message;
+}
+
 const cases: Record<string, (tape: Tape) => Promise<string>> = {
   async twice(tape) {
     const key = { 'idempotency-key': `order-${crypto.randomUUID().slice(0, 8)}` };
@@ -49,13 +58,14 @@ const cases: Record<string, (tape: Tape) => Promise<string>> = {
     tape.row(`Idempotency-Key: ${key['idempotency-key']}`);
     const both = await Promise.all([call('POST', SEND, body, key), call('POST', SEND, body, key)]);
     both.map(good).forEach((a, i) => tape.row(`request ${i + 1}: message ${short(a.body.id)}`, `${a.status} in ${a.ms} ms`));
-    const same = both[0].body.id === both[1].body.id;
-    return same ? 'Two requests at the same moment, one message. Ben gets it once.' : 'These are two messages. That should not happen, please tell us.';
+    if (both[0].body.id !== both[1].body.id) throw new Error('These are two messages. That should not happen, please tell us.');
+    tape.row(`message ${short(both[0].body.id)}`, (await arrived(both[0].body.id)).state);
+    return 'Two requests at the same moment, one message. Ben got it once.';
   },
   async order(tape) {
     const sent = good(await call('POST', SEND, { to: BEN, text: 'Your parcel is on its way.', metadata: { order: 1042, shop: 'north' } }));
     tape.row(`sent with order 1042`, `${sent.status} in ${sent.ms} ms`);
-    const seen = await until(`/v1/devices/{device}/messages/${sent.body.id}`, (m) => m.state === 'read');
+    const seen = await arrived(sent.body.id, ['read']);
     tape.row(`GET …/messages/${short(sent.body.id)}`, seen.state);
     tape.row(`metadata ${JSON.stringify(seen.metadata)}`);
     return `Order ${seen.metadata?.order} was ${seen.state}. No table of message ids on your side.`;
@@ -64,11 +74,12 @@ const cases: Record<string, (tape: Tape) => Promise<string>> = {
     const heard: Told[] = [];
     const first = new AbortController();
     await new Promise<void>((ready) => follow((e) => heard.push(e), first.signal, undefined, ready));
-    good(await call('POST', SEND, { to: ANA, text: 'Are you home?' }));
+    const home = good(await call('POST', SEND, { to: ANA, text: 'Are you home?' }));
     for (let i = 0; i < 40 && !heard.some((e) => e.id); i++) await pause(150);
     const last = heard.filter((e) => e.id).at(-1)?.id ?? 0;
     first.abort();
     tape.row(`connection cut after event ${last}`);
+    await arrived(home.body.id);
     good(await call('POST', SEND, { to: ANA, text: 'The courier is outside.' }));
     await pause(3600);
     tape.row('3.6 seconds without a listener');
@@ -97,18 +108,21 @@ const cases: Record<string, (tape: Tape) => Promise<string>> = {
       found.forEach((r: any, i: number) => (marks[i].textContent = r.status));
       return found.every((r: any) => over.includes(r.status)) && found.filter((r: any) => r.status === 'read').length > 1;
     });
-    const arrived = list.filter((r: any) => ['delivered', 'read'].includes(r.status)).length;
+    const got = list.filter((r: any) => ['delivered', 'read'].includes(r.status)).length;
+    const waiting = list.filter((r: any) => !over.includes(r.status)).length;
+    if (waiting) throw new Error(`${got} of ${list.length} arrived and ${waiting} still wait.`);
     const lost = list.find((r: any) => r.status === 'failed');
-    return `${arrived} of ${list.length} arrived.${lost ? ` Dewi did not get it: ${lost.error}` : ''}`;
+    return `${got} of ${list.length} arrived.${lost ? ` Dewi did not get it: ${lost.error}` : ''}`;
   },
   async courier(tape) {
     const way = [[-7.2458, 112.7378, 'Leaving the shop'], [-7.2519, 112.7421, 'On Tunjungan street'], [-7.2575, 112.7521, 'Two minutes away']] as const;
     for (const [i, [latitude, longitude, caption]] of way.entries()) {
       const sent = good(await call('POST', '/v1/devices/{device}/messages/live-location', { to: BEN, latitude, longitude, caption, speed: 8.3, sequence: i + 1 }));
       tape.row(`${latitude}, ${longitude}  ${caption}`, `${sent.status} in ${sent.ms} ms`);
-      await pause(700);
+      if (i === 2) await arrived(sent.body.id);
+      else await pause(700);
     }
-    return 'Three positions sent. Your courier app only needs to post where it is.';
+    return 'Three positions, all on the phone of the customer. Your courier app only needs to post where it is.';
   },
   async agent(tape) {
     const ask = async (method: string, params: object) => {
@@ -123,7 +137,9 @@ const cases: Record<string, (tape: Tape) => Promise<string>> = {
     const sent = await ask('tools/call', { name: 'messages_send_text', arguments: { device, to: ANA, text: 'Your table is ready at seven.' } });
     if (sent.result.isError) throw new Error(sent.result.content?.[0]?.text);
     tape.row('tools/call messages_send_text', `${sent.ms} ms`);
-    return `This key opens one number for one hour. The agent has ${result.tools.length} tools for it, and cannot see any other number.`;
+    const { id } = sent.result.structuredContent ?? JSON.parse(sent.result.content[0].text);
+    tape.row(`message ${short(id)}`, (await arrived(id)).state);
+    return `This key opens one number for one hour, so the agent gets ${result.tools.length} tools and cannot see any other number.`;
   },
 };
 
@@ -135,7 +151,16 @@ for (const item of document.querySelectorAll<HTMLElement>('[data-case]')) {
     try {
       tape.sum(await cases[item.dataset.case!](tape));
     } catch (e) {
-      tape.sum((e as Error).message);
+      const line = tape.sum((e as Error).message, true);
+      const held = await call('GET', '/v1/devices/{device}').catch(() => undefined);
+      if (!held?.body?.restricted_until) return;
+      if (!line.textContent!.includes('new chats')) line.append(' This number may not start new chats right now.');
+      line.append(' ');
+      const fresh = document.createElement('button');
+      fresh.type = 'button';
+      fresh.textContent = 'Try it with a fresh number';
+      fresh.onclick = () => sandbox(true).then(() => button.click());
+      line.append(fresh);
     } finally {
       button.disabled = false;
     }

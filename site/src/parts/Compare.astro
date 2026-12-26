@@ -21,9 +21,9 @@ const last = field.rows.at(-1)!;
           <th scope="row">{row.name}{row.needs && <small>needs {row.needs}</small>}</th>
           <td>
             <div class="bar" style={`--at:${((row.browser ?? row.rest) / top) * 100}%;--rest:${(row.rest / (row.browser ?? row.rest)) * 100}%`}><i></i></div>
-            <span>{mb(row.rest)}{row.browser && <small>{mb(row.browser)} with a browser</small>}</span>
+            <span><i class="label">memory</i> {mb(row.rest)}{row.browser && <small>{mb(row.browser)} with a browser</small>}</span>
           </td>
-          <td class="ready">{time(row.ready)}</td>
+          <td class="ready"><i class="label">ready after</i> {time(row.ready)}</td>
         </tr>
       ))}
     </tbody>
@@ -50,12 +50,14 @@ const last = field.rows.at(-1)!;
   .own .bar i { background: var(--red); } .own th, .own td { font-weight: 750; } .own th { font-size: 1.2rem; }
   .ready { font-variant-numeric: tabular-nums; }
   td span { font-variant-numeric: tabular-nums; } td span small { white-space: nowrap; }
+  .label { display: none; font-style: normal; font-weight: 400; font-size: 0.8125rem; color: var(--mist); }
   .note { max-width: 76ch; margin-top: 20px; font-size: 0.9375rem; color: var(--mist); }
   @media (max-width: 720px) {
     section { padding-top: 76px; }
     thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     tbody tr { display: grid; grid-template-columns: 1fr auto; padding: 12px 0; } tbody th { width: auto; padding: 0; }
     td { padding: 0; } .ready { width: auto; } td:nth-child(2) { grid-row: 2; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) 148px; min-height: 44px; text-align: right; }
+    .label { display: inline; }
     td:nth-child(2) small { font-size: 0.8125rem; }
   }
 </style>

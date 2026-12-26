@@ -1,4 +1,4 @@
-import { call, copy, curl, follow, paint, sandbox, type Told } from './sandbox';
+import { copy, curl, paint, visitor, type Told } from './sandbox';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const form = get<HTMLFormElement>('send');
@@ -22,8 +22,14 @@ function bubble(words: string, mine: boolean) {
   talk.append(item);
 }
 
+/** The message this page follows. Kept for the tab, so that a reload or a look at the API does not lose it. */
+interface Last { id: string; to: string; name: string; words: string; at: number }
+const LAST = 'wigwag-last';
+const [shop, eka] = [visitor(), visitor('-eka')];
+const line = (to: string) => (to.endsWith('463') ? eka : shop);
 let stop = new AbortController();
-let round = 0;
+let last: Last | undefined;
+let answered = false;
 
 function raise(state: string, at: number, note?: string) {
   const mark = stations.find((s) => s.dataset.state === state);
@@ -32,7 +38,7 @@ function raise(state: string, at: number, note?: string) {
   mark.querySelector('time')!.textContent = note ?? span(at);
 }
 
-function say(words: string, bad = false, again = false) {
+function say(words: string, bad = false, again?: ReturnType<typeof visitor>) {
   said.textContent = words;
   said.classList.toggle('no', bad);
   if (!again) return;
@@ -41,7 +47,7 @@ function say(words: string, bad = false, again = false) {
   fresh.textContent = 'Use a fresh number';
   fresh.onclick = async () => {
     stop.abort();
-    await sandbox(true);
+    await again.sandbox(true);
     clear();
     say('This is a new number. Send away.');
   };
@@ -55,6 +61,10 @@ function clear() {
   }
   phone.dataset.face = 'idle';
   talk.replaceChildren();
+  events.replaceChildren();
+  answered = false;
+  last = undefined;
+  sessionStorage.removeItem(LAST);
 }
 
 function log(at: number, name: string, value: unknown) {
@@ -64,12 +74,75 @@ function log(at: number, name: string, value: unknown) {
   events.scrollTop = events.scrollHeight;
 }
 
+/** The message got this far. Told live, or by its story after the page was away, so it may come twice. */
+function reach(state: string, at: number, data: any) {
+  const { to, name, words } = last!;
+  const mark = stations.find((s) => s.dataset.state === (state === 'failed' ? 'accepted' : state));
+  if (!mark || mark.classList.contains('up') || mark.classList.contains('no')) return;
+  if (state !== 'queued') log(at, 'message.state', data);
+  if (state === 'failed') return failed(data);
+  for (const earlier of ORDER.slice(0, ORDER.indexOf(state) + 1)) raise(earlier, at);
+  if (state === 'queued') say('On disk. A crash cannot lose it now.');
+  if (state === 'accepted') say(to.endsWith('200') ? 'Accepted. The phone is off, so it stays there, and Wigwag says exactly that.' : `Accepted. Next stop: ${name}'s phone.`);
+  if (state === 'delivered') {
+    phone.dataset.face = 'note';
+    say(to.endsWith('100') ? `${name} has it and has not opened it.` : `It is on ${name}'s phone.`);
+  }
+  if (state === 'read') {
+    bubble(words, false);
+    phone.dataset.face = 'chat';
+    say(`${name} read it after ${span(at)}.`);
+  }
+}
+
+function reply(answer: string, at: number) {
+  if (answered) return;
+  answered = true;
+  bubble(answer, true);
+  log(at, 'message', { from: last!.name, body: answer });
+  say(`${last!.name} wrote back: "${answer}" Your server gets this as a webhook.`);
+}
+
+/** What happened while nobody listened: the steps from its story, and the answer from the chat. */
+async function catchUp(mine: Last) {
+  const { call } = line(mine.to);
+  const story = await call('GET', `/v1/devices/{device}/messages/${mine.id}/story`);
+  if (mine !== last || story.status >= 300) return;
+  const { message, steps } = story.body;
+  for (const step of steps) reach(step.state, step.after_ms, { id: mine.id, state: step.state, error: message.error ?? undefined, error_code: message.error_code ?? undefined });
+  if (message.state !== 'read' || answered) return;
+  const chat = await call('GET', `/v1/devices/{device}/messages?chat=${mine.to}&limit=5`);
+  const found = chat.body.messages?.find((m: any) => m.reply_to === mine.id);
+  if (found && mine === last) reply(found.text, (found.created_at - message.created_at) * 1000);
+}
+
+function listen(mine: () => Last | undefined, early: Told[], ready: () => void, to: string) {
+  const hear = (event: Told) => {
+    const it = mine();
+    if (!it) return void early.push(event);
+    if (it !== last) return;
+    const at = Date.now() - it.at;
+    if (event.event === 'message.state' && event.ids?.includes(it.id)) reach(event.data.state, at, event.data);
+    else if (event.event === 'message' && !event.data.is_from_me && JSON.stringify(event.data).includes(it.id)) reply(event.data.body ?? event.data.text ?? '', at);
+  };
+  line(to).follow(hear, stop.signal, undefined, () => {
+    ready();
+    const it = mine();
+    if (it) catchUp(it).catch(() => {});
+  });
+  return hear;
+}
+
+function show(message: any) {
+  const { id, state, chat, text: words, metadata } = message;
+  get('answered').innerHTML = paint({ id, state, chat, text: words, metadata });
+}
+
 async function send() {
-  const mine = ++round;
   stop.abort();
   stop = new AbortController();
   clear();
-  events.replaceChildren();
+  const signal = stop.signal;
   const [name, words, to] = [chosen().dataset.name!, text.value, chosen().value];
   const wire = body();
   get('note').textContent = words;
@@ -77,50 +150,23 @@ async function send() {
   const hills = document.querySelector('.stations')!;
   if (hills.getBoundingClientRect().bottom > innerHeight + 40) hills.scrollIntoView({ block: 'end', behavior: 'smooth' });
   say('Asking the gateway…');
-  let begin = 0;
-  let id = '';
+  let mine: Last | undefined;
   const early: Told[] = [];
-  const hear = (event: Told) => {
-    if (mine !== round) return;
-    if (!id) return void early.push(event);
-    const at = Math.round(performance.now() - begin);
-    if (event.event === 'message.state' && event.ids?.includes(id)) {
-      const state: string = event.data.state;
-      log(at, 'message.state', event.data);
-      if (state === 'failed') return failed(event.data);
-      for (const earlier of ORDER.slice(0, ORDER.indexOf(state) + 1)) raise(earlier, at);
-      if (state === 'accepted') say(to.endsWith('200') ? 'Accepted. The phone is off, so it stays there, and Wigwag says exactly that.' : 'WhatsApp has it.');
-      if (state === 'delivered') {
-        phone.dataset.face = 'note';
-        say(to.endsWith('100') ? `${name} has it and has not opened it.` : `It is on ${name}'s phone.`);
-      }
-      if (state === 'read') {
-        bubble(words, false);
-        phone.dataset.face = 'chat';
-        say(`${name} read it after ${span(at)}.`);
-      }
-    } else if (event.event === 'message' && !event.data.is_from_me) {
-      const answer = event.data.body ?? event.data.text ?? '';
-      bubble(answer, true);
-      log(at, 'message', { from: name, body: answer });
-      say(`${name} wrote back. Your server gets this as a webhook.`);
-    }
-  };
   try {
+    let hear!: (event: Told) => void;
     await new Promise<void>((ready, no) => {
-      sandbox().catch(no);
-      follow(hear, stop.signal, undefined, ready);
+      line(to).sandbox().catch(no);
+      hear = listen(() => mine, early, ready, to);
     });
-    begin = performance.now();
-    const answer = await call('POST', path, wire);
-    if (mine !== round) return;
+    const at = Date.now();
+    const answer = await line(to).call('POST', path, wire);
+    if (signal.aborted) return;
     if (answer.status >= 300) throw new Error(answer.body?.message ?? 'The gateway did not take it.');
-    id = answer.body.id;
+    last = mine = { id: answer.body.id, to, name, words, at };
+    sessionStorage.setItem(LAST, JSON.stringify(mine));
     get('took').textContent = `${answer.status} in ${answer.ms} ms`;
-    const { id: _, state, chat, text: said, metadata } = answer.body;
-    get('answered').innerHTML = paint({ id, state, chat, text: said, metadata });
-    raise('queued', answer.ms);
-    say('On disk. A crash cannot lose it now.');
+    show(answer.body);
+    reach('queued', answer.ms, {});
     early.splice(0).forEach(hear);
   } catch (e) {
     say((e as Error).message, true);
@@ -132,10 +178,36 @@ async function send() {
 function failed(data: any) {
   const reason: string = data.error ?? data.reason ?? data.error_code;
   raise('accepted', 0, 'refused');
-  get('none').textContent = data.error_code === 'NOT_ON_WHATSAPP' ? 'Nobody uses WhatsApp on this number.' : 'Nothing arrived here.';
+  const nobody = data.error_code === 'NOT_ON_WHATSAPP';
+  get('none').textContent = nobody ? 'Nobody uses WhatsApp on this number.' : 'Nothing arrived here.';
   phone.dataset.face = 'none';
-  const held = data.error_code !== 'NOT_ON_WHATSAPP';
-  say(held ? `${reason} Wigwag now holds back new chats, so the number is not hurt further.` : reason, true, held);
+  say(nobody ? reason : `${reason} Wigwag stops trying. The others here use a second number.`, true, nobody ? undefined : line(last!.to));
+}
+
+/** After a reload, or back from another page: the same message, where it is now. */
+async function restore() {
+  let kept: Last;
+  try {
+    kept = JSON.parse(sessionStorage.getItem(LAST) ?? '');
+  } catch {
+    return;
+  }
+  const { call, has } = line(kept.to);
+  if (!has()) return sessionStorage.removeItem(LAST);
+  stop.abort();
+  stop = new AbortController();
+  form.querySelector<HTMLInputElement>(`input[value="${kept.to}"]`)!.checked = true;
+  text.value = get('note').textContent = kept.words;
+  form.dispatchEvent(new Event('input'));
+  const { signal } = stop;
+  const found = await call('GET', `/v1/devices/{device}/messages/${kept.id}`);
+  if (signal.aborted) return;
+  clear();
+  if (found.status >= 300) return;
+  last = kept;
+  sessionStorage.setItem(LAST, JSON.stringify(kept));
+  show(found.body);
+  listen(() => kept, [], () => {}, kept.to);
 }
 
 form.addEventListener('submit', (e) => {
@@ -148,10 +220,11 @@ form.addEventListener('input', () => {
 });
 get('asked').innerHTML = paint(shown());
 get('copy').onclick = async () => {
-  const guest = await sandbox();
+  const guest = await line(chosen().value).sandbox();
   copy(curl('POST', path.replace('{device}', guest.device), body()).replace('$KEY', guest.key), get('copy'));
 };
 get('clock').textContent = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 // The sandbox is made at the first sign of interest, so that Send answers at once.
-form.addEventListener('pointerenter', () => void sandbox().catch(() => {}), { once: true });
-form.addEventListener('focusin', () => void sandbox().catch(() => {}), { once: true });
+for (const sign of ['pointerenter', 'focusin']) form.addEventListener(sign, () => void shop.sandbox().catch(() => {}), { once: true });
+restore().catch(() => {});
+addEventListener('pageshow', (e) => e.persisted && restore().catch(() => {}));

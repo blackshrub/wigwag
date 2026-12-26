@@ -37,6 +37,8 @@ const cases = [
   .tape { min-height: 148px; padding: 14px 18px; border-radius: 4px 14px 14px 4px; background: #111f3a; border-left: 3px solid var(--line); font: 500 0.8125rem/1.65 var(--mono); transition: border-color 0.3s; }
   .tape:global(.live) { border-color: var(--yellow); }
   .tape:global(.done) { border-color: var(--mint); }
+  .tape:global(.bad) { border-color: #ff9c8a; }
+  .tape :global(.sum button) { padding: 6px 0; border: 0; background: none; color: var(--yellow); font-weight: 700; text-decoration: underline; }
   .wait { font: 400 1rem/1.5 var(--sans); color: var(--mist); }
   .tape :global(.row) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; overflow-wrap: anywhere; animation: slide 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
   .tape :global(.row b) { font-weight: 500; color: var(--yellow); white-space: nowrap; }

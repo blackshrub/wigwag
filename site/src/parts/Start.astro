@@ -1,7 +1,8 @@
 ---
 const moves = [
   ['GOWA', 'Today', 'Change the address. 138 of its 146 paths answer here with the same fields.'],
-  ['WuzAPI, Evolution Go', 'Next', 'Same family of keys, so no new QR code there either.'],
+  ['WuzAPI', 'Today', 'Numbers, chats, contacts, webhooks and users come along from its SQLite files.'],
+  ['Evolution Go', 'Next', 'Same family of keys, so no new QR code there either.'],
   ['Evolution API, OpenWA, WAHA', 'After that', 'Depends on the engine you use. A browser profile needs one new QR code per number.'],
 ];
 const missing = ['A dashboard', 'A ready Docker image and program files', 'Chatwoot, S3, PostgreSQL and an n8n node', 'The official Cloud API behind the same routes'];
@@ -28,14 +29,14 @@ const missing = ['A dashboard', 'A ready Docker image and program files', 'Chatw
       </p>
       <p class="links"><a class="go" href="https://github.com/blackshrub/wigwag">Get it on GitHub</a> <a href="/api">Read the API</a></p>
     </div>
-    <pre><code>{`git clone https://github.com/blackshrub/wigwag
+    <div class="start"><button type="button" id="copy-start">Copy</button><pre id="start"><code>{`git clone https://github.com/blackshrub/wigwag
 cd wigwag
 docker build -t wigwag .
 docker run -d --name wigwag \\
   -p 127.0.0.1:3000:3000 \\
   -v wigwag:/data wigwag --demo
 
-docker exec wigwag cat /data/api-key`}</code></pre>
+docker exec wigwag cat /data/api-key`}</code></pre></div>
     <div class="later">
       <h3>Not there yet</h3>
       <ul>{missing.map((m) => <li>{m}</li>)}</ul>
@@ -50,7 +51,15 @@ docker exec wigwag cat /data/api-key`}</code></pre>
     </div>
   </div>
 </section>
+<script>
+  import { copy } from '../scripts/sandbox';
+  const button = document.getElementById('copy-start')!;
+  button.onclick = () => copy(document.getElementById('start')!.textContent!, button);
+</script>
 <style>
+  .start { position: relative; }
+  .start button { position: absolute; top: 12px; right: 12px; min-height: 32px; padding: 0 12px; border: 1px solid #47609a; border-radius: 8px; background: var(--ink); font-size: 0.875rem; }
+  .start button:hover { background: var(--night); }
   .move { padding-top: 104px; }
   .move > p { max-width: 68ch; margin-top: 16px; color: #dfe7f8; }
   dl { margin-top: 32px; border-top: 1px solid var(--line); }
