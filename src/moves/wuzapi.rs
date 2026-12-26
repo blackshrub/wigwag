@@ -173,6 +173,11 @@ fn webhook(url: String, wanted: &[String], id: &str, left: &mut Vec<String>) -> 
     if !none.is_empty() {
         left.push(format!("These events of the webhook of {id}: {}.", none.join(", ")));
     }
+    if url.starts_with("https:") {
+        left.push(format!(
+            "The certificate of the webhook of {id} is checked from now on. For a receiver with one of its own, turn on accept_invalid_certificate."
+        ));
+    }
     // Without a chosen event it sends nothing there. For us an empty list means every event.
     Wish { url, paused: events.is_empty() && !all, events, ..Wish::default() }
 }
@@ -297,7 +302,13 @@ pub(crate) mod tests {
             assert_eq!((shop.past.chats.len(), shop.past.messages.len()), (2, 4));
             assert!(shop.past.people.iter().any(|p| p.saved_name.as_deref() == Some("The office")));
             let said = old.left.join("\n");
-            for part in ["signs the webhook of shop", "Presence", "1 reactions", "1 linked devices"] {
+            for part in [
+                "signs the webhook of shop",
+                "certificate of the webhook of shop",
+                "Presence",
+                "1 reactions",
+                "1 linked devices",
+            ] {
                 assert!(said.contains(part), "{part}: {said}");
             }
         }
