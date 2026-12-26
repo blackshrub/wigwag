@@ -42,7 +42,7 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 - [ ] Important messages through the official Cloud API while a number is restricted
 - [x] One encrypted backup file, restored elsewhere without a QR code
 - [x] Files in a bucket on S3, with a copy on the disk for a day
-- [ ] A live copy of messages, chats and contacts in PostgreSQL
+- [x] A live copy of messages, chats and contacts in PostgreSQL
 - [ ] An update that goes back by itself when the new version is not healthy
 - [ ] A second server that takes over
 - [x] Rules for how long messages, events and files stay

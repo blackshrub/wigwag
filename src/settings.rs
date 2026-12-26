@@ -36,6 +36,8 @@ const KNOWN: &[&str] = &[
     "WIGWAG_MEDIA_HOSTS",
     "WIGWAG_NEW_CHATS_PER_DAY",
     "WIGWAG_NEW_CHATS_PER_MINUTE",
+    "WIGWAG_POSTGRES",
+    "WIGWAG_POSTGRES_SCHEMA",
     "WIGWAG_PROXY",
     "WIGWAG_S3_BUCKET",
     "WIGWAG_S3_ENDPOINT",
@@ -116,6 +118,14 @@ pub fn bucket() -> Option<crate::bucket::Place> {
         key_id: one("WIGWAG_S3_KEY_ID", "S3_ACCESS_KEY_ID").unwrap_or_default(),
         secret: one("WIGWAG_S3_SECRET", "S3_SECRET_ACCESS_KEY").unwrap_or_default(),
     })
+}
+
+/// Where a live copy goes for reports.
+pub fn postgres() -> Result<Option<crate::mirror::Place>> {
+    let Some(address) = env(&["WIGWAG_POSTGRES"]) else { return Ok(None) };
+    let address = crate::moves::Address::parse(address.trim()).context("WIGWAG_POSTGRES")?;
+    let schema = env(&["WIGWAG_POSTGRES_SCHEMA"]).map_or_else(|| "wigwag".into(), |s| s.trim().to_owned());
+    Ok(Some(crate::mirror::Place { address, schema }))
 }
 
 /// The names that GOWA uses for it, which work here as they are.

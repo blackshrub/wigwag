@@ -153,6 +153,27 @@ async fn bucket() -> Option<Finding> {
     })
 }
 
+async fn postgres(data: &Path) -> Option<Finding> {
+    let todo = "Compare WIGWAG_POSTGRES with your server. Until then changes wait in the data folder.";
+    let place = match settings::postgres() {
+        Ok(place) => place?,
+        Err(e) => return Some(broken(format!("PostgreSQL cannot be reached: {e:#}."), todo)),
+    };
+    let (at, file) = (place.address.to_string(), data.join("wigwag.db"));
+    let look = move || {
+        let known = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).ok();
+        let gateway = known.and_then(|c| crate::mirror::gateway(&c).ok().flatten());
+        place.try_it(gateway.as_deref())
+    };
+    let tried = tokio::task::spawn_blocking(look).await.map_err(anyhow::Error::from).and_then(|r| r);
+    Some(match tried {
+        Ok(()) => fine(format!("PostgreSQL takes the copy at {at}.")),
+        Err(e) => {
+            broken(format!("PostgreSQL does not take the copy: {}.", format!("{e:#}").trim_end_matches('.')), todo)
+        }
+    })
+}
+
 async fn whatsapp() -> Finding {
     let folder = std::env::temp_dir().join(format!("doctor-{}", uuid::Uuid::new_v4().simple()));
     let made = std::fs::create_dir_all(&folder);
@@ -196,9 +217,10 @@ pub async fn local(data: &Path, listen: &str) -> Vec<Finding> {
 
 /// Prints what it finds. False when something is broken.
 pub async fn run(data: &Path, listen: &str, offline: bool) -> bool {
-    let (mut found, files, outside) =
-        tokio::join!(local(data, listen), bucket(), async { if offline { None } else { Some(whatsapp().await) } });
-    found.extend(files.into_iter().chain(outside));
+    let (mut found, files, copy, outside) = tokio::join!(local(data, listen), bucket(), postgres(data), async {
+        if offline { None } else { Some(whatsapp().await) }
+    });
+    found.extend(files.into_iter().chain(copy).chain(outside));
     for f in &found {
         let mark = match f.level {
             Level::Fine => "  ok      ",

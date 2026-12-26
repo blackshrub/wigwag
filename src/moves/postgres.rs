@@ -1,6 +1,4 @@
-//! Reads tables of a PostgreSQL server, for gateways that keep their numbers there.
-//!
-//! It asks in one transaction that may only read, so every table is from the same moment and nothing there changes.
+//! A small client for PostgreSQL: it reads the tables of gateways that keep their numbers there, and carries our copy.
 
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -134,13 +132,13 @@ trait Link: Read + Write {}
 impl<T: Read + Write> Link for T {}
 
 /// One open connection.
-pub(super) struct Server {
+pub(crate) struct Server {
     link: BufReader<Box<dyn Link>>,
     body: Vec<u8>,
 }
 
 /// The name of a column and the number of its type.
-pub(super) type Column = (String, u32);
+pub(crate) type Column = (String, u32);
 
 impl Server {
     pub fn connect(address: &Address) -> Result<Self> {
@@ -348,6 +346,7 @@ fn open(address: &Address) -> Result<Box<dyn Link>> {
         let socket = format!("{}/.s.PGSQL.{}", address.host, address.port);
         let link = std::os::unix::net::UnixStream::connect(socket)?;
         link.set_read_timeout(long)?;
+        link.set_write_timeout(long)?;
         return Ok(Box::new(link));
     }
     let places: Vec<_> = (address.host.as_str(), address.port).to_socket_addrs()?.collect();
@@ -357,6 +356,7 @@ fn open(address: &Address) -> Result<Box<dyn Link>> {
         None => TcpStream::connect(&places[..])?,
     };
     link.set_read_timeout(long)?;
+    link.set_write_timeout(long)?;
     link.set_nodelay(true)?;
     if address.tls == Tls::Disable {
         return Ok(Box::new(link));

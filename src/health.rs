@@ -58,6 +58,9 @@ pub struct Metrics {
     /// Only when files are kept in a bucket.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bucket: Option<crate::bucket::BucketMetrics>,
+    /// Only when a copy goes to PostgreSQL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub postgres: Option<crate::mirror::MirrorMetrics>,
     pub system: SystemMetrics,
 }
 
@@ -193,6 +196,7 @@ impl Core {
                 waiting,
             },
             bucket: self.media.bucket.as_ref().map(|b| b.metrics()),
+            postgres: self.mirror.as_ref().map(|m| m.metrics()).transpose()?,
             system,
         })
     }
@@ -231,6 +235,12 @@ impl Metrics {
             family("bucket_waiting", "gauge", "Files that are not in the bucket yet.", one(bucket.waiting as f64));
             let help = "Whether the last attempt to reach the bucket worked.";
             family("bucket_up", "gauge", help, one(bucket.error.is_none().into()));
+        }
+        if let Some(copy) = &self.postgres {
+            let help = "Changed rows that are not in PostgreSQL yet.";
+            family("postgres_waiting", "gauge", help, one(copy.waiting as f64));
+            let help = "Whether the last attempt to copy to PostgreSQL worked.";
+            family("postgres_up", "gauge", help, one(copy.error.is_none().into()));
         }
         let s = &self.system;
         family("cpu_seconds_total", "counter", "Processor time used.", one(s.cpu_seconds));

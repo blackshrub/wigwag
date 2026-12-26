@@ -80,6 +80,8 @@ pub struct Settings {
     pub media_hosts: Vec<String>,
     /// Where files stay, when that is not the disk of this server.
     pub bucket: Option<crate::bucket::Place>,
+    /// Where a live copy goes for reports.
+    pub postgres: Option<crate::mirror::Place>,
     /// The proxy of every device that has none of its own.
     pub proxy: Option<String>,
     /// How many visitors a `--demo` server takes at once. None means that it is no playground.
@@ -215,6 +217,7 @@ pub struct Core {
     pub(crate) live_due: Arc<Notify>,
     pub(crate) health: Health,
     pub media: MediaStore,
+    pub mirror: Option<Arc<crate::mirror::Mirror>>,
     pub access: Access,
     proxy: Option<Proxy>,
     engine: Arc<dyn Engine>,
@@ -254,12 +257,14 @@ impl Core {
         let files = store.folder.join("media");
         let bucket = settings.bucket.as_ref().map(|b| Bucket::open(b, store.clone(), files.clone())).transpose()?;
         let media = MediaStore::open(files, settings.media_hosts.clone(), bucket)?;
+        let mirror = crate::mirror::Mirror::open(settings.postgres.clone(), &store).await?;
         let proxy = settings.proxy.as_deref().map(Proxy::parse).transpose()?;
         let wanted = settings.clone();
         let webhooks = Arc::new(store.read(move |c| Webhooks::open(c, &wanted)).await?);
         let core = Arc::new_cyclic(|me| Self {
             store,
             media,
+            mirror,
             access,
             settings,
             hooks_due: Notify::new(),
@@ -296,6 +301,7 @@ impl Core {
         if let Some(bucket) = &core.media.bucket {
             tokio::spawn(crate::bucket::run(Arc::downgrade(bucket)));
         }
+        core.mirror.as_ref().map_or(Ok(()), crate::mirror::run)?;
         tokio::spawn(crate::schedule::run_clock(Arc::downgrade(&core)));
         tokio::spawn(crate::live::run(Arc::downgrade(&core)));
         tokio::spawn(crate::keep::run(Arc::downgrade(&core)));

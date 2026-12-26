@@ -5,7 +5,7 @@
 mod docker;
 mod evolution;
 mod gowa;
-mod postgres;
+pub(crate) mod postgres;
 mod signal;
 mod wuzapi;
 
