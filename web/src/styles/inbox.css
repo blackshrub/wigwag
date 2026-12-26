@@ -566,13 +566,8 @@ a.doc:hover .cut {
   grid-column: 2 / -1;
   color: var(--quiet);
 }
-.told {
-  margin-top: 8px;
-}
-.told + .told {
-  margin-top: 16px;
-}
 .told h4 {
+  margin: 0;
   font-size: 0.8125rem;
   font-weight: 600;
 }

@@ -9,7 +9,7 @@ const read = () =>
     .filter(Boolean)
     .map((part) => decodeURIComponent(part));
 
-const [parts, setParts] = createSignal(read());
+const [parts, setParts] = createSignal(read(), { equals: (a, b) => a.join('/') === b.join('/') });
 
 export { parts };
 export const href = (...to: (string | undefined)[]) =>
@@ -21,7 +21,8 @@ export const href = (...to: (string | undefined)[]) =>
 
 export function go(to: string, replace = false) {
   if (to === location.pathname) return;
-  history[replace ? 'replaceState' : 'pushState']({ inside: true }, '', to);
+  // An open window has its own step in the history, and what comes after it takes that place.
+  history[replace || history.state?.window ? 'replaceState' : 'pushState']({ inside: true }, '', to);
   setParts(read());
 }
 /** Back to where the person came from, or to `to` when the page was opened here. */

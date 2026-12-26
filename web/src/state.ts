@@ -72,3 +72,11 @@ export const device = createMemo(() => {
   return found as Device | undefined;
 });
 export const id = () => device()?.id ?? '';
+
+const [minute, setMinute] = createSignal(Date.now());
+setInterval(() => setMinute(Date.now()), 20_000);
+/** Until when WhatsApp keeps this number from writing to new people, while that lasts. */
+export const limited = () => {
+  const until = device()?.restricted_until;
+  return until && until * 1000 > Math.max(minute(), Date.now()) ? until : undefined;
+};

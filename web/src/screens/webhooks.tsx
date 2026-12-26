@@ -7,8 +7,8 @@ import type { Delivery, Webhook } from '../types';
 import { Icon } from '../ui/icons';
 import { Act, copy, Empty, Field, Head, Menu, Note, Sheet, sure, Tick, tell, wrong } from '../ui/parts';
 import { Listing, reading } from '../ui/reading';
-import { inText, many, moment, titleOf } from '../words';
-import { ANSWER } from './story';
+import { inText, many, moment } from '../words';
+import { ANSWER, about } from './deliveries';
 
 const GROUPS: [string, string, string][] = [
   ['message', 'New messages', 'Somebody writes to you, or you write from the phone.'],
@@ -132,15 +132,6 @@ const Answer = (p: { state: string; status?: number | null }) => (
     {p.status ? `, ${p.status}` : ''}
   </span>
 );
-/** Whom an event is about, and what it says: "Ana, read". */
-const about = (d: Delivery) => {
-  if (d.event === 'test') return 'A test from here';
-  const it = ((d.body as { payload?: Record<string, unknown> } | undefined)?.payload ?? {}) as Record<string, unknown>;
-  const word = (name: string) => (typeof it[name] === 'string' ? (it[name] as string) : '');
-  const who = d.name || (word('chat_id') ? titleOf({ id: word('chat_id') }) : '');
-  if (word('body')) return who ? `${who}: ${word('body')}` : word('body');
-  return [who, word('receipt_type') || word('state')].filter(Boolean).join(', ');
-};
 const VIEWS = [
   ['all', 'All'],
   ['failed', 'Failed'],
@@ -201,7 +192,7 @@ const One = (p: { hook: Webhook; changed: () => void; edit: () => void }) => {
           All webhooks
         </a>
       </div>
-      <Head title={host(p.hook.url)} about={<span class="mono cut">{p.hook.url}</span>}>
+      <Head title={`${host(p.hook.url)}${path(p.hook.url)}`} about={<span class="mono cut">{p.hook.url}</span>}>
         <Act class="go" icon="send" run={test}>
           Send a test
         </Act>

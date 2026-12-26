@@ -18,8 +18,10 @@ export const dayOf = (at: number) => {
 /** In a list: the time today, the day before that. */
 export const when = (at: number) => (dayOf(at) === 'Today' ? clock(at) : dayOf(at));
 export const moment = (at: number) => `${dayOf(at)}, ${clock(at)}`;
-/** The same in the middle of a sentence. */
-export const inText = (at: number) => moment(at).replace(/^(Today|Yesterday|Tomorrow)/, (w) => w.toLowerCase());
+/** The same two in the middle of a sentence. */
+const inside = (words: string) => words.replace(/^(Today|Yesterday|Tomorrow)/, (w) => w.toLowerCase());
+export const inText = (at: number) => inside(moment(at));
+export const dayInText = (at: number) => inside(dayOf(at));
 export const lasts = (seconds: number) => {
   if (seconds < 60) return `${Math.max(0, Math.round(seconds))} s`;
   if (seconds < 3600) return `${Math.round(seconds / 60)} min`;

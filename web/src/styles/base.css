@@ -353,7 +353,8 @@ select.in {
   padding: 12px 0;
   cursor: pointer;
 }
-.switch input {
+.switch input,
+.lever {
   appearance: none;
   flex: none;
   width: 40px;
@@ -365,7 +366,8 @@ select.in {
   transition: background 0.2s;
   cursor: pointer;
 }
-.switch input::after {
+.switch input::after,
+.lever::after {
   content: "";
   position: absolute;
   inset: 3px auto 3px 3px;
@@ -374,10 +376,12 @@ select.in {
   background: #fff;
   transition: transform 0.25s var(--ease);
 }
-.switch input:checked {
+.switch input:checked,
+.lever:checked {
   background: var(--good);
 }
-.switch input:checked::after {
+.switch input:checked::after,
+.lever:checked::after {
   transform: translateX(16px);
   background: light-dark(#fff, #0b1424);
 }
@@ -385,6 +389,9 @@ select.in {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 18px;
+}
+.row.end {
+  justify-content: flex-end;
 }
 .row {
   display: flex;
@@ -757,6 +764,12 @@ dialog::backdrop {
   box-shadow: var(--shadow);
   pointer-events: auto;
   animation: rise 0.25s var(--ease);
+}
+@media (max-width: 760px) {
+  /* Above the menu at the bottom. */
+  .toasts {
+    bottom: calc(72px + env(safe-area-inset-bottom));
+  }
 }
 .toast.bad {
   background: #8f2314;

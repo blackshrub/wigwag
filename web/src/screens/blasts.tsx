@@ -2,7 +2,7 @@
 import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
 import { ask, miss, upload } from '../api';
 import { go, href, parts } from '../route';
-import { id, may } from '../state';
+import { id, limited, may } from '../state';
 import type { Blast, Content, NewBlast, Preview, Recipient } from '../types';
 import { Text } from '../ui/content';
 import { Icon } from '../ui/icons';
@@ -82,7 +82,9 @@ const NewSheet = (p: { onClose: () => void; done: (blast: Blast) => void }) => {
   const [people, setPeople] = createSignal('');
   const [picture, setPicture] = createSignal<File>();
   const [check, setCheck] = createSignal(true);
-  const [later, setLater] = createSignal(false);
+  // While WhatsApp limits the number a blast would only stand still, so it is planned for the moment after that.
+  const [later, setLater] = createSignal(!!limited());
+  const first = () => local(Math.max(Date.now() + 3_600_000, limited() ? (limited()! + 60) * 1000 : 0));
   const [seen, setSeen] = createSignal<{ of: string; is: Preview }>();
   let name!: HTMLInputElement;
   let at: HTMLInputElement | undefined;
@@ -228,11 +230,19 @@ const NewSheet = (p: { onClose: () => void; done: (blast: Blast) => void }) => {
           label="Leave out numbers that are not on WhatsApp"
           hint="Asked shortly before each message goes out."
         />
-        <Tick on={later()} set={setLater} label="Start later" />
+        <Show when={limited()}>
+          {(until) => (
+            <Note kind="ask">
+              WhatsApp limits this number until {inText(until())}. A blast waits for everyone until then, also for people you have chats
+              with.
+            </Note>
+          )}
+        </Show>
+        <Tick on={later()} set={(on) => setLater(on || !!limited())} label="Start later" />
         <div class="two">
           <Show when={later()}>
             <Field label="Start">
-              <input class="in num" type="datetime-local" ref={at} value={local(Date.now() + 3_600_000)} min={local(Date.now())} />
+              <input class="in num" type="datetime-local" ref={at} value={first()} min={limited() ? first() : local(Date.now())} />
             </Field>
           </Show>
           <Field label="Seconds between two messages" hint="Slower is safer for the number.">
@@ -244,7 +254,8 @@ const NewSheet = (p: { onClose: () => void; done: (blast: Blast) => void }) => {
             <section class="form" ref={result}>
               <h3>This is what happens</h3>
               <Note kind={is().invalid ? 'ask' : is().valid ? 'good' : 'bad'}>
-                {many(is().valid, 'person gets', 'people get')} it, in about {lasts(is().estimated_seconds)}.
+                {many(is().valid, 'person gets', 'people get')} it, in about {lasts(is().estimated_seconds)}
+                {later() && at?.value ? ` from ${inText(new Date(at.value).getTime() / 1000)}` : ''}.
                 {is().opted_out ? ` ${many(is().opted_out, 'person', 'people')} asked for no more news and are left out.` : ''}
                 {is().invalid
                   ? ` ${many(is().invalid, 'line')} cannot be used. Take ${is().invalid === 1 ? 'it' : 'them'} out or put ${is().invalid === 1 ? 'it' : 'them'} right first.`
@@ -312,6 +323,7 @@ const One = (p: { blast: Blast; changed: () => void }) => {
     p.changed();
   };
   const busy = () => ['waiting', 'running', 'paused'].includes(p.blast.status);
+  const held = () => (p.blast.status === 'paused' ? limited() : undefined);
   return (
     <div class="page">
       <div>
@@ -337,8 +349,8 @@ const One = (p: { blast: Blast; changed: () => void }) => {
               </Act>
             }
           >
-            <Act class="go" icon="play" run={act('resume')}>
-              Go on
+            <Act class="go" icon="play" run={act('resume')} disabled={!!held()}>
+              {held() ? `Can go on ${inText(held()!)}` : 'Go on'}
             </Act>
           </Show>
           <Act icon="stop" class="no" run={act('cancel')}>
@@ -346,8 +358,24 @@ const One = (p: { blast: Blast; changed: () => void }) => {
           </Act>
         </Show>
       </Head>
-      <Show when={p.blast.last_error}>
-        <Note kind="ask">{p.blast.last_error}</Note>
+      <Show
+        when={held()}
+        fallback={
+          <Show when={p.blast.last_error}>
+            <Note kind="ask">
+              {/^WhatsApp limits/.test(p.blast.last_error ?? '')
+                ? 'WhatsApp limited this number, so the blast stopped. The limit is over and it can go on.'
+                : p.blast.last_error}
+            </Note>
+          </Show>
+        }
+      >
+        {(until) => (
+          <Note kind="ask">
+            WhatsApp limits this number until {inText(until())}. The blast waits for everyone, also for people you have chats with, because
+            sending to many now can make the limit longer.
+          </Note>
+        )}
       </Show>
       <Bar of={p.blast} />
       <div class="bubble sample">

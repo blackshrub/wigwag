@@ -1,5 +1,6 @@
 //! What this gateway remembers for a device: contacts, chats, calls and status updates.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -112,6 +113,8 @@ struct Hits {
     /// Newest first.
     messages: Vec<Message>,
     next_before: Option<i64>,
+    /// The names that are known of the chats and senders in this answer.
+    names: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -364,9 +367,9 @@ pub fn ops() -> Vec<Op> {
             "Find messages by their words, in one chat or in all.",
             |cx, i: Search| async move {
                 let chat = i.chat.map(|c| c.0);
-                let (messages, next_before) =
+                let (messages, next_before, names) =
                     cx.core.search(&cx.device, &i.query, chat, i.before, i.limit.unwrap_or(50)).await?;
-                Ok(Hits { messages, next_before })
+                Ok(Hits { messages, next_before, names })
             },
         ),
         op(

@@ -40,7 +40,11 @@ const refused = async (answer: Response) => {
   const said = await answer.json().catch(() => null);
   const error = said?.error ?? said;
   if (answer.status === 401) setSignedOut(true);
-  return new Refusal(answer.status, error?.code ?? 'UNKNOWN', error?.message ?? `The gateway answered with ${answer.status}.`);
+  const refusal = new Refusal(answer.status, error?.code ?? 'UNKNOWN', error?.message ?? `The gateway answered with ${answer.status}.`);
+  // "to: Write the number ..." names the field it means. The form that has it shows the words there.
+  const [, field, words] = (refusal.code === 'VALIDATION_ERROR' && /^(\w+): ([\s\S]+)$/.exec(refusal.message)) || [];
+  if (field) Object.assign(refusal, { field, message: words[0].toUpperCase() + words.slice(1) });
+  return refusal;
 };
 
 export async function raw(

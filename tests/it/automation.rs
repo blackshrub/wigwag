@@ -272,6 +272,22 @@ async fn webhooks_filter_and_can_be_sent_again() {
 }
 
 #[tokio::test]
+async fn a_blast_waits_while_whatsapp_limits_the_number() {
+    let mut api = Api::linked().await;
+    api.call("messages.send_text", json!({ "to": "6281200000463", "text": "Hi", "wait_seconds": 5 })).await;
+    until("the limit", async || api.core.device("shop").await.unwrap().restricted_until.is_some()).await;
+    let blast = json!({
+        "name": "News", "recipients": [{ "to": "6281200000001" }], "content": { "type": "text", "text": "Hi" },
+    });
+    let id = api.call("blasts.create", blast).await["id"].as_str().unwrap().to_owned();
+    until("a rest", async || api.core.blast("shop", &id).unwrap().status == "paused").await;
+    let (status, refused) =
+        api.ask("owner", "POST", &format!("/v1/devices/shop/blasts/{id}/resume"), Value::Null).await;
+    assert_eq!((status, &refused["error"]["code"]), (409, &json!("NUMBER_LIMITED")), "{refused}");
+    assert_eq!(api.core.blast("shop", &id).unwrap().status, "paused");
+}
+
+#[tokio::test]
 async fn a_delivery_says_where_it_went_and_whom_it_is_about() {
     let mut api = Api::linked().await;
     let url = "http://me:hidden@127.0.0.1:9/orders?token=hidden";
@@ -291,6 +307,13 @@ async fn a_delivery_says_where_it_went_and_whom_it_is_about() {
     // The names come with the messages, so that nobody has to ask for each person.
     let found = api.call("messages.list", json!({})).await;
     assert_eq!(found["names"], json!({ "6281234567890@s.whatsapp.net": "Ana" }));
+    let found = api.call("messages.search", json!({ "query": "hello" })).await;
+    assert_eq!(found["names"], json!({ "6281234567890@s.whatsapp.net": "Ana" }));
+    // Also of somebody who never wrote back, so that WhatsApp told no name.
+    api.call("contacts.save", json!({ "contact": "6281200000009", "name": "Eka" })).await;
+    api.call("messages.send_text", json!({ "to": "6281200000009", "text": "Hi", "wait_seconds": 5 })).await;
+    let found = api.call("messages.list", json!({ "chat": "6281200000009" })).await;
+    assert_eq!(found["names"], json!({ "6281200000009@s.whatsapp.net": "Eka" }));
 
     // A webhook that is gone is no longer part of what happened to a message.
     api.call("webhooks.delete", json!({ "id": id })).await;

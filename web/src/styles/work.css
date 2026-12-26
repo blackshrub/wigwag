@@ -28,6 +28,9 @@
 .rows > li:not(:has(> a, > button, .cells)) {
   padding: 12px 0;
 }
+.rows > li.cells {
+  padding-inline: 0;
+}
 .cells {
   display: grid;
   align-items: center;
@@ -36,6 +39,11 @@
   padding: 12px 10px;
   text-decoration: none;
   color: inherit;
+}
+/* The words stand under the heading, and what lights up is a little wider. */
+li > .cells {
+  width: calc(100% + 20px);
+  margin-inline: -10px;
 }
 a.cells:hover,
 button.cells:hover {
@@ -260,12 +268,6 @@ button.cells:hover {
   background: var(--go);
   border-color: var(--go);
   color: var(--go-text);
-}
-.lever {
-  accent-color: var(--good);
-  width: 20px;
-  height: 20px;
-  margin: 0 6px;
 }
 .ticks {
   display: grid;

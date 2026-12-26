@@ -28,6 +28,7 @@ export const Inbox = () => {
   const [view, setView] = createSignal<View>('all');
   const [query, setQuery] = createSignal('');
   const [words, setWords] = createSignal<Message[]>([]);
+  const [names, setNames] = createSignal<Record<string, string>>({});
   const [pages, setPages] = createSignal(1);
   const [making, setMaking] = createSignal(false);
   let search!: HTMLInputElement;
@@ -48,13 +49,14 @@ export const Inbox = () => {
     const [found, inside] = await Promise.all([
       ask('GET /devices/{device}/chats', wanted, { quiet: turn > 1 && !query() }),
       query().length > 1
-        ? ask('GET /devices/{device}/messages/search', { device, query: query(), limit: 20 }).catch(() => ({ messages: [] }))
-        : { messages: [] as Message[] },
+        ? ask('GET /devices/{device}/messages/search', { device, query: query(), limit: 20 }).catch(() => ({ messages: [], names: {} }))
+        : { messages: [] as Message[], names: {} },
     ]);
     // A slower answer to an older question must not replace a newer one.
     if (mine !== turn) return;
     setChats(reconcile(found.chats, { key: 'id' }));
     setWords(inside.messages);
+    setNames(inside.names);
     setTotal(found.total);
   };
   createEffect(on(id, () => (setChats([]), setTotal(undefined), setPages(1)), { defer: true }));
@@ -123,6 +125,20 @@ export const Inbox = () => {
         </header>
         <Show when={total() !== undefined} fallback={<Waiting rows={8} high={64} />}>
           <ul class="chats">
+            <Show when={!query() && view() === 'all' && !chats.some((c) => c.id === open()) && open()}>
+              {(chat) => (
+                <li>
+                  <a href={href('n', id(), 'inbox', chat())} aria-current="true">
+                    <Face id={chat()} name={chosen()?.name} group={isGroup(chat())} />
+                    <b class="cut" dir="auto">
+                      {titleOf({ id: chat(), name: chosen()?.name })}
+                    </b>
+                    <time />
+                    <span class="cut quiet">Open now</span>
+                  </a>
+                </li>
+              )}
+            </Show>
             <For each={chats}>
               {(c) => (
                 <li>
@@ -180,11 +196,13 @@ export const Inbox = () => {
                 {(m) => (
                   <li>
                     <a href={href('n', id(), 'inbox', m.chat, m.id)}>
-                      <Face id={m.chat} name={chats.find((c) => c.id === m.chat)?.name} group={isGroup(m.chat)} />
-                      <b class="cut">{titleOf(chats.find((c) => c.id === m.chat) ?? { id: m.chat })}</b>
+                      <Face id={m.chat} name={names()[m.chat]} group={isGroup(m.chat)} />
+                      <b class="cut" dir="auto">
+                        {titleOf({ id: m.chat, name: names()[m.chat] })}
+                      </b>
                       <time class="num">{when(m.created_at)}</time>
                       <span class="cut quiet" dir="auto">
-                        {m.text}
+                        <Line text={m.text ?? ''} />
                       </span>
                     </a>
                   </li>

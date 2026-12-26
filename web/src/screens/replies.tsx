@@ -201,7 +201,10 @@ export const Replies = () => {
   return (
     <>
       <div class="page">
-        <Head title="Automatic replies" about="An answer goes out by itself when a message fits. The first one that fits answers.">
+        <Head
+          title="Automatic replies"
+          about="An answer goes out by itself when a message fits. They are tried from top to bottom, and only the first one that fits answers."
+        >
           <Show when={may('manage')}>
             <button type="button" class="btn go" onClick={() => setEditing(true)}>
               <Icon name="plus" size={18} />

@@ -44,7 +44,7 @@ const To = (p: { place: Place }) => (
     {p.place.word}
     <Show when={p.place.to === 'outbox' && failures().fresh}>
       {(n) => (
-        <span class="badge bad">
+        <span class="badge bad count">
           {n() > 99 ? '99+' : n()}
           <span class="hidden"> not sent</span>
         </span>

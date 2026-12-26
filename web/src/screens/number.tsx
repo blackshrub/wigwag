@@ -63,7 +63,7 @@ export const NumberScreen = () => (
                   when={d.restricted_until}
                   fallback={d.jid ? 'Messages wait here and go out when the number is back.' : 'Scan the code with the phone to begin.'}
                 >
-                  WhatsApp stopped this number from writing to new people. Chats that exist go on as usual.
+                  WhatsApp stopped this number from writing to new people. Chats that exist go on as usual, and blasts wait until it ends.
                 </Show>
               </Note>
             }

@@ -10,7 +10,7 @@ import type { Chat, Message } from '../types';
 import { Inside, Line } from '../ui/content';
 import { Icon } from '../ui/icons';
 import { copy, Empty, Face, Mast, Menu, sure, tell, Waiting, wrong } from '../ui/parts';
-import { clock, dayOf, isGroup, kind, phone, titleOf } from '../words';
+import { clock, dayInText, dayOf, isGroup, kind, phone, titleOf } from '../words';
 import { type Extra, ExtraSheet } from './extras';
 import { Person } from './person';
 import { StoryPanel } from './story';
@@ -304,7 +304,7 @@ export const Thread = (p: { chat: string; known?: Chat; focus?: string; changed:
                                 <span>edited</span>
                               </Show>
                               <Show when={m.send_at && m.state === 'queued'}>
-                                <span>goes out {dayOf(m.send_at!)}</span>
+                                <span>goes out {dayInText(m.send_at!)}</span>
                               </Show>
                               <time>{clock(m.send_at && m.state === 'queued' ? m.send_at : m.created_at)}</time>
                               <Show when={m.from_me}>

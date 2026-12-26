@@ -1,5 +1,7 @@
 //! The people and chats of a device: what the phone, the history and the messages say about them.
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use schemars::JsonSchema;
@@ -367,7 +369,7 @@ impl Core {
         chat: Option<String>,
         before: Option<i64>,
         limit: i64,
-    ) -> Result<(Vec<Message>, Option<i64>), ApiError> {
+    ) -> Result<(Vec<Message>, Option<i64>, BTreeMap<String, String>), ApiError> {
         let (device, find, limit) = (device.to_owned(), words(query), limit.clamp(1, 200));
         if find.is_empty() {
             return Err(ApiError::new(400, "VALIDATION_ERROR", "query: write at least one word."));
@@ -378,13 +380,16 @@ impl Core {
              ORDER BY seq DESC LIMIT ?5"
         );
         let read = move |c: &Connection| {
-            c.prepare_cached(&sql)?
+            let rows = c
+                .prepare_cached(&sql)?
                 .query_map(params![device, find, chat, before.unwrap_or(i64::MAX), limit], message)?
-                .collect::<rusqlite::Result<Vec<Message>>>()
+                .collect::<rusqlite::Result<Vec<Message>>>()?;
+            let names = crate::outbox::names(c, device.into(), &rows)?;
+            Ok((rows, names))
         };
-        let rows = self.store.read(read).await?;
+        let (rows, names) = self.store.read(read).await?;
         let next = (rows.len() as i64 == limit).then(|| rows.last().map(|m| m.seq)).flatten();
-        Ok((rows, next))
+        Ok((rows, next, names))
     }
 
     /// The status updates people can still see: WhatsApp shows them for a day.

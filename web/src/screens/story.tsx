@@ -3,19 +3,14 @@ import { createEffect, createResource, createSignal, For, on, Show } from 'solid
 import { ask } from '../api';
 import { keep } from '../drafts';
 import { go, href } from '../route';
-import { id, may } from '../state';
+import { id, limited, may } from '../state';
 import type { Delivery, Story } from '../types';
 import { Icon } from '../ui/icons';
-import { Act, copy, Mast, Note, Waiting } from '../ui/parts';
-import { clock, lasts, moment, phone, said } from '../words';
+import { Act, copy, Mast, Note, tell, Waiting } from '../ui/parts';
+import { clock, inText, lasts, moment, phone, said } from '../words';
+import { ANSWER, about } from './deliveries';
 import { NewMessage } from './new';
 
-/** How a webhook took what it was told. */
-export const ANSWER: Record<string, [string, string]> = {
-  delivered: ['Got it', 'good'],
-  waiting: ['Tries again', 'ask'],
-  failed: ['Failed', 'bad'],
-};
 const gap = (ms: number) => (ms < 1000 ? `${ms} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : lasts(ms / 1000));
 
 /** One entry for each webhook, with what it was told, newest first. */
@@ -51,6 +46,13 @@ export const StoryPanel = (p: {
     keep(id(), chat, text);
     go(href('n', id(), 'inbox', chat));
   };
+  /** Until when the number may not write to new people, if that is why this one failed. */
+  const tight = (s: Story) => (s.message.error_code === 'WA_REACHOUT_TIMELOCK' ? limited() : undefined);
+  const afterwards = async (chat: string, text: string, at: number) => {
+    await ask('POST /devices/{device}/messages/text', { device: id(), to: chat, text, send_at: at }, { key: crypto.randomUUID?.() });
+    tell(`It goes out ${inText(at)}. Until then it stands under Waiting in the outbox.`);
+    p.changed();
+  };
   const act = (word: 'approve' | 'cancel') => async () => {
     await ask(`POST /devices/{device}/messages/{id}/${word}` as 'POST /devices/{device}/messages/{id}/cancel', { device: id(), id: p.id });
     refetch();
@@ -80,6 +82,7 @@ export const StoryPanel = (p: {
             <div class="body">
               <Note kind={s().message.state === 'failed' ? 'bad' : undefined} icon={s().message.state === 'failed' ? 'warn' : 'info'}>
                 <b>What to do now.</b> {s().next}
+                {tight(s()) ? ` It ends ${inText(tight(s())!)}.` : ''}
               </Note>
               <Show when={s().message.state === 'failed' && s().message.from_me}>
                 <div class="row">
@@ -88,10 +91,21 @@ export const StoryPanel = (p: {
                       <Show
                         when={s().message.error_code === 'NOT_ON_WHATSAPP'}
                         fallback={
-                          <button type="button" class="btn go" onClick={() => again(s().message.chat, text())}>
-                            <Icon name="edit" size={18} />
-                            Write it again
-                          </button>
+                          <Show
+                            when={tight(s())}
+                            fallback={
+                              <button type="button" class="btn go" onClick={() => again(s().message.chat, text())}>
+                                <Icon name="edit" size={18} />
+                                Write it again
+                              </button>
+                            }
+                          >
+                            {(until) => (
+                              <Act class="go" icon="clock" run={() => afterwards(s().message.chat, text(), until() + 60)}>
+                                Send it {inText(until() + 60)}
+                              </Act>
+                            )}
+                          </Show>
                         }
                       >
                         <button type="button" class="btn go" onClick={() => setOther(true)}>
@@ -142,7 +156,7 @@ export const StoryPanel = (p: {
                           {(d) => {
                             const inside = () => (
                               <>
-                                <code>{d.event}</code>
+                                <span class="cut">{about(d) || <code>{d.event}</code>}</span>
                                 <span class={`tag ${ANSWER[d.state]?.[1] ?? ''}`}>
                                   {ANSWER[d.state]?.[0] ?? d.state}
                                   {d.status ? `, ${d.status}` : ''}

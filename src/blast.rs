@@ -232,6 +232,14 @@ fn counts(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Counts> {
     Ok(all)
 }
 
+/// Why a blast rests. It waits for everyone, because a blast during a restriction makes the restriction longer.
+fn limited(until: i64) -> String {
+    format!(
+        "WhatsApp limits this number until {}, so a blast waits for everyone, also for people it knows.",
+        crate::webhook::rfc3339(until)
+    )
+}
+
 impl Core {
     async fn sort_out(&self, device: &str, new: &NewBlast) -> Result<Sorted, ApiError> {
         let rows: Vec<Line> = match &new.csv {
@@ -420,6 +428,11 @@ impl Core {
             let text = format!("This blast is {}, so it cannot become {to}.", current.status);
             return Err(ApiError::new(409, "BLAST_STATE", text));
         }
+        if to == "running"
+            && let Some(until) = self.device(device).await?.restricted_until
+        {
+            return Err(ApiError::new(409, "NUMBER_LIMITED", limited(until)));
+        }
         self.mark_blast(id, to, None).await?;
         self.clock.notify_one();
         self.blast(device, id)
@@ -472,11 +485,7 @@ impl Core {
         if let Ok(d) = self.device(device).await
             && let Some(until) = d.restricted_until
         {
-            let why = format!(
-                "WhatsApp limits this number until {}. Resume the blast after that.",
-                crate::webhook::rfc3339(until)
-            );
-            return self.stop_blast(device, id, why).await;
+            return self.stop_blast(device, id, limited(until)).await;
         }
         type Next = (i64, String, String, String, i64, bool);
         let (row, key) = (id.to_owned(), device.to_owned());
@@ -506,7 +515,7 @@ impl Core {
             return self.device_event(device, "blast.completed", json!({ "id": id })).await;
         };
         if failures >= FAILURES_IN_A_ROW {
-            let why = format!("The last {FAILURES_IN_A_ROW} messages failed. Look at their errors before you resume.");
+            let why = format!("The last {FAILURES_IN_A_ROW} messages failed. Look at their errors before it goes on.");
             return self.stop_blast(device, id, why).await;
         }
         let result = self.send_one(device, id, n, &chat, &variables, &content, check).await;

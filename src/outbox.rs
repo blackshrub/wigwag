@@ -256,16 +256,17 @@ pub struct Found {
 }
 
 /// The name to show for each chat and sender of `rows`, for those that have one.
-fn names(
+pub(crate) fn names(
     c: &Connection,
     device: rusqlite::types::Value,
     rows: &[Message],
 ) -> rusqlite::Result<BTreeMap<String, String>> {
     let of = |m: &Message| [Some(m.chat.clone()), m.sender.clone()];
     let ids: BTreeSet<String> = rows.iter().flat_map(of).flatten().collect();
-    let sql = "SELECT j.value, coalesce(p.saved_name, c.name, p.own_name) AS name FROM json_each(?2) j
-        LEFT JOIN people p ON p.device_id = ?1 AND p.id = j.value
-        LEFT JOIN chats c ON c.device_id = ?1 AND c.chat = j.value WHERE name IS NOT NULL";
+    // The outer SELECT is needed: beside `chats`, "name IS NOT NULL" would ask for the column chats.name.
+    let sql = "SELECT id, shown FROM (SELECT j.value AS id, coalesce(p.saved_name, c.name, p.own_name) AS shown
+        FROM json_each(?2) j LEFT JOIN people p ON p.device_id = ?1 AND p.id = j.value
+        LEFT JOIN chats c ON c.device_id = ?1 AND c.chat = j.value) WHERE shown IS NOT NULL";
     c.prepare_cached(sql)?.query_map(params![device, json!(ids).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
 }
 

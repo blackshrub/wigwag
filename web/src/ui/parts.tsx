@@ -159,15 +159,53 @@ export const Act = (p: ParentProps<{ run: () => unknown; class?: string; icon?: 
   );
 };
 
-/** A window from the side for making and changing things. Escape and the cross close it. */
+/** A window from the side for making and changing things. Escape, the cross and the back button close it, and ask first
+ *  when somebody has begun to fill it in. */
 export const Sheet = (p: ParentProps<{ title: string; onClose: () => void; foot?: JSX.Element; wide?: boolean }>) => {
   let box!: HTMLDialogElement;
-  onMount(() => box.showModal());
+  let begun = false;
+  let asking = false;
+  const mine = createUniqueId();
+  const step = () => history.pushState({ ...history.state, window: mine }, '');
+  const leave = async () => {
+    if (asking) return;
+    asking = true;
+    const yes = !begun || (await sure('Close without saving?', 'What you filled in here is not kept.', 'Close it', true, 'Go on writing'));
+    asking = false;
+    if (yes) p.onClose();
+    return yes;
+  };
+  const back = async () => {
+    if (history.state?.window !== mine && !(await leave())) step();
+  };
+  onMount(() => {
+    box.showModal();
+    step();
+    addEventListener('popstate', back);
+  });
+  onCleanup(() => {
+    removeEventListener('popstate', back);
+    // Later, because whoever saved may go to a new address right now, and that takes the place of this step.
+    setTimeout(() => history.state?.window === mine && history.back());
+  });
   return (
-    <dialog class={p.wide ? 'sheet wide' : 'sheet'} ref={box} onClose={p.onClose} aria-label={p.title}>
+    <dialog
+      class={p.wide ? 'sheet wide' : 'sheet'}
+      ref={box}
+      onCancel={(e) => e.target === box && (e.preventDefault(), leave())}
+      onKeyDown={(e) => e.key === 'Escape' && !box.querySelector(':popover-open') && (e.preventDefault(), leave())}
+      onInput={() => {
+        begun = true;
+      }}
+      onChange={() => {
+        begun = true;
+      }}
+      onClose={(e) => e.target === box && p.onClose()}
+      aria-label={p.title}
+    >
       <header>
         <h2>{p.title}</h2>
-        <button type="button" class="icon" aria-label="Close" onClick={() => box.close()}>
+        <button type="button" class="icon" aria-label="Close" onClick={leave}>
           <Icon name="x" />
         </button>
       </header>
@@ -179,11 +217,11 @@ export const Sheet = (p: ParentProps<{ title: string; onClose: () => void; foot?
   );
 };
 
-type Question = { title: string; text: string; word: string; bad?: boolean; answer: (yes: boolean) => void };
+type Question = { title: string; text: string; word: string; bad?: boolean; stay: string; answer: (yes: boolean) => void };
 const [question, setQuestion] = createSignal<Question>();
 /** Only for what nothing can undo. */
-export const sure = (title: string, text: string, word: string, bad = true) =>
-  new Promise<boolean>((answer) => setQuestion({ title, text, word, bad, answer }));
+export const sure = (title: string, text: string, word: string, bad = true, stay = 'Keep it') =>
+  new Promise<boolean>((answer) => setQuestion({ title, text, word, bad, stay, answer }));
 export const Questions = () => (
   <Show when={question()} keyed>
     {(q) => {
@@ -194,9 +232,9 @@ export const Questions = () => (
         <dialog class="ask-box" ref={box} onClose={() => (setQuestion(), q.answer(yes))} aria-label={q.title}>
           <h2>{q.title}</h2>
           <p class="quiet">{q.text}</p>
-          <div class="row" style={{ 'justify-content': 'flex-end' }}>
+          <div class="row end">
             <button type="button" class="btn" onClick={() => box.close()}>
-              Keep it
+              {q.stay}
             </button>
             <button type="button" class={q.bad ? 'btn no' : 'btn go'} onClick={() => ((yes = true), box.close())}>
               {q.word}
