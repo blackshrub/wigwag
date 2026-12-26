@@ -438,6 +438,8 @@ impl Link for FakeLink {
         Ok(())
     }
 
-    async fn logout(&self) {}
+    async fn logout(&self) -> bool {
+        !self.lose_answers.load(Ordering::Relaxed)
+    }
     async fn stop(&self) {}
 }

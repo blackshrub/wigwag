@@ -46,6 +46,8 @@ The links are to people who ran into it.
 | My webhook missed messages. [1](https://github.com/devlikeapro/waha/issues/671) | Events wait on disk and are tried again for hours. Each delivery has a log, and you can send them again. |
 | It says connected, and nothing goes out or comes in. | `GET /v1/devices/{device}/health` says in words what is wrong and what to do. A number can also send itself a message every few hours, and without an answer Wigwag opens a new connection. |
 | "Client outdated", and then waiting for a release. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/733) | Wigwag reads the version WhatsApp Web serves right now and reconnects by itself. |
+| The phone scans the code, and then nothing, without a reason. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/457) [2](https://github.com/devlikeapro/waha/issues/1936) | The dashboard and the event `device.link_failed` say why no link came of it and what to do. |
+| Logging out says it worked, and the phone goes on listing the device. [1](https://github.com/devlikeapro/waha/issues/2388) [2](https://github.com/rmyndharis/OpenWA/issues/993) | The answer has `still_on_phone`. It is true when WhatsApp did not confirm, and then it tells where to remove the device by hand. |
 | A new number is refused with error 463. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/777) [2](https://github.com/devlikeapro/waha/issues/1904) | New chats are paced from the first message, and a number may start more of them the longer it has been linked. After a 463 it stops by itself and says until when. |
 | Changing gateway means asking every customer to scan again. | `wigwag move` brings the keys, chats, contacts, webhooks and logins here. |
 

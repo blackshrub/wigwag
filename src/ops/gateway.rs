@@ -342,7 +342,7 @@ fn devices() -> Vec<Op> {
             "/devices/{device}",
             Session,
             "Log a device out and delete it with its messages.",
-            |cx, _: Nothing| async move { cx.core.remove_device(&cx.device).await.map(|()| DONE) },
+            |cx, _: Nothing| async move { cx.core.remove_device(&cx.device).await.map(unlinked) },
         ),
         op(
             "devices.qr",
@@ -376,9 +376,23 @@ fn devices() -> Vec<Op> {
             "/devices/{device}/logout",
             Session,
             "Unlink the number and keep the device.",
-            |cx, _: Nothing| async move { cx.core.logout(&cx.device).await.map(|()| DONE) },
+            |cx, _: Nothing| async move { cx.core.logout(&cx.device).await.map(unlinked) },
         ),
     ]
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Unlinked {
+    ok: bool,
+    /// WhatsApp did not confirm the goodbye, because the device was offline for example. The phone goes on listing it.
+    still_on_phone: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    todo: Option<&'static str>,
+}
+
+fn unlinked(still_on_phone: bool) -> Unlinked {
+    let todo = "On the phone, open WhatsApp, Linked devices, tap this device and log it out there.";
+    Unlinked { ok: true, still_on_phone, todo: still_on_phone.then_some(todo) }
 }
 
 async fn deliver(cx: &Context, new: NewMessage, wait: u64) -> Result<Message, ApiError> {

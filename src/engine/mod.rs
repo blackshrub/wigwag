@@ -375,7 +375,8 @@ pub trait Link: Send + Sync {
     async fn answer_passkey(&self, answer: Vec<u8>, credential: Vec<u8>) -> Result<()>;
     /// The person confirmed the code.
     async fn confirm_passkey(&self) -> Result<()>;
-    async fn logout(&self);
+    /// Whether WhatsApp confirmed that the phone no longer lists this device.
+    async fn logout(&self) -> bool;
     async fn stop(&self);
 }
 

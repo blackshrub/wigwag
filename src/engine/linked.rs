@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
+use whatsapp_rust::client::DeregistrationOutcome;
 use whatsapp_rust::http::{HttpClient, UreqHttpClient};
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::passkey::Assertion;
@@ -447,9 +448,10 @@ impl Link for Session {
         self.client.send_passkey_confirmation().await.map_err(|e| anyhow!("{e}"))
     }
 
-    async fn logout(&self) {
+    async fn logout(&self) -> bool {
         let report = self.client.logout().await;
         tracing::debug!(?report, "logged out");
+        matches!(report.deregistration, DeregistrationOutcome::Confirmed)
     }
 
     async fn stop(&self) {

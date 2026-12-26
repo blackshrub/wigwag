@@ -602,20 +602,26 @@ impl Core {
         lines.values().find_map(|l| l.qr.lock().unwrap().clone().filter(|q| q.token == token && q.expires_at > now()))
     }
 
-    pub async fn logout(&self, id: &str) -> Result<(), ApiError> {
+    /// Whether the phone still lists this device, because WhatsApp did not confirm the goodbye.
+    pub async fn logout(&self, id: &str) -> Result<bool, ApiError> {
         let line = self.line(id)?;
+        let sql = "SELECT jid IS NOT NULL FROM devices WHERE id = ?1";
+        let mut listed: bool = self.store.read_now(|c| c.query_row(sql, [id], |r| r.get(0)))?;
         if let Some(link) = line.link.lock().await.take() {
-            link.logout().await;
+            if link.logout().await {
+                listed = false;
+            }
             link.stop().await;
         }
         line.online.store(false, Ordering::Relaxed);
         let row = id.to_owned();
         self.store.write(move |c| c.execute("UPDATE devices SET jid = NULL WHERE id = ?1", [row])).await?;
-        Ok(())
+        Ok(listed)
     }
 
-    pub async fn remove_device(&self, id: &str) -> Result<(), ApiError> {
-        self.logout(id).await?;
+    /// Like `logout`, it tells whether the phone still lists the device.
+    pub async fn remove_device(&self, id: &str) -> Result<bool, ApiError> {
+        let listed = self.logout(id).await?;
         let line = self.lines.write().unwrap().remove(id);
         let row = id.to_owned();
         self.store.write(move |c| c.execute("DELETE FROM devices WHERE id = ?1", [row])).await?;
@@ -623,7 +629,7 @@ impl Core {
         if let Some(line) = line {
             self.engine.remove(line.session).await?;
         }
-        Ok(())
+        Ok(listed)
     }
 
     async fn restrict(&self, device: &str, until: Option<i64>, reason: Option<String>) -> Result<()> {

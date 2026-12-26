@@ -35,9 +35,9 @@ export const NumberScreen = () => (
           ))
         )
           return;
-        await ask('POST /devices/{device}/logout', { device: d.id });
+        const { todo } = await ask('POST /devices/{device}/logout', { device: d.id });
         await readDevices();
-        tell('Logged out.');
+        tell(todo ? `Logged out here, but the phone still lists it. ${todo}` : 'Logged out.');
       };
       const remove = async () => {
         if (
@@ -48,10 +48,10 @@ export const NumberScreen = () => (
           ))
         )
           return;
-        await ask('DELETE /devices/{device}', { device: d.id });
+        const { todo } = await ask('DELETE /devices/{device}', { device: d.id });
         await readDevices();
         go(href(), true);
-        tell('Removed.');
+        tell(todo ? `Removed here, but the phone still lists it. ${todo}` : 'Removed.');
       };
       return (
         <div class="page narrow">

@@ -200,3 +200,21 @@ async fn phones_list_the_name_that_was_chosen() {
     let (status, _) = api.ask("owner", "PATCH", "/v1/devices/shop/settings", json!({ "name_on_phone": "  " })).await;
     assert_eq!(status, 400);
 }
+
+#[tokio::test]
+async fn logging_out_says_when_the_phone_did_not_hear_it() {
+    let mut api = Api::linked().await;
+    api.whatsapp.lose_answers.store(true, Ordering::Relaxed);
+    let left = api.call("devices.logout", json!({})).await;
+    assert_eq!((&left["ok"], &left["still_on_phone"]), (&json!(true), &json!(true)), "{left}");
+    assert!(left["todo"].as_str().unwrap().contains("Linked devices"));
+    // Nothing is linked any more, so there is nothing left on the phone to warn about.
+    let again = api.call("devices.logout", json!({})).await;
+    assert_eq!(again, json!({ "ok": true, "still_on_phone": false }));
+}
+
+#[tokio::test]
+async fn logging_out_unlinks_on_the_phone() {
+    let mut api = Api::linked().await;
+    assert_eq!(api.call("devices.logout", json!({})).await["still_on_phone"], false);
+}
