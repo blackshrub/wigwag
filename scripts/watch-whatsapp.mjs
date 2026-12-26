@@ -12,7 +12,7 @@
 // WATCH_STATE   folder for the state, the reports and bin/gateway + bin/whatspec + bin/protoc
 // WATCH_SCRATCH folder for builds, may be emptied at any time
 // WATCH_NOTIFY  command that gets a level (OK, WARN, CRIT) and a message
-// WATCH_PUSH    remote that also gets what was merged by itself, such as origin. Left out, they stay in the local main branch
+// WATCH_PUSH    remote that also gets renewed protocol tables, such as origin. Left out, they stay in the local main branch
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -171,14 +171,19 @@ async function tables() {
   });
 }
 
-// Only tables go out by themselves. Anything else that waits in main is for a person to push.
+// Only protocol tables go out by themselves. Anything else that waits in main is for a person to push.
 function publish() {
   const remote = process.env.WATCH_PUSH;
   if (!remote) return;
   git(repo, 'fetch', '-q', remote, 'main');
   const waiting = git(repo, 'log', '--format=%s', 'FETCH_HEAD..main').split('\n').filter(Boolean);
-  const other = waiting.find((subject) => ![TABLES, MOVES].some((ours) => subject.startsWith(ours)));
-  if (other) return console.log(`push: not done, "${other}" waits in main as well`);
+  const other = waiting.find((subject) => !subject.startsWith(TABLES));
+  if (other) {
+    // Work in progress needs no message, but nobody knows about a merge that this script made.
+    if (other.startsWith(MOVES) && memory.waits !== other) say('WARN', `WhatsApp gateway: "${other}" is in main and waits for a push by hand`);
+    memory.waits = other;
+    return console.log(`push: not done, "${other}" waits in main as well`);
+  }
   if (!waiting.length) return;
   git(repo, 'push', '-q', remote, 'main:main');
   console.log(`push: ${waiting[0]} is on ${remote}`);
