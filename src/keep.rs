@@ -194,6 +194,7 @@ impl Core {
     pub async fn sweep(&self, at: i64) -> anyhow::Result<Swept> {
         let keep = self.settings.keep;
         let mut swept = Swept::default();
+        self.store.write(crate::limits::forget).await?;
         if let Some(time) = keep.events {
             swept.events = shorten(self, "events", "at", "1", at - time).await?;
             swept.events += shorten(self, "deliveries", "created_at", "next_at IS NULL", at - time).await?;

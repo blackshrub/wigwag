@@ -271,6 +271,7 @@ impl Core {
                 devices: vec![number.id.clone()],
                 created_at: now(),
                 expires_at: None,
+                limits: None,
             };
             Access::default().keep(&self.store, key, token).await?;
         }

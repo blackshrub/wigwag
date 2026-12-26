@@ -358,9 +358,10 @@ fn settings_and_rules() -> Vec<Op> {
                     send_at: i.send_at,
                     metadata: i.metadata,
                 };
-                cx.core.send(new).await
+                cx.core.send_by(cx.caller.bound.clone(), new).await
             },
         )
+        .keeps_limits()
         .status(202),
     ]
 }

@@ -164,18 +164,18 @@ It is not in the gateway yet. The trial, and the numbers where ours loses, are i
 
 ## What you can build with it
 
-243 operations, each with a route under `/v1`, a line in the OpenAPI file and a tool for agents.
+246 operations, each with a route under `/v1`, a line in the OpenAPI file and a tool for agents.
 
 | Area | What is in it |
 | --- | --- |
-| **Messages** (47) | Text, files, albums, voice notes, stickers, polls, quizzes, events, buttons, lists, carousels, live location, products. Edit, react, forward, star, pin, take back, count votes, search |
+| **Messages** (50) | Text, files, albums, voice notes, stickers, polls, quizzes, events, buttons, lists, carousels, live location, products. Edit, react, forward, star, pin, take back, count votes, search. Approve or refuse what a key wants to send |
 | **Blasts and schedules** (14) | A CSV with `{{name}}` in the text, a preview before sending, a result for each person, a list of people who opted out. Repeats by day, week or month in your time zone |
 | **Rules and templates** (10) | Automatic replies by words, hours and person, with a pause so two robots do not chat for ever |
 | **Groups, communities, channels** (57) | Create, invite, approve, roles, settings. Channels with statistics and live updates |
 | **Calls** (15) | Play a file, record both sides, or connect a voice program over a WebSocket |
 | **Contacts, chats, labels** (40) | Notes on people, everything about one person in one answer or erased, older messages from the phone, disappearing messages, unread, archive |
 | **Webhooks and events** (10) | Signed deliveries with a log. Send them again one by one, or everything since a moment. A live stream over WebSocket or HTTP that continues where you left |
-| **Devices and keys** (21) | QR, code or passkey. A proxy per device. API keys limited to devices, to kinds of work and in time |
+| **Devices and keys** (21) | QR, code or passkey. A proxy per device. API keys limited to devices, to kinds of work, in time, to some chats, to a number of messages a day and to hours |
 
 **Why did this message not arrive?** `GET /v1/devices/{device}/messages/{id}/story` answers with every step and its time, what your webhooks
 were told, and what you can do now.
@@ -241,6 +241,25 @@ An agent does not have to get your main key. This one can read and send on a sin
 curl -X POST localhost:3000/v1/keys -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d '{"name": "agent", "permissions": ["read", "send"], "devices": ["shop"]}'
 ```
+
+Add `limits` when you do not want to trust it with the whole number:
+
+```json
+{
+  "name": "agent",
+  "permissions": ["read", "send"],
+  "limits": {
+    "only_to": ["+62 812 0000 0001", "120363025246125486@g.us"],
+    "messages_per_day": 50,
+    "hours": { "timezone": "Asia/Jakarta", "days": [1, 2, 3, 4, 5], "from": "08:00", "until": "17:00" },
+    "approval": true
+  }
+}
+```
+
+With `approval`, each message waits until a person looks at it. Your webhook gets `message.needs_approval`, `GET /v1/approvals` lists what
+waits, and `approve` or `refuse` on the message decides. Such a key cannot approve its own messages, start blasts or make calls, and an agent
+does not even see those tools.
 
 ## Settings
 

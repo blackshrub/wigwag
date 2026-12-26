@@ -124,7 +124,7 @@ pub struct Hours {
     pub from: String,
     /// Such as `17:00`. Earlier than `from` means the next morning.
     pub until: String,
-    /// The rule works when it is not these hours, for an away message.
+    /// Turns it around: every time but these hours. For an away message.
     #[serde(default)]
     pub outside: bool,
 }
@@ -181,7 +181,7 @@ fn clock(text: &str) -> Result<Time, ApiError> {
 }
 
 impl Hours {
-    fn open(&self, zone: TimeZone, at: i64) -> Result<bool, ApiError> {
+    pub fn open(&self, zone: TimeZone, at: i64) -> Result<bool, ApiError> {
         let (from, until) = (clock(&self.from)?, clock(&self.until)?);
         let local = Timestamp::from_second(at).map_err(anyhow::Error::from)?.to_zoned_datetime(zone);
         let time = local.time();

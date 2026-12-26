@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::{ApiError, Core};
+use crate::limits::Bound;
 
 /// What a key may do. A key holds any set of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -69,11 +70,13 @@ pub struct Caller {
     pub scopes: Vec<Scope>,
     /// The only devices this caller may use. Empty means all of them.
     pub devices: Vec<String>,
+    /// What a limited key may send.
+    pub bound: Option<Arc<Bound>>,
 }
 
 impl Caller {
     pub fn owner() -> Self {
-        Self { name: "owner".into(), scopes: Scope::ALL.into(), devices: Vec::new() }
+        Self { name: "owner".into(), scopes: Scope::ALL.into(), devices: Vec::new(), bound: None }
     }
 
     pub fn may(&self, scope: Scope) -> Result<(), ApiError> {
@@ -83,6 +86,20 @@ impl Caller {
         let text =
             format!("This API key has no \"{}\" permission. Use another key, or add it to this one.", scope.name());
         Err(ApiError::new(403, "MISSING_PERMISSION", text))
+    }
+
+    /// For everything a key with limits must leave alone, because nobody counts or approves it there.
+    pub fn is_free(&self) -> Result<(), ApiError> {
+        if self.bound.is_none() {
+            return Ok(());
+        }
+        let text = "This API key has limits, so it can send messages and nothing else. Use another key for this.";
+        Err(ApiError::new(403, "KEY_HAS_LIMITS", text))
+    }
+
+    pub fn may_run(&self, op: &Op) -> Result<(), ApiError> {
+        self.may(op.scope)?;
+        if op.scope == Scope::Send && !op.keeps_limits { self.is_free() } else { Ok(()) }
     }
 
     pub fn may_use(&self, device: &str) -> Result<(), ApiError> {
@@ -143,6 +160,8 @@ pub struct Op {
     pub is_file: bool,
     /// Offered to language models. One tool must not repeat what others do better.
     pub is_tool: bool,
+    /// A key with limits may use it, because it sends through `Core::send_by`.
+    pub keeps_limits: bool,
     run: Run,
 }
 
@@ -159,6 +178,11 @@ impl Op {
 
     pub fn not_a_tool(mut self) -> Self {
         self.is_tool = false;
+        self
+    }
+
+    pub fn keeps_limits(mut self) -> Self {
+        self.keeps_limits = true;
         self
     }
 
@@ -215,6 +239,7 @@ where
         output: |g| g.subschema_for::<O>(),
         is_file: false,
         is_tool: true,
+        keeps_limits: false,
         run,
     }
 }
@@ -270,7 +295,7 @@ impl Registry {
         idempotency_key: Option<String>,
         mut input: Map<String, Value>,
     ) -> Result<Value, ApiError> {
-        caller.may(op.scope)?;
+        caller.may_run(op)?;
         let mut device = String::new();
         if op.takes_device() {
             let named = input.remove("device").and_then(|v| v.as_str().map(str::to_owned));

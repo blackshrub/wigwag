@@ -1,8 +1,8 @@
 //! Messages on disk and the queue that brings them to WhatsApp.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Weak;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -19,6 +19,7 @@ use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, Line, STATUS, Settings, address, now};
 use crate::engine::{Link, Outgoing, Quote, SendFailure};
 use crate::health::Counts;
+use crate::limits::{self, Bound, WAITS};
 use crate::ops::types::{Address, Media, Origin};
 use crate::ops::whatsapp::ChannelRaw;
 use crate::{convert, people, preview, rules, webhook};
@@ -211,7 +212,12 @@ fn address_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>
 
 impl Core {
     /// Puts a message on disk and returns. The device's worker takes it from there.
-    pub async fn send(&self, mut new: NewMessage) -> Result<Message, ApiError> {
+    pub async fn send(&self, new: NewMessage) -> Result<Message, ApiError> {
+        self.send_by(None, new).await
+    }
+
+    /// The same for a caller, within the limits of its key.
+    pub async fn send_by(&self, by: Option<Arc<Bound>>, mut new: NewMessage) -> Result<Message, ApiError> {
         let line = self.line(&new.device)?;
         let chat = address(&new.chat)?;
         new.content.check()?;
@@ -233,6 +239,9 @@ impl Core {
             && let Some(earlier) = self.sent_before(&new.device, key, &asked)?
         {
             return Ok(earlier);
+        }
+        if let Some(by) = &by {
+            by.allows(&chat, new.send_at.unwrap_or_else(now))?;
         }
         if chat == STATUS && new.extras.audience.is_empty() {
             new.extras.audience = self.audience(&new.device).await?;
@@ -264,20 +273,31 @@ impl Core {
         let parts: Vec<String> = rows[1..].iter().map(|r| r.id.clone()).collect();
         let metadata = new.metadata.as_ref().map(json_text).transpose()?;
         let (device, key, asked_) = (new.device.clone(), new.idempotency_key.clone(), asked.clone());
-        let mut saved = self
+        let (bound, hooks) = (by.clone(), self.webhooks.clone());
+        let saved = self
             .store
             .write(move |c| {
                 if let Some(key) = &new.idempotency_key {
                     let sql = format!("SELECT {MESSAGE} FROM messages WHERE device_id = ?1 AND idempotency_key = ?2");
                     let earlier = c.prepare_cached(&sql)?.query_row([&new.device, key], message).optional()?;
                     if let Some(earlier) = earlier {
-                        return Ok(earlier);
+                        return Ok(Some(earlier));
                     }
                 }
+                let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+                if let Some(by) = &bound
+                    && !by.count(c, &new.device, &ids)?
+                {
+                    return Ok(None);
+                }
+                let not_before = bound.as_ref().map_or(new.send_at.unwrap_or(0), |by| by.not_before(new.send_at));
+                let asks = bound.as_ref().filter(|by| by.limits.approval);
+                let why = asks.map(|_| "A person has to approve this message first.");
                 let sql = format!(
                     "INSERT INTO messages (id, device_id, chat, from_me, kind, body, content, extras, reply_to, state,
-                        idempotency_key, request_hash, metadata, send_at, not_before, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, coalesce(?12, 0), ?13, ?13)
+                        idempotency_key, request_hash, metadata, send_at, not_before, created_at, updated_at,
+                        error_code, error)
+                     VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?14, ?13, ?13, ?15, ?16)
                      RETURNING {MESSAGE}"
                 );
                 let mut saved = None;
@@ -297,15 +317,25 @@ impl Core {
                             is_first.then_some(&asked_),
                             metadata,
                             new.send_at,
-                            now()
+                            now(),
+                            not_before,
+                            why.map(|_| WAITS),
+                            why
                         ],
                         message,
                     )?;
                     saved.get_or_insert(one);
                 }
-                saved.ok_or(rusqlite::Error::QueryReturnedNoRows)
+                let saved = saved.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+                if let Some(by) = asks {
+                    limits::ask(c, &hooks, by, &saved)?;
+                }
+                Ok(Some(saved))
             })
             .await?;
+        let Some(mut saved) = saved else {
+            return Err(by.map_or_else(reused, |by| by.full()));
+        };
         if saved.id == first {
             saved.parts = parts;
         } else if let Some(key) = key {

@@ -12,6 +12,7 @@ use crate::access::{Key, NewKey};
 use crate::content::{self, Content, Extras, SendAny};
 use crate::core::{ApiError, Device, Login, Message, NewDevice, NewMessage, STATUS, now};
 use crate::engine::Change;
+use crate::limits::Limits;
 use crate::outbox::Which;
 use crate::webhook::Wish;
 
@@ -162,6 +163,16 @@ struct CreateKey {
     devices: Vec<String>,
     /// Unix time in seconds. The key never expires when left out.
     expires_at: Option<i64>,
+    /// For a script or an AI agent: whom it may write to, how much, when, and whether a person approves each message.
+    limits: Option<Limits>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Refusal {
+    id: String,
+    /// For whoever wrote it. The answer of the API and the webhook carry it.
+    reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -371,7 +382,7 @@ fn devices() -> Vec<Op> {
 }
 
 async fn deliver(cx: &Context, new: NewMessage, wait: u64) -> Result<Message, ApiError> {
-    let sent = cx.core.send(new).await?;
+    let sent = cx.core.send_by(cx.caller.bound.clone(), new).await?;
     if wait == 0 {
         return Ok(sent);
     }
@@ -388,6 +399,7 @@ fn sending() -> Vec<Op> {
                 let (new, wait) = i.split(cx.device.clone(), cx.idempotency_key.clone());
                 deliver(&cx, new, wait).await
             })
+            .keeps_limits()
             .status(202)
         };
     }
@@ -409,8 +421,36 @@ fn messages() -> Vec<Op> {
                 deliver(&cx, new, wait).await
             },
         )
+        .keeps_limits()
         .status(202)
         .not_a_tool(),
+        op(
+            "messages.waiting",
+            Get,
+            "/approvals",
+            Manage,
+            "List the messages that wait until a person approves them, the oldest first.",
+            |cx, _: Nothing| async move {
+                let all = cx.core.devices().await?.into_iter().map(|d| d.id);
+                cx.core.waiting(all.filter(|id| cx.caller.may_use(id).is_ok()).collect()).await
+            },
+        ),
+        op(
+            "messages.approve",
+            Post,
+            "/devices/{device}/messages/{id}/approve",
+            Manage,
+            "Send a message that waits for a person.",
+            |cx, i: OneMessage| async move { cx.core.approve(&cx.device, &i.id).await },
+        ),
+        op(
+            "messages.refuse",
+            Post,
+            "/devices/{device}/messages/{id}/refuse",
+            Manage,
+            "End a message that waits for a person, so that it is never sent.",
+            |cx, i: Refusal| async move { cx.core.refuse(&cx.device, &i.id, i.reason).await },
+        ),
         op(
             "messages.cancel",
             Post,
@@ -427,6 +467,7 @@ fn messages() -> Vec<Op> {
             "Forward a message with its files to another chat.",
             |cx, i: Forward| async move { forward(&cx, i).await },
         )
+        .keeps_limits()
         .status(202),
         op(
             "messages.file",
@@ -658,7 +699,7 @@ fn files_and_keys() -> Vec<Op> {
                 Ok(Stored { id: i.file.id.unwrap_or_default(), mime: i.file.mime.unwrap_or_default(), size })
             },
         )
-        .status(201),
+        .keeps_limits().status(201),
         op("media.get", Get, "/media/{id}", Read, "Download a stored file.", |cx, i: OneFile| async move {
             let media = Media { id: Some(i.id), ..Media::default() };
             described(&cx, media).await
@@ -697,8 +738,15 @@ fn files_and_keys() -> Vec<Op> {
                     cx.caller.may_use(device)?;
                 }
                 let id = format!("key_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-                let CreateKey { name, permissions, devices, expires_at } = i;
-                let key = Key { id, name, permissions, devices, created_at: now(), expires_at };
+                let CreateKey { name, permissions, devices, expires_at, mut limits } = i;
+                if let Some(limits) = &mut limits {
+                    limits.check()?;
+                    if permissions.iter().any(|p| !matches!(p, Scope::Read | Scope::Send)) {
+                        let text = "limits: such a key can only read and send. Other permissions would lead around the limits.";
+                        return Err(ApiError::new(400, "VALIDATION_ERROR", text));
+                    }
+                }
+                let key = Key { id, name, permissions, devices, created_at: now(), expires_at, limits };
                 cx.core.access.create(&cx.core.store, key).await as Result<NewKey, _>
             },
         )

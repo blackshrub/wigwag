@@ -6,7 +6,8 @@ use std::sync::Arc;
 use crate::common::Api;
 use serde_json::{Value, json};
 
-const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+pub const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 #[tokio::test]
 async fn every_operation_answers() {
@@ -228,6 +229,7 @@ async fn every_operation_answers() {
     let key = api.call("keys.create", json!({ "name": "Bot", "permissions": ["read"] })).await;
     assert_eq!(api.call("keys.list", json!({})).await[0]["name"], "Bot");
     api.call("keys.revoke", json!({ "id": key["id"] })).await;
+    crate::limits::every_operation(&mut api).await;
     crate::automation::every_operation(&mut api).await;
     crate::people::connection(&mut api).await;
     api.call("devices.logout", json!({})).await;

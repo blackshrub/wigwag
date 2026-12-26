@@ -137,6 +137,7 @@ fn call_socket(
     let caller = core.access.caller(headers);
     if let Some(caller) = &caller {
         caller.may(Scope::Send)?;
+        caller.is_free()?;
         caller.may_use(device)?;
     }
     let trusted = caller.is_some();

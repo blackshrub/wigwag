@@ -49,8 +49,8 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 
 ## AI agents that can be trusted
 
-- [ ] A person approves what an agent wants to send
-- [ ] Limits per key: chats, messages a day, hours
+- [x] A person approves what an agent wants to send
+- [x] Limits per key: chats, messages a day, hours
 - [ ] Events over MCP, small answers
 - [ ] Voice notes as text, made on your own server, so agents and search can use them
 - [ ] A mark on messages written by another robot, so two of them do not answer each other

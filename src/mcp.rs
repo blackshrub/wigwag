@@ -153,7 +153,7 @@ async fn result(
             let areas: Option<Vec<&str>> = choice.areas.as_deref().map(|a| a.split(',').map(str::trim).collect());
             let shown = registry.ops().iter().filter(|op| {
                 op.is_tool
-                    && caller.may(op.scope).is_ok()
+                    && caller.may_run(op).is_ok()
                     && areas.as_ref().is_none_or(|areas| areas.contains(&op.area()))
             });
             let mut list = json!({ "tools": shown.map(tool).collect::<Vec<_>>() });

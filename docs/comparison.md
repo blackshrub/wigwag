@@ -67,7 +67,7 @@ Repeat it with [`bench/gateways/field.mjs`](../bench/gateways/field.mjs). Every 
 | Failed webhook | tries for hours, on disk | tries again, on disk | 10 tries, in memory | 15 tries, in memory | 5 tries, in memory | 2 tries, then a file or queue | 3 tries, in memory | 5 tries, in memory | list of failures on disk |
 | Signed webhooks | yes | yes | JWT in a header | yes | yes | yes | no | no | yes |
 | Live events | WebSocket and HTTP, continue after any event | WebSocket | WebSocket | WebSocket | WebSocket | no | WebSocket | WebSocket | HTTP |
-| Tools for AI agents (MCP) | 240 | yes | no | yes | yes, with OAuth | no | no | no | no |
+| Tools for AI agents (MCP) | 243 | yes | no | yes | yes, with OAuth | no | no | no | no |
 | API keys limited to devices | yes, also by kind of work and time | yes, also by chat, address and time | one per device | yes | for MCP | one per device | one per device | one per device | one per device |
 | Voice and video calls | yes | no | rings only | no | yes | no | no | no | yes |
 | Blasts with a result for each person | yes | bulk send | no | no | yes | no | no | no | yes |

@@ -243,7 +243,7 @@ async fn post(
         send_at,
         metadata: None,
     };
-    let sent = cx.core.send(new).await?;
+    let sent = cx.core.send_by(cx.caller.bound.clone(), new).await?;
     if wait == 0 {
         return Ok(sent);
     }
@@ -420,6 +420,7 @@ pub fn ops() -> Vec<Op> {
                 post(cx, content, extras, i.send_at, i.wait_seconds).await
             },
         )
+        .keeps_limits()
         .status(202),
         op(
             "status.post_image",
@@ -433,6 +434,7 @@ pub fn ops() -> Vec<Op> {
                 post(cx, content, extras, i.send_at, i.wait_seconds).await
             },
         )
+        .keeps_limits()
         .status(202),
         op(
             "status.post_video",
@@ -446,6 +448,7 @@ pub fn ops() -> Vec<Op> {
                 post(cx, content, extras, i.send_at, i.wait_seconds).await
             },
         )
+        .keeps_limits()
         .status(202),
         op(
             "status.post_voice",
@@ -459,6 +462,7 @@ pub fn ops() -> Vec<Op> {
                 post(cx, content, extras, i.send_at, i.wait_seconds).await
             },
         )
+        .keeps_limits()
         .status(202),
         op(
             "status.list",

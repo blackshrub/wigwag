@@ -1,7 +1,7 @@
 //! Who may use the API: the owner's secrets from the configuration, and API keys with permissions and devices.
 
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use axum::http::{HeaderMap, header};
 use base64::Engine as _;
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::core::{ApiError, now};
+use crate::limits::{self, Bound, Limits};
 use crate::ops::{Caller, Scope};
 use crate::store::Store;
 
@@ -35,6 +36,8 @@ pub struct Key {
     pub devices: Vec<String>,
     pub created_at: i64,
     pub expires_at: Option<i64>,
+    /// What it may send, for a key that may not send everything.
+    pub limits: Option<Limits>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -59,6 +62,7 @@ fn key(r: &rusqlite::Row) -> rusqlite::Result<(Hash, Key)> {
         devices: list(r.get(4)?),
         created_at: r.get(5)?,
         expires_at: r.get(6)?,
+        limits: None,
     };
     Ok((r.get(0)?, found))
 }
@@ -81,13 +85,26 @@ impl Access {
     async fn rows(store: &Store) -> anyhow::Result<Vec<(Hash, Key)>> {
         store
             .read(|c| {
-                c.prepare(&format!("SELECT {KEY} FROM keys ORDER BY created_at, id"))?.query_map([], key)?.collect()
+                let mut found: Vec<(Hash, Key)> = c
+                    .prepare(&format!("SELECT {KEY} FROM keys ORDER BY created_at, id"))?
+                    .query_map([], key)?
+                    .collect::<rusqlite::Result<_>>()?;
+                for (_, key) in &mut found {
+                    key.limits = limits::of(c, &key.id)?;
+                }
+                Ok(found)
             })
             .await
     }
 
     fn learn(&self, hash: Hash, key: &Key) {
-        let caller = Caller { name: key.name.clone(), scopes: key.permissions.clone(), devices: key.devices.clone() };
+        let bound = |limits| Arc::new(Bound { key: key.id.clone(), name: key.name.clone(), limits });
+        let caller = Caller {
+            name: key.name.clone(),
+            scopes: key.permissions.clone(),
+            devices: key.devices.clone(),
+            bound: key.limits.clone().map(bound),
+        };
         let known = Known { id: Some(key.id.clone()), caller, expires_at: key.expires_at };
         self.0.write().unwrap().insert(hash, known);
     }
@@ -137,7 +154,12 @@ impl Access {
                         row.created_at,
                         row.expires_at,
                     ],
-                )
+                )?;
+                if let Some(limits) = &row.limits {
+                    let sql = "INSERT INTO key_limits (key_id, limits) VALUES (?1, ?2)";
+                    c.execute(sql, params![row.id, list(serde_json::to_string(limits))])?;
+                }
+                Ok(())
             })
             .await?;
         self.learn(hash, &new);

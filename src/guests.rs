@@ -55,6 +55,7 @@ impl Core {
             devices: vec![device.clone()],
             created_at: now(),
             expires_at: Some(expires_at),
+            limits: None,
         };
         let key = self.access.create(&self.store, key).await?.secret;
         let people = PEOPLE.iter().map(|(phone, _, about)| Person { phone, about }).collect();
