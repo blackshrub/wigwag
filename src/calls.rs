@@ -89,6 +89,9 @@ impl Core {
                     ("offer", _) if news.missed => "missed",
                     ("offer", _) => "ringing",
                     ("accept", _) => "answered",
+                    // Somebody took it, or declined it, on the phone itself.
+                    _ if news.reason.as_deref() == Some("accepted_elsewhere") => "answered",
+                    _ if news.reason.as_deref() == Some("rejected_elsewhere") => "declined",
                     _ if news.missed => "missed",
                     _ => "ended",
                 };
@@ -109,9 +112,12 @@ impl Core {
                     row, news.id, news.from, news.creator, news.group, news.video, state, decline, news.reason,
                     news.platform, news.version, news.at, over
                 ])?;
+                let sql = "SELECT state, video FROM calls WHERE device_id = ?1 AND id = ?2";
+                let (state, video): (String, bool) =
+                    c.prepare_cached(sql)?.query_row([&row, &news.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 let mut payload = json!({
                     "call_id": news.id, "from": news.from, "sender_display_name": name,
-                    "timestamp": webhook::rfc3339(news.at),
+                    "timestamp": webhook::rfc3339(news.at), "state": state, "video": video,
                 });
                 let event = match news.step {
                     "offer" => "call.offer",
@@ -121,7 +127,6 @@ impl Core {
                 };
                 if event == "call.offer" {
                     payload["auto_rejected"] = decline.into();
-                    payload["video"] = news.video.into();
                 } else {
                     payload["by"] = news.by.into();
                 }

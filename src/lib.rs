@@ -29,6 +29,7 @@ pub mod mcp;
 pub mod media;
 pub mod mirror;
 pub mod moves;
+pub mod numbers;
 pub mod ops;
 pub mod outbox;
 pub mod people;

@@ -6,8 +6,9 @@ use serde_json::{Value, json};
 use super::client::{Chatwoot, File, LARGEST_FILE, Trouble};
 use super::{SOURCE, Wish, words};
 use crate::content::Content;
-use crate::core::{ApiError, Core};
-use crate::ops::types::Media;
+use crate::core::{ApiError, Core, STATUS};
+use crate::ops::types::{Address, Media, Origin};
+use crate::ops::whatsapp::{ContactPicture, GroupPicture};
 
 /// How often a file is asked for before the message goes without it.
 const FILE_TRIES: i64 = 3;
@@ -21,6 +22,10 @@ pub(super) struct Told {
     pub writer: Option<String>,
     pub content: Content,
     pub reply_to: Option<String>,
+    /// The ad it came from, and whether it was passed on.
+    pub origin: Option<Origin>,
+    /// Written on the phone of this number.
+    pub by_hand: bool,
     /// When it is not new.
     pub at: Option<i64>,
     pub with_file: bool,
@@ -38,6 +43,14 @@ impl From<anyhow::Error> for Trouble {
     fn from(e: anyhow::Error) -> Self {
         ApiError::from(e).into()
     }
+}
+
+/// How long a picture may take before the message goes on without it.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Name of the row that remembers a contact which has only a number for a name.
+fn nameless(chat: &str) -> String {
+    format!("nameless:{chat}")
 }
 
 /// The words that stand in for a file which cannot come along.
@@ -78,6 +91,8 @@ impl Core {
                     writer: chat.ends_with("@g.us").then(who),
                     content,
                     reply_to: payload["replied_to_id"].as_str().map(str::to_owned),
+                    origin: self.message(device, text("id")).await.ok().and_then(|m| m.origin),
+                    by_hand: payload["is_from_me"] == true,
                     at: None,
                     with_file: true,
                 };
@@ -88,7 +103,18 @@ impl Core {
                 let Ok(m) = self.message(device, text("id")).await else { return Ok(()) };
                 let Some(content) = m.content else { return Ok(()) };
                 let (id, chat, reply_to) = (m.id, m.chat, m.reply_to);
-                let told = Told { id, chat, from_me: true, writer: None, content, reply_to, at: None, with_file: true };
+                let told = Told {
+                    id,
+                    chat,
+                    from_me: true,
+                    writer: None,
+                    content,
+                    reply_to,
+                    origin: None,
+                    by_hand: false,
+                    at: None,
+                    with_file: true,
+                };
                 self.carry(there, device, &told, attempts).await.map(drop)
             }
             "message.edited" => {
@@ -113,6 +139,42 @@ impl Core {
             "message.poll_vote" => {
                 let words = words::to_markdown(text("body"));
                 self.remark(there, device, chat, text("poll_message_id"), words, payload, false).await
+            }
+            "message.pinned" => {
+                let did = if payload["pinned"] == true { "pinned" } else { "unpinned" };
+                let words = format!("{} {did} this message.", words::plain(&who()));
+                self.remark(there, device, chat, text("pinned_message_id"), words, payload, true).await
+            }
+            "call.offer" | "call.terminate" => {
+                let video = if payload["video"] == true { "video " } else { "" };
+                let words = match text("state") {
+                    "declined" if payload["auto_rejected"] == true => {
+                        format!("A {video}call came in. It was declined, because this number takes no calls.")
+                    }
+                    "missed" => format!("A {video}call was missed."),
+                    _ => return Ok(()),
+                };
+                let id = format!("call:{}", text("call_id"));
+                if !payload["group_jid"].is_null() || self.there(device, &id).await?.is_some() {
+                    return Ok(());
+                }
+                let source = format!("{SOURCE}{id}");
+                let line =
+                    json!({ "content": words, "message_type": "incoming", "private": false, "source_id": source });
+                let place = self.deposit(there, device, text("from"), &line, None, attempts > 0).await?;
+                Ok(self.link_with_chatwoot(device, &id, place).await?)
+            }
+            "contact.picture" => self.new_picture(there, device, text("id"), payload["removed"] == true).await,
+            "group.info" => {
+                let changes = payload["changes"].as_array();
+                let has = |what: &str| changes.is_some_and(|all| all.iter().any(|c| c == what));
+                if has("picture") {
+                    self.new_picture(there, device, chat, payload["removed"] == true).await
+                } else if has("name") && self.in_chatwoot(device, chat).await? {
+                    there.find_contact(chat, text("name")).await.map(drop)
+                } else {
+                    Ok(())
+                }
             }
             "message.ack" => {
                 let status = if text("receipt_type") == "read" { "read" } else { "delivered" };
@@ -280,20 +342,37 @@ impl Core {
                 }
             }
         }
-        if let Some(writer) = &told.writer {
-            words = format!("**{}**\n{words}", words::plain(writer)).trim_end().to_owned();
+        let quoted = match &told.reply_to {
+            Some(id) => self.there(device, id).await?.map(|(message, _)| message),
+            None => None,
+        };
+        let mut above = Vec::new();
+        above.extend(told.writer.as_ref().map(|w| format!("**{}**", words::plain(w))));
+        above.extend(told.origin.as_ref().filter(|o| o.forwarded).map(|_| "_Forwarded_".to_owned()));
+        above.extend(told.origin.as_ref().and_then(words::ad));
+        // Chatwoot shows an answer under the message it quotes, but only when it has that message.
+        if let Some(id) = told.reply_to.as_ref().filter(|_| quoted.is_none()) {
+            let old = self.message(device, id).await.ok();
+            let status = old.as_ref().is_some_and(|m| m.chat == STATUS);
+            let old = old.and_then(|m| m.content).map(|c| words::brief(&c));
+            let old = old.or_else(|| told.origin.as_ref()?.quoted_body.as_deref().map(words::to_markdown));
+            above.extend(old.map(|text| words::quote(&text, status)));
         }
+        if !above.is_empty() {
+            words = format!("{}\n{words}", above.join("\n")).trim_end().to_owned();
+        }
+        let note = told.by_hand && there.wish.phone_as_note;
         let mut message = json!({
-            "content": words, "message_type": if told.from_me { "outgoing" } else { "incoming" }, "private": false,
+            "content": words, "message_type": if told.from_me { "outgoing" } else { "incoming" }, "private": note,
             "source_id": format!("{SOURCE}{}", told.id),
         });
         if let Some(at) = told.at {
             message["external_created_at"] = at.into();
         }
-        if let Some(quoted) = &told.reply_to {
-            message["content_attributes"] = match self.there(device, quoted).await? {
-                Some((message, _)) => json!({ "in_reply_to": message }),
-                None => json!({ "in_reply_to_external_id": format!("{SOURCE}{quoted}") }),
+        if let Some(id) = &told.reply_to {
+            message["content_attributes"] = match quoted {
+                Some(message) => json!({ "in_reply_to": message }),
+                None => json!({ "in_reply_to_external_id": format!("{SOURCE}{id}") }),
             };
         }
         let mime = file.as_ref().and_then(|m| m.mime.clone()).unwrap_or_else(|| "application/octet-stream".into());
@@ -317,11 +396,25 @@ impl Core {
         file: Option<File<'_>>,
         again: bool,
     ) -> Result<(i64, i64), Trouble> {
-        let (row, wanted) = (device.to_owned(), chat.to_owned());
-        let sql = "SELECT conversation FROM chatwoot_chats WHERE device_id = ?1 AND chat = ?2";
-        let kept: Option<i64> =
-            self.store.read(move |c| c.prepare_cached(sql)?.query_row([row, wanted], |r| r.get(0)).optional()).await?;
-        if let Some(conversation) = kept {
+        let (row, wanted, mark) = (device.to_owned(), chat.to_owned(), nameless(chat));
+        // Somebody whose number was hidden at first goes on in the same conversation.
+        let sql = "SELECT conversation, chat, EXISTS (SELECT 1 FROM chatwoot_messages WHERE device_id = ?1 AND id = ?3)
+            FROM chatwoot_chats WHERE device_id = ?1
+                AND (chat = ?2 OR chat = (SELECT lid FROM people WHERE device_id = ?1 AND id = ?2))
+            ORDER BY chat <> ?2 LIMIT 1";
+        let kept: Option<(i64, String, bool)> = self
+            .store
+            .read(move |c| {
+                let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+                c.prepare_cached(sql)?.query_row([row, wanted, mark], read).optional()
+            })
+            .await?;
+        if let Some((conversation, before, nameless)) = kept {
+            if (before != chat || nameless)
+                && let Err(e) = self.now_known(there, device, &before, chat).await
+            {
+                tracing::warn!(device, error = e.text, "could not tell Chatwoot the name or number of a contact");
+            }
             let over = there.wish.new_conversation
                 && message["message_type"] == "incoming"
                 && there.is_resolved(conversation).await.or_else(|e| if e.is(404) { Ok(true) } else { Err(e) })?;
@@ -334,11 +427,29 @@ impl Core {
             }
         }
         let name = self.chat_name(device, chat).await?;
-        let contact = there.contact(chat, &name).await?;
+        // Hundreds of pictures at once are too many questions for WhatsApp, so messages from before bring none.
+        let live = message["external_created_at"].is_null();
+        let contact = match there.find_contact(chat, &name).await? {
+            Some(found) => {
+                if live && !found.pictured {
+                    self.give_picture(there, device, chat, found.id).await;
+                }
+                found.id
+            }
+            None => {
+                let picture = if live { self.picture_of(device, chat).await } else { None };
+                there.make_contact(chat, &name, picture.as_deref()).await?
+            }
+        };
         let conversation = there.conversation(contact, chat).await?;
+        let bare = (name == crate::people::number(chat)).then(|| nameless(chat));
         let (row, chat) = (device.to_owned(), chat.to_owned());
         self.store
             .write(move |c| {
+                if let Some(mark) = bare {
+                    c.prepare_cached("INSERT OR REPLACE INTO chatwoot_messages VALUES (?1, ?2, 0, ?3)")?
+                        .execute(params![row, mark, conversation])?;
+                }
                 c.prepare_cached("INSERT OR REPLACE INTO chatwoot_chats VALUES (?1, ?2, ?3)")?.execute(params![
                     row,
                     chat,
@@ -347,6 +458,81 @@ impl Core {
             })
             .await?;
         Ok((self.post_once(there, conversation, message, file.as_ref(), again).await?, conversation))
+    }
+
+    /// A contact that had only a number gets its name, and one that had only a hidden id gets its number.
+    async fn now_known(&self, there: &Chatwoot<'_>, device: &str, before: &str, chat: &str) -> Answer {
+        let name = self.chat_name(device, chat).await?;
+        if before == chat && name == crate::people::number(chat) {
+            return Ok(());
+        }
+        if let Some(found) = there.find_contact(before, &name).await?
+            && before != chat
+        {
+            let phone = json!({ "phone_number": format!("+{}", crate::people::number(chat).trim_start_matches('+')) });
+            match there.change_contact(found.id, phone).await {
+                // Another contact has the number already.
+                Err(e) if e.is(422) => {}
+                other => other?,
+            }
+        }
+        let (row, mark, before, chat) = (device.to_owned(), nameless(chat), before.to_owned(), chat.to_owned());
+        self.store
+            .write(move |c| {
+                c.execute("DELETE FROM chatwoot_messages WHERE device_id = ?1 AND id = ?2", params![row, mark])?;
+                let sql = "UPDATE OR REPLACE chatwoot_chats SET chat = ?3 WHERE device_id = ?1 AND chat = ?2";
+                c.execute(sql, params![row, before, chat])
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn in_chatwoot(&self, device: &str, chat: &str) -> Result<bool, ApiError> {
+        let (row, wanted) = (device.to_owned(), chat.to_owned());
+        let sql = "SELECT EXISTS (SELECT 1 FROM chatwoot_chats WHERE device_id = ?1 AND chat = ?2)";
+        Ok(self.store.read(move |c| c.prepare_cached(sql)?.query_row([row, wanted], |r| r.get(0))).await?)
+    }
+
+    /// Where WhatsApp keeps the picture of a chat. Chatwoot fetches it from there itself.
+    async fn picture_of(&self, device: &str, chat: &str) -> Option<String> {
+        if !self.is_online(device) {
+            return None;
+        }
+        let place = Address(chat.into());
+        let ask = async {
+            if chat.ends_with("@g.us") {
+                self.act(device, GroupPicture { group: place, small: false, community: false }).await
+            } else {
+                self.act(device, ContactPicture { contact: place, small: false }).await
+            }
+        };
+        tokio::time::timeout(PATIENCE, ask).await.ok()?.ok()?.url
+    }
+
+    /// A message never waits for a picture, and never fails for one.
+    async fn give_picture(&self, there: &Chatwoot<'_>, device: &str, chat: &str, contact: i64) {
+        if let Some(url) = self.picture_of(device, chat).await
+            && let Err(e) = there.change_contact(contact, json!({ "avatar_url": url })).await
+        {
+            tracing::warn!(device, error = e.text, "could not give Chatwoot the picture of a contact");
+        }
+    }
+
+    async fn new_picture(&self, there: &Chatwoot<'_>, device: &str, chat: &str, removed: bool) -> Answer {
+        if !self.in_chatwoot(device, chat).await? {
+            return Ok(());
+        }
+        match there.find_contact(chat, "").await? {
+            Some(found) if removed => match there.drop_picture(found.id).await {
+                Err(e) if e.is(404) => Ok(()),
+                other => other,
+            },
+            Some(found) => {
+                self.give_picture(there, device, chat, found.id).await;
+                Ok(())
+            }
+            None => Ok(()),
+        }
     }
 
     async fn post_once(

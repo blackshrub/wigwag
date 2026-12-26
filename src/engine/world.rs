@@ -21,7 +21,7 @@ pub struct World {
     channels: BTreeMap<String, Channel>,
     labels: BTreeMap<String, Label>,
     blocked: BTreeMap<String, u64>,
-    pictures: BTreeMap<String, String>,
+    pub pictures: BTreeMap<String, String>,
     privacy: Privacy,
     business: Business,
     /// The calls this number declined.
@@ -294,14 +294,21 @@ impl World {
             }
 
             A::ContactCheck(a) => {
-                let one = |p: Address| Checked {
-                    on_whatsapp: !p.0.split('@').next().is_some_and(|n| n.ends_with("404")),
-                    phone: Some(p.0.clone()),
-                    id: p.0,
-                    lid: None,
-                    is_business: false,
-                    business_name: None,
-                    username: None,
+                let one = |p: Address| {
+                    let digits = p.0.split('@').next().unwrap_or_default();
+                    // Of the numbers with two forms, those that end in 31 are known by the short one.
+                    let other =
+                        crate::numbers::other_form(digits).filter(|n| digits.ends_with("31") && n.len() < digits.len());
+                    let id = other.map_or(p.0.clone(), |n| format!("{n}@s.whatsapp.net"));
+                    Checked {
+                        on_whatsapp: !digits.ends_with("404"),
+                        phone: Some(id.clone()),
+                        id,
+                        lid: None,
+                        is_business: false,
+                        business_name: None,
+                        username: None,
+                    }
                 };
                 return answer(a.phones.into_iter().map(one).collect::<Vec<_>>());
             }

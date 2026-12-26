@@ -95,11 +95,14 @@ fn new_message(c: &Connection, device: &str, m: &Inbound) -> rusqlite::Result<Op
         return Ok(None);
     }
     if !m.from_me && !m.name.is_empty() && !m.sender.is_empty() {
+        // The hidden id too, because the same person may write under either of them.
+        let lid = m.sender_lid.as_ref().filter(|lid| **lid != m.sender);
         c.prepare_cached(
-            "INSERT INTO people (device_id, id, own_name, updated_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT DO UPDATE SET own_name = ?3, updated_at = ?4 WHERE own_name IS NOT ?3",
+            "INSERT INTO people (device_id, id, own_name, updated_at, lid) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT DO UPDATE SET own_name = ?3, updated_at = ?4, lid = coalesce(?5, lid)
+                WHERE own_name IS NOT ?3 OR lid IS NOT coalesce(?5, lid)",
         )?
-        .execute(params![device, m.sender, m.name, m.at])?;
+        .execute(params![device, m.sender, m.name, m.at, lid])?;
     }
     let sql = "SELECT NOT EXISTS (SELECT 1 FROM chats WHERE device_id = ?1 AND chat = ?2 AND last_at IS NOT NULL)";
     let first: bool = c.prepare_cached(sql)?.query_row([device, &m.chat], |r| r.get(0))?;
@@ -233,6 +236,26 @@ fn changed(
             let more = json!({ "revoked_message_id": target, "revoked_from_me": from_me, "revoked_chat": m.chat });
             tell("message.revoked", target, more)
         }
+        // Told already. Whoever asks for the file from now on gets the better one.
+        Change::Finer { target, content } => {
+            if !wrote(&author(target)?) {
+                return Ok(None);
+            }
+            let sql = "SELECT body FROM messages WHERE device_id = ?1 AND id = ?2 AND chat = ?3";
+            let caption: Option<String> = c.prepare_cached(sql)?.query_row([device, target, &m.chat], |r| r.get(0))?;
+            let mut finer = Content::clone(content);
+            if let Some(caption) = caption {
+                finer.set_caption(&caption);
+            }
+            c.prepare_cached(
+                "UPDATE messages SET content = ?4, raw = ?5 WHERE device_id = ?1 AND id = ?2 AND chat = ?3 AND deleted_at IS NULL",
+            )?
+            .execute(params![device, target, m.chat, text_of(&finer), m.raw])?;
+            None
+        }
+        Change::Pin { target, on } => {
+            tell("message.pinned", target, json!({ "pinned_message_id": target, "pinned": on }))
+        }
         Change::Vote { target, .. } | Change::Answer { target, .. } => {
             c.prepare_cached(
                 "INSERT OR REPLACE INTO votes (device_id, message, voter, options, at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -302,8 +325,14 @@ fn store_one(
     votes: &[String],
     settings: &DeviceSettings,
 ) -> rusqlite::Result<Option<Told>> {
+    let is_here = |id: &str| {
+        c.prepare_cached("SELECT EXISTS (SELECT 1 FROM messages WHERE device_id = ?1 AND id = ?2 AND chat = ?3)")?
+            .query_row([device, id, &m.chat], |r| r.get::<_, bool>(0))
+    };
     let told = match &m.change {
         None => new_message(c, device, m)?,
+        // The first copy never came, so this one stands for itself.
+        Some(Change::Finer { target, .. }) if !is_here(target)? => new_message(c, device, m)?,
         Some(change) => changed(c, device, m, change, votes)?,
     };
     if let Some((event, _, payload)) = &told {

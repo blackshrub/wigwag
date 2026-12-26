@@ -256,6 +256,16 @@ pub enum Change {
         sealed: Vec<u8>,
         nonce: Vec<u8>,
     },
+    /// The sharper copy of a picture or video, which comes right after the first one.
+    Finer {
+        target: String,
+        content: Box<Content>,
+    },
+    /// Somebody pinned a message for everybody in the chat, or took the pin off.
+    Pin {
+        target: String,
+        on: bool,
+    },
     /// Something between WhatsApp programs that people never see.
     Nothing,
 }

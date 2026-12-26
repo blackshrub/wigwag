@@ -6,7 +6,7 @@ mod history;
 mod to;
 mod words;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::{Mutex, RwLock};
@@ -95,6 +95,12 @@ pub struct Wish {
     pub keep_deleted: bool,
     /// Also show what your programs send over the API. Each person they write to gets a conversation.
     pub api_messages: bool,
+    /// Show what is written on the phone as a private note, and not as an answer.
+    pub phone_as_note: bool,
+    /// Leave a chat unread on WhatsApp when an agent answers it.
+    pub keep_unread: bool,
+    /// Send links without a preview.
+    pub no_previews: bool,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -134,6 +140,8 @@ pub struct Bridges {
     /// One message at a time per device, so that nobody becomes two contacts and no message arrives twice.
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     history: Mutex<HashMap<String, Progress>>,
+    /// Conversations whose agents know that WhatsApp is away.
+    told_away: Mutex<HashSet<(String, i64)>>,
 }
 
 /// A device from the environment, and the connection it has.
@@ -148,9 +156,14 @@ fn told(event: &str) -> bool {
             | "message.revoked"
             | "message.reaction"
             | "message.poll_vote"
+            | "message.pinned"
             | "message.ack"
             | "message.failed"
             | "message.refused"
+            | "call.offer"
+            | "call.terminate"
+            | "contact.picture"
+            | "group.info"
     )
 }
 
@@ -183,7 +196,22 @@ impl Bridges {
         if event == "message.sent" && (!wish.api_messages || payload["source"] == "chatwoot") {
             return None;
         }
-        wish.takes(payload["chat_id"].as_str().unwrap_or_default()).then_some(wish.url)
+        let chat = match event {
+            "contact.picture" => &payload["id"],
+            "call.offer" | "call.terminate" => &payload["from"],
+            _ => &payload["chat_id"],
+        };
+        wish.takes(chat.as_str().unwrap_or_default()).then_some(wish.url)
+    }
+
+    /// Where the chat of an event is in Chatwoot, for the programs that hear of it too.
+    pub fn place(&self, c: &Db, device: &str, payload: &Value) -> rusqlite::Result<Option<Value>> {
+        let (Some(wish), Some(chat)) = (self.wish(device), payload["chat_id"].as_str()) else { return Ok(None) };
+        let sql = "SELECT conversation FROM chatwoot_chats WHERE device_id = ?1 AND chat = ?2";
+        let found: Option<i64> = c.prepare_cached(sql)?.query_row([device, chat], |r| r.get(0)).optional()?;
+        Ok(found.map(|conversation| {
+            serde_json::json!({ "account_id": wish.account_id, "inbox_id": wish.inbox_id, "conversation_id": conversation })
+        }))
     }
 
     pub fn forget(&self, device: &str) {

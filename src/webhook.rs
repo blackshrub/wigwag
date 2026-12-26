@@ -241,6 +241,11 @@ pub fn address(
         c.prepare_cached("SELECT jid FROM devices WHERE id = ?1")?.query_row([device], |r| r.get(0)).optional()?;
     let Some(jid) = jid else { return Ok(0) };
     let mut body = json!({ "event": event, "device_id": device, "timestamp": rfc3339(at), "payload": payload });
+    if event.starts_with("message")
+        && let Some(place) = hooks.chatwoot.place(c, device, payload)?
+    {
+        body["payload"]["chatwoot"] = place;
+    }
     if let Some(jid) = jid {
         body["device_jid"] = jid.into();
     }

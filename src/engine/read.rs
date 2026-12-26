@@ -348,6 +348,30 @@ pub(super) fn change(whole: &wa::Message) -> Option<Change> {
             _ => Some(Change::Nothing),
         };
     }
+    if let Some(p) = m.pin_in_chat_message.as_option() {
+        let on = p.r#type == Some(part::pin_in_chat_message::Type::PIN_FOR_ALL);
+        return Some(Change::Pin { target: p.key.as_option()?.id.clone()?, on });
+    }
+    let link =
+        |m: &wa::Message| m.message_context_info.as_option().and_then(|c| c.message_association.clone().into_option());
+    if let Some(link) = link(whole).or_else(|| link(m)) {
+        use wa::message_association::AssociationType as Kind;
+        match link.association_type {
+            Some(Kind::HD_IMAGE_DUAL_UPLOAD | Kind::HD_VIDEO_DUAL_UPLOAD | Kind::ORIGINAL_IMAGE_DUAL_UPLOAD) => {
+                let target = link.parent_message_key.as_option()?.id.clone()?;
+                return Some(Change::Finer { target, content: Box::new(content(whole)) });
+            }
+            // The same video once more, in a form that fewer programs can play.
+            Some(
+                Kind::HEVC_VIDEO_DUAL_UPLOAD
+                | Kind::AV1_VIDEO_DUAL_UPLOAD
+                | Kind::STREAMED_HD_VIDEO_DUAL_UPLOAD
+                | Kind::STREAMED_HEVC_VIDEO_DUAL_UPLOAD
+                | Kind::ORIGINAL_VIDEO_DUAL_UPLOAD,
+            ) => return Some(Change::Nothing),
+            _ => {}
+        }
+    }
     if let Some(p) = m.poll_update_message.as_option() {
         let (key, vote) = (p.poll_creation_message_key.as_option()?, p.vote.as_option()?);
         return Some(Change::Vote {

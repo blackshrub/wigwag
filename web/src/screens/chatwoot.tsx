@@ -155,6 +155,18 @@ export const Chatwoot = (p: { device: string }) => {
                   on={!!c().api_messages}
                   set={(on) => save({ api_messages: on })}
                 />
+                <Switch
+                  label="Keep what you write on the phone as a private note"
+                  hint="Without this it stands in Chatwoot as an answer."
+                  on={!!c().phone_as_note}
+                  set={(on) => save({ phone_as_note: on })}
+                />
+                <Switch
+                  label="Mark the chat as read on WhatsApp when an agent answers"
+                  on={!c().keep_unread}
+                  set={(on) => save({ keep_unread: !on })}
+                />
+                <Switch label="Send links with a preview" on={!c().no_previews} set={(on) => save({ no_previews: !on })} />
               </Show>
               <Show when={past()?.state !== 'idle' && past()}>
                 {(h) => (

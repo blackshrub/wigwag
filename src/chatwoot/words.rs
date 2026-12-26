@@ -1,6 +1,7 @@
 //! The same words on both sides: WhatsApp's marks and Markdown, and a text for what Chatwoot has no picture of.
 
 use crate::content::Content;
+use crate::ops::types::Origin;
 
 /// Text that must stay as it is: code and links.
 fn literal(text: &str) -> usize {
@@ -119,6 +120,36 @@ pub fn from_markdown(text: &str) -> String {
     let text = text.replace('\u{1}', "*");
     let back = |c: char| u32::from(c).checked_sub(ASIDE).and_then(|n| u8::try_from(n).ok()).map_or(c, char::from);
     text.chars().map(back).collect()
+}
+
+/// The ad that brought a person here.
+pub fn ad(origin: &Origin) -> Option<String> {
+    let field =
+        |name: &str| origin.referral.get(name).and_then(serde_json::Value::as_str).filter(|t| !t.trim().is_empty());
+    let title = field("ad_title").or(field("ad_body")).map(to_markdown);
+    let link = field("source_url");
+    if title.is_none() && link.is_none() {
+        return None;
+    }
+    let parts = [title.as_deref(), link].into_iter().flatten().collect::<Vec<_>>();
+    Some(format!("**Came through an ad:** {}", parts.join("\n")))
+}
+
+/// A message in a few words, for whoever cannot see it.
+pub fn brief(content: &Content) -> String {
+    let words = about(content);
+    let words = if words.trim().is_empty() { format!("({})", content.kind()) } else { words };
+    match words.char_indices().nth(200) {
+        Some((end, _)) => format!("{}…", &words[..end]),
+        None => words,
+    }
+}
+
+/// An earlier message above the answer to it.
+pub fn quote(text: &str, status: bool) -> String {
+    let lines: Vec<String> = text.lines().map(|line| format!("> {line}")).collect();
+    let head = if status { "> **Status**\n" } else { "" };
+    format!("{head}{}\n", lines.join("\n"))
 }
 
 /// What an agent reads. A file comes with it, so only its caption is here.

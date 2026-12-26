@@ -10,7 +10,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use hmac::{Hmac, KeyInit, Mac};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -22,8 +22,8 @@ use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, address, now};
 use crate::engine::Change;
 use crate::guard;
-use crate::ops::types::{Key, Media};
-use crate::ops::whatsapp::Revoke;
+use crate::ops::types::{Address, Key, Media};
+use crate::ops::whatsapp::{ChatRead, MarkRead, Revoke};
 use crate::outbox::{DELIVERED, NewMessage, READ};
 
 /// After trouble that may pass. Then the agent is told.
@@ -31,6 +31,8 @@ const WAITS: [i64; 4] = [3, 15, 60, 300];
 /// How old a signed request may be.
 const FRESH: i64 = 300;
 const LANES: usize = 16;
+/// A shorter break than this is not worth a word.
+const MOMENT: Duration = Duration::from_secs(5);
 
 fn proven(wish: &Wish, headers: &HeaderMap, query: &BTreeMap<String, String>, body: &[u8]) -> bool {
     let Some(secret) = wish.secret.as_deref().filter(|s| !s.is_empty()) else { return false };
@@ -278,6 +280,9 @@ impl Core {
         let Some(wish) = self.bridges().wish(&job.device) else { return false };
         let result = if job.remove { self.take_back(job).await } else { self.answer(&wish, job).await };
         let (seq, device, message, conversation) = (job.seq, job.device.clone(), job.message, job.conversation);
+        if result.is_ok() && !job.remove {
+            self.say_when_away(&job.device, conversation);
+        }
         let saved = match result {
             Ok(()) => self.store.write(move |c| c.execute("DELETE FROM chatwoot_jobs WHERE seq = ?1", [seq])).await,
             Err(e) if e.status >= 500 && WAITS.get(job.attempts as usize).is_some() => {
@@ -385,8 +390,10 @@ impl Core {
             },
         };
         let agent = body["sender"]["name"].as_str().filter(|n| !n.trim().is_empty());
+        // A bot does not sign, because people are not to take it for somebody of the team.
+        let signs = wish.sign && body["sender"]["type"] != "agent_bot";
         let mut text = words::from_markdown(body["content"].as_str().unwrap_or_default()).trim().to_owned();
-        if let Some(agent) = agent.filter(|_| wish.sign) {
+        if let Some(agent) = agent.filter(|_| signs) {
             text = format!("*{}*\n{text}", agent.replace(['*', '\n'], "")).trim_end().to_owned();
         }
         let files = body["attachments"].as_array().map_or(&[][..], Vec::as_slice);
@@ -409,7 +416,7 @@ impl Core {
             });
         }
         if !text.is_empty() {
-            parts.insert(0, Content::Text { text, link_preview: true });
+            parts.insert(0, Content::Text { text, link_preview: !wish.no_previews });
         }
         if parts.is_empty() {
             return Err(ApiError::new(
@@ -417,6 +424,10 @@ impl Core {
                 "NOTHING_TO_SEND",
                 "There is nothing in this message that WhatsApp can show.",
             ));
+        }
+        if !wish.keep_unread {
+            // Whether that works or not, the answer goes out.
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.has_read(&job.device, &chat)).await;
         }
         for (index, content) in parts.into_iter().enumerate() {
             // What WhatsApp cannot play still arrives, as a file.
@@ -448,6 +459,70 @@ impl Core {
             self.link_with_chatwoot(&job.device, &sent.id, (job.message, job.conversation)).await?;
         }
         Ok(())
+    }
+
+    /// Whoever answers has read what was written before. The person sees that, and so does the phone of this number.
+    async fn has_read(&self, device: &str, chat: &str) -> Result<(), ApiError> {
+        if !self.is_online(device) {
+            return Ok(());
+        }
+        let (row, wanted) = (device.to_owned(), chat.to_owned());
+        let found = self.store.read(move |c| {
+            let sql = "SELECT unread FROM chats WHERE device_id = ?1 AND chat = ?2";
+            let unread: Option<i64> = c.prepare_cached(sql)?.query_row([&row, &wanted], |r| r.get(0)).optional()?;
+            let sql = "SELECT id, coalesce(sender, '') FROM messages WHERE device_id = ?1 AND chat = ?2 AND from_me = 0
+                ORDER BY seq DESC LIMIT ?3";
+            c.prepare_cached(sql)?
+                .query_map(params![row, wanted, unread.unwrap_or_default().clamp(0, 100)], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<(String, String)>>>()
+        });
+        let mut writers: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+        for (id, sender) in found.await? {
+            writers.entry(chat.ends_with("@g.us").then_some(sender)).or_default().push(id);
+        }
+        if writers.is_empty() {
+            return Ok(());
+        }
+        for (sender, ids) in writers {
+            self.act(device, MarkRead { chat: chat.into(), sender, ids, played: false }).await?;
+        }
+        self.act(device, ChatRead { chat: Address(chat.into()) }).await.map(drop)
+    }
+
+    /// An answer waits while WhatsApp is away. The agent hears it once, when that takes longer than a moment.
+    fn say_when_away(&self, device: &str, conversation: i64) {
+        let place = (device.to_owned(), conversation);
+        let told = &self.bridges().told_away;
+        if self.is_online(device) {
+            return told.lock().retain(|(d, _)| d != device);
+        }
+        if !told.lock().insert(place.clone()) {
+            return;
+        }
+        let core = self.arc();
+        tokio::spawn(async move {
+            tokio::time::sleep(MOMENT).await;
+            let device = &place.0;
+            if core.is_online(device) {
+                core.bridges().told_away.lock().remove(&place);
+                return;
+            }
+            let Some(wish) = core.bridges().wish(device).filter(|w| !w.paused) else { return };
+            let state = core.device(device).await.map(|d| d.state).unwrap_or_default();
+            let why = match state {
+                "stopped" => "This number is stopped in Wigwag.",
+                "logged_out" => "This number is no longer linked with WhatsApp.",
+                _ => "This number is not connected to WhatsApp right now.",
+            };
+            let text = format!("{why} Answers wait and go out when it is back.");
+            let note = json!({ "content": text, "message_type": "outgoing", "private": true });
+            let there = Chatwoot { http: core.bridges().http(), wish: &wish };
+            if let Err(e) = there.post(conversation, &note, None).await {
+                tracing::warn!(device, error = e.text, "could not tell the agent that WhatsApp is away");
+            }
+        });
     }
 
     /// The WhatsApp message that belongs to one in Chatwoot.
@@ -484,7 +559,7 @@ impl Core {
         let chat = known.or(phone).ok_or_else(|| {
             ApiError::new(422, "NO_PHONE_NUMBER", "This contact has no phone number, so there is nobody to send it to.")
         })?;
-        let chat = address(chat)?;
+        let chat = self.true_number(&job.device, address(chat)?).await;
         let (row, kept) = (job.device.clone(), chat.clone());
         self.store
             .write(move |c| {

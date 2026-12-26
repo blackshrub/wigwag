@@ -14,10 +14,12 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use wigwag::content::Content;
 use wigwag::core::now;
-use wigwag::engine::{Change, Inbound, LinkEvent};
+use wigwag::engine::{CallNews, Change, Inbound, LinkEvent};
+use wigwag::ops::types::Origin;
 
 use crate::common::Api;
 use crate::content::{received, sample, words};
+use crate::people::ring;
 
 const SECRET: &str = "secret-of-the-inbox";
 const FRIEND: &str = "6281234567890@s.whatsapp.net";
@@ -132,12 +134,23 @@ async fn account(
         ("POST", ["contacts"]) => {
             let mut made = fields;
             made["id"] = next(&has.contacts, 100).into();
+            made["thumbnail"] = made["avatar_url"].clone();
             has.contacts.push(made.clone());
             say(json!({ "payload": { "contact": made } }))
         }
         ("PUT", ["contacts", contact]) => {
             let found = has.contacts.iter_mut().find(|c| c["id"] == id(contact)).unwrap();
-            found["name"] = fields["name"].clone();
+            for (name, value) in fields.as_object().unwrap() {
+                found[name] = value.clone();
+            }
+            if !fields["avatar_url"].is_null() {
+                found["thumbnail"] = fields["avatar_url"].clone();
+            }
+            say(json!({}))
+        }
+        ("DELETE", ["contacts", contact, "avatar"]) => {
+            let found = has.contacts.iter_mut().find(|c| c["id"] == id(contact)).unwrap();
+            found["thumbnail"] = Value::Null;
             say(json!({}))
         }
         ("GET", ["contacts", contact, "conversations"]) => {
@@ -664,4 +677,191 @@ async fn gowas_own_settings_still_work() {
     assert_eq!((&found["from_environment"], &found["inbox_id"]), (&json!(true), &json!(7)));
     let (status, _) = api.ask("owner", "DELETE", "/v1/devices/shop/chatwoot", Value::Null).await;
     assert_eq!(status, 409);
+}
+
+#[tokio::test]
+async fn a_contact_gets_its_name_its_number_and_its_picture() {
+    let (api, there) = connected().await;
+    let picture = |name: &str| api.whatsapp.world.lock().pictures.insert(FRIEND.into(), name.into());
+    let contact = |t: &Chatwoot| t.has.lock().contacts[0].clone();
+    picture("ana");
+    // Nobody knows the name yet.
+    let bare = Inbound { name: String::new(), ..received("A1", words("Hello"), None) };
+    api.whatsapp.deliver("shop", bare).await.unwrap();
+    there.wait("the first message", |t| t.said().len() == 1).await;
+    let made = contact(&there);
+    assert_eq!(
+        (&made["phone_number"], &made["avatar_url"]),
+        (&json!("+6281234567890"), &json!("https://example.com/ana.jpg"))
+    );
+    assert!(made["name"].as_str().unwrap().contains("6281234567890"), "{made}");
+    assert!(made["custom_attributes"].is_null(), "nothing that somebody would have to define first");
+    api.whatsapp.deliver("shop", received("A2", words("It is me"), None)).await.unwrap();
+    there.wait("the name", |t| contact(t)["name"] == "Ana").await;
+
+    // A new picture, and none at all.
+    picture("ana-2");
+    let change = |removed: bool| LinkEvent::Person {
+        event: "contact.picture",
+        data: json!({ "id": FRIEND, "removed": removed }),
+    };
+    api.whatsapp.tell("shop", change(false)).await;
+    there.wait("the new picture", |t| contact(t)["thumbnail"] == "https://example.com/ana-2.jpg").await;
+    api.whatsapp.tell("shop", change(true)).await;
+    there.wait("no picture", |t| contact(t)["thumbnail"].is_null()).await;
+
+    // Somebody whose number is hidden at first goes on in the same conversation when it is known.
+    let (hidden, phone) = ("77000000000001@lid", "6281200000077@s.whatsapp.net");
+    let from = |id: &str, chat: &str, lid: Option<&str>| Inbound {
+        chat: chat.into(),
+        sender: chat.into(),
+        sender_lid: lid.map(str::to_owned),
+        name: "Citra".into(),
+        ..received(id, words(id), None)
+    };
+    api.whatsapp.deliver("shop", from("C1", hidden, None)).await.unwrap();
+    there.wait("the hidden one", |t| t.said().len() == 3).await;
+    api.whatsapp.deliver("shop", from("C2", phone, Some(hidden))).await.unwrap();
+    there.wait("the same one", |t| t.said().len() == 4).await;
+    let said = there.said();
+    assert_eq!(said[2]["conversation"], said[3]["conversation"]);
+    let has = there.has.lock();
+    assert_eq!(has.contacts.len(), 2);
+    assert_eq!(
+        (&has.contacts[1]["identifier"], &has.contacts[1]["phone_number"]),
+        (&json!(hidden), &json!("+6281200000077"))
+    );
+}
+
+#[tokio::test]
+async fn calls_pins_ads_and_quotes_are_shown() {
+    let (mut api, there) = connected().await;
+    let whatsapp = api.whatsapp.clone();
+    let call = |news: CallNews| whatsapp.tell("shop", LinkEvent::Call(news));
+    let last = |t: &Chatwoot| t.said().last().map(|m| m["content"].clone()).unwrap_or_default();
+    // Nobody took this one.
+    call(CallNews { video: true, ..ring("MISSED", "offer") }).await;
+    call(ring("MISSED", "terminate")).await;
+    there.wait("the missed call", |t| last(t) == "A video call was missed.").await;
+    assert_eq!(there.said()[0]["message_type"], "incoming");
+    // These were taken, here and on the phone, or belong to a group.
+    call(ring("TAKEN", "offer")).await;
+    call(ring("TAKEN", "accept")).await;
+    call(ring("TAKEN", "terminate")).await;
+    call(ring("PHONE", "offer")).await;
+    call(CallNews { reason: Some("accepted_elsewhere".into()), ..ring("PHONE", "terminate") }).await;
+    call(CallNews { group: Some("1@g.us".into()), ..ring("GROUP", "offer") }).await;
+    call(CallNews { group: Some("1@g.us".into()), ..ring("GROUP", "terminate") }).await;
+    assert_eq!(api.call("calls.get", json!({ "call": "PHONE" })).await["state"], "answered");
+    api.call("devices.change_settings", json!({ "reject_calls": true })).await;
+    call(ring("DECLINED", "offer")).await;
+    there.wait("the declined call", |t| t.said().len() == 2).await;
+    assert_eq!(last(&there), "A call came in. It was declined, because this number takes no calls.");
+
+    // What stands above a message: that it was passed on, the ad, and the words it answers.
+    let mut origin = Origin { forwarded: true, ..Origin::default() };
+    origin.referral.insert("ad_title".into(), "Rainy days sale".into());
+    origin.referral.insert("source_url".into(), "https://fb.me/1".into());
+    let ad = Inbound { origin: Some(origin), ..received("AD", words("Is this still on?"), None) };
+    api.whatsapp.deliver("shop", ad).await.unwrap();
+    there.wait("the ad", |t| t.said().len() == 3).await;
+    assert_eq!(
+        last(&there),
+        "_Forwarded_\n**Came through an ad:** Rainy days sale\nhttps://fb.me/1\nIs this still on?"
+    );
+    let origin = Origin { quoted_body: Some("We close at five.\nSee you!".into()), ..Origin::default() };
+    let answer =
+        Inbound { reply_to: Some("OLD".into()), origin: Some(origin), ..received("Q1", words("Which day?"), None) };
+    api.whatsapp.deliver("shop", answer).await.unwrap();
+    there.wait("the answer", |t| t.said().len() == 4).await;
+    assert_eq!(last(&there), "> We close at five.\n> See you!\n\nWhich day?");
+    // Chatwoot shows the quoted message itself when it has it.
+    let answer = Inbound { reply_to: Some("AD".into()), ..received("Q2", words("Hello?"), None) };
+    api.whatsapp.deliver("shop", answer).await.unwrap();
+    there.wait("the second answer", |t| t.said().len() == 5).await;
+    assert_eq!(
+        (last(&there), &there.said()[4]["content_attributes"]["in_reply_to"]),
+        (json!("Hello?"), &there.said()[2]["id"])
+    );
+
+    let pin = |id: &str, on: bool| received(id, words(""), Some(Change::Pin { target: "AD".into(), on }));
+    api.whatsapp.deliver("shop", pin("P1", true)).await.unwrap();
+    api.whatsapp.deliver("shop", pin("P2", false)).await.unwrap();
+    there.wait("the pins", |t| t.said().len() == 7).await;
+    let said = there.said();
+    assert_eq!((&said[5]["content"], &said[5]["private"]), (&json!("Ana pinned this message."), &json!(true)));
+    assert_eq!(said[6]["content"], "Ana unpinned this message.");
+    // Other programs learn where the conversation is.
+    let told = crate::people::told(&mut api, "message.pinned").await;
+    assert_eq!((&told[0]["pinned_message_id"], &told[0]["pinned"]), (&json!("AD"), &json!(true)));
+}
+
+#[tokio::test]
+async fn a_number_with_two_forms_is_one_person() {
+    let (mut api, there) = connected().await;
+    // Chatwoot has the long form, WhatsApp the short one.
+    there.has.lock().contacts.push(json!({ "id": 100, "name": "Rui", "phone_number": "+5511987654331" }));
+    let short = "551187654331@s.whatsapp.net";
+    let from =
+        Inbound { chat: short.into(), sender: short.into(), name: "Rui S".into(), ..received("R1", words("Oi"), None) };
+    api.whatsapp.deliver("shop", from).await.unwrap();
+    there.wait("the message", |t| t.said().len() == 1).await;
+    let contacts = there.has.lock().contacts.clone();
+    assert_eq!((contacts.len(), &contacts[0]["name"]), (1, &json!("Rui")));
+    // The long form reaches the person who is known here, and one that only WhatsApp knows.
+    for (asked, reached) in [("+55 11 98765-4331", short), ("+52 1 55 1234 5631", "525512345631@s.whatsapp.net")] {
+        let made = api.call("messages.send_text", json!({ "to": asked, "text": "Oi", "wait_seconds": 5 })).await;
+        assert_eq!((&made["chat"], &made["state"]), (&json!(reached), &json!("accepted")));
+    }
+    // An agent begins in Chatwoot, with the long form.
+    let mut begin = there.answer(900, 600, "Bom dia");
+    begin["conversation"]["meta"] = json!({ "sender": { "phone_number": "+5521987654331" } });
+    assert_eq!(knock(&api, DOOR, &begin).await, 200);
+    assert_eq!(wait_sent(&api, 3).await[2].0, "552187654331@s.whatsapp.net");
+}
+
+#[tokio::test]
+async fn an_answer_reads_the_chat_and_a_bot_signs_nothing() {
+    let (mut api, there) = connected().await;
+    api.call("chatwoot.connect", json!({ "sign": true, "no_previews": true, "phone_as_note": true })).await;
+    api.whatsapp.deliver("shop", received("A1", words("Hello"), None)).await.unwrap();
+    there.wait("the question", |t| t.said().len() == 1).await;
+    let conversation = there.said()[0]["conversation"].as_i64().unwrap();
+    let chat = json!({ "chat": FRIEND });
+    assert_eq!(api.call("chats.get", chat.clone()).await["unread"], 1);
+    assert_eq!(knock(&api, DOOR, &there.answer(900, conversation, "See https://a.id")).await, 200);
+    let mut bot = there.answer(901, conversation, "I am a robot");
+    bot["sender"] = json!({ "name": "Helper", "type": "agent_bot" });
+    assert_eq!(knock(&api, DOOR, &bot).await, 200);
+    let all = wait_sent(&api, 2).await;
+    assert!(matches!(&all[0].1, Content::Text { text, link_preview: false } if text.contains("Budi")), "{:?}", all[0]);
+    assert_eq!(all[1].1.text(), Some("I am a robot"));
+    assert_eq!(api.call("chats.get", chat.clone()).await["unread"], 0);
+
+    // Someone may want to see on the phone what is still to be read.
+    api.call("chatwoot.connect", json!({ "keep_unread": true })).await;
+    api.whatsapp.deliver("shop", received("A2", words("And now?"), None)).await.unwrap();
+    there.wait("the second question", |t| t.said().len() == 2).await;
+    assert_eq!(knock(&api, DOOR, &there.answer(902, conversation, "Soon")).await, 200);
+    wait_sent(&api, 3).await;
+    assert_eq!(api.call("chats.get", chat).await["unread"], 1);
+
+    // What somebody writes on the phone is a note here, because that was asked for.
+    let own = Inbound { from_me: true, ..received("P1", words("I called them"), None) };
+    api.whatsapp.deliver("shop", own).await.unwrap();
+    there.wait("the note", |t| t.said().len() == 3).await;
+    assert_eq!((&there.said()[2]["private"], &there.said()[2]["message_type"]), (&json!(true), &json!("outgoing")));
+
+    // An agent hears once that WhatsApp is away, and the answers go out later.
+    api.call("devices.stop", json!({})).await;
+    for id in [903, 904] {
+        assert_eq!(knock(&api, DOOR, &there.answer(id, conversation, "Are you there?")).await, 200);
+    }
+    there.wait("the word about it", |t| t.said().len() == 4).await;
+    let note = there.said()[3].clone();
+    assert_eq!(note["private"], true);
+    assert_eq!(note["content"], "This number is stopped in Wigwag. Answers wait and go out when it is back.");
+    api.call("devices.start", json!({})).await;
+    wait_sent(&api, 5).await;
+    assert_eq!(there.said().len(), 4, "said once");
 }

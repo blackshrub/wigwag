@@ -307,6 +307,9 @@ Each webhook takes what it needs:
 `message.sent` tells you about every message a program or a Chatwoot agent sent, and `message` about the ones written on the phone. `source` says
 which: `api`, `chatwoot` or `phone`. The first message of a chat has `new_chat: true`.
 
+`message.pinned` tells you that somebody pinned or unpinned a message, with `pinned_message_id` and `pinned`. Call events have `state` and
+`video`, and a call that was taken on the phone counts as answered.
+
 ## Chatwoot
 
 Your team can answer from [Chatwoot](https://www.chatwoot.com). Open a number in the dashboard and choose **Connect Chatwoot**, or send
@@ -325,6 +328,12 @@ network unless its own setting `SAFE_FETCH_ALLOW_PRIVATE_NETWORK` is `true`.
 - The ticks of WhatsApp show up in Chatwoot.
 - When Chatwoot is away, messages wait and arrive in order.
 - `POST /v1/devices/shop/chatwoot/history` brings the messages of the last days.
+- Contacts come with their name, number and picture, and keep up when those change. Brazilian, Mexican and Argentine numbers that are
+  written in two ways stay one contact.
+- Quotes, forwarded messages, missed calls, pinned messages and the ad a customer came from are all in the conversation.
+- An answer marks the chat as read on the phone. When the number is offline, the agent gets a private note that the answer waits.
+- You choose whether answers carry the name of the agent, links get a preview, and messages from the phone come in as private notes.
+- Every message webhook has `chatwoot.conversation_id`, so your bot knows which conversation it is in.
 
 The `CHATWOOT_` settings of GOWA work here too, so an `.env` that you already have can stay as it is.
 

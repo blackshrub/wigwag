@@ -59,6 +59,27 @@ pub fn http() -> reqwest::Client {
         .expect("the HTTP client starts")
 }
 
+/// A contact that is there already.
+pub struct Found {
+    pub id: i64,
+    pub pictured: bool,
+}
+
+/// The number of a person as Chatwoot writes it, and the other way to write it when there is one.
+fn phones(chat: &str) -> Vec<String> {
+    let Some(digits) = chat.strip_suffix("@s.whatsapp.net") else { return Vec::new() };
+    [Some(digits.to_owned()), crate::numbers::other_form(digits)]
+        .into_iter()
+        .flatten()
+        .map(|n| format!("+{n}"))
+        .collect()
+}
+
+/// Chatwoot refuses a longer name, and the message with it.
+fn short(name: &str) -> String {
+    name.chars().take(255).collect()
+}
+
 fn quoted(name: &str) -> String {
     name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect()
 }
@@ -99,38 +120,44 @@ impl Chatwoot<'_> {
         self.wish.inbox_id.unwrap_or_default()
     }
 
-    /// The contact of a chat. People are known by their number, groups and hidden numbers by their address.
-    pub async fn contact(&self, chat: &str, name: &str) -> Result<i64, Trouble> {
-        let phone = chat.strip_suffix("@s.whatsapp.net").map(|n| format!("+{n}"));
-        let find = async || {
-            let wanted = phone.as_deref().unwrap_or(chat);
+    /// The contact of a chat. People are known by their number, in either way to write it. Groups and hidden numbers are
+    /// known by their address.
+    pub async fn find_contact(&self, chat: &str, name: &str) -> Result<Option<Found>, Trouble> {
+        let phones = phones(chat);
+        let wanted: &[String] = if phones.is_empty() { &[chat.to_owned()] } else { &phones };
+        let same = |c: &&Value| {
+            if !phones.is_empty() {
+                return phones.iter().any(|p| c["phone_number"] == p.as_str());
+            }
+            let known = &c["custom_attributes"];
+            [&c["identifier"], &known["whatsapp_jid"], &known["gowa_whatsapp_jid"]].iter().any(|v| **v == chat)
+        };
+        for wanted in wanted {
             let query = serde_urlencoded::to_string([("q", wanted)]).unwrap_or_default();
             let found = self.get(&format!("contacts/search?{query}")).await?;
-            let same = |c: &&Value| match &phone {
-                Some(phone) => c["phone_number"] == phone.as_str(),
-                None => {
-                    let known = &c["custom_attributes"];
-                    [&c["identifier"], &known["whatsapp_jid"], &known["gowa_whatsapp_jid"]].iter().any(|v| **v == chat)
-                }
-            };
-            let found = found["payload"].as_array().into_iter().flatten().find(same).cloned();
-            Ok::<_, Trouble>(found)
-        };
-        if let Some(contact) = find().await? {
+            let Some(contact) = found["payload"].as_array().into_iter().flatten().find(same) else { continue };
             let id = contact["id"].as_i64().unwrap_or_default();
             // A name that somebody typed in Chatwoot stays. The name of a group follows WhatsApp.
             let old = contact["name"].as_str().unwrap_or_default();
             let digits = |text: &str| text.chars().filter(char::is_ascii_digit).collect::<String>();
-            let bare = old.trim().is_empty() || phone.as_deref().is_some_and(|p| digits(p) == digits(old));
-            if (bare || phone.is_none()) && old != name && !name.is_empty() {
-                self.json(Method::PUT, &format!("contacts/{id}"), json!({ "name": name })).await?;
+            let bare = old.trim().is_empty() || phones.iter().any(|p| digits(p) == digits(old));
+            let name = short(name);
+            if (bare || phones.is_empty()) && old != name && !name.is_empty() {
+                self.change_contact(id, json!({ "name": name })).await?;
             }
-            return Ok(id);
+            return Ok(Some(Found { id, pictured: contact["thumbnail"].as_str().is_some_and(|t| !t.is_empty()) }));
         }
-        let mut new = json!({ "inbox_id": self.inbox(), "name": name, "custom_attributes": { "whatsapp_jid": chat } });
-        match &phone {
-            Some(phone) => new["phone_number"] = phone.as_str().into(),
+        Ok(None)
+    }
+
+    pub async fn make_contact(&self, chat: &str, name: &str, picture: Option<&str>) -> Result<i64, Trouble> {
+        let mut new = json!({ "inbox_id": self.inbox(), "name": short(name) });
+        match phones(chat).into_iter().next() {
+            Some(phone) => new["phone_number"] = phone.into(),
             None => new["identifier"] = chat.into(),
+        }
+        if let Some(picture) = picture {
+            new["avatar_url"] = picture.into();
         }
         match self.json(Method::POST, "contacts", new).await {
             Ok(made) => {
@@ -141,12 +168,17 @@ impl Chatwoot<'_> {
                 })
             }
             // Somebody else made it at the same moment.
-            Err(e) if e.is(422) => match find().await? {
-                Some(contact) => Ok(contact["id"].as_i64().unwrap_or_default()),
-                None => Err(e),
-            },
+            Err(e) if e.is(422) => self.find_contact(chat, name).await?.map(|found| found.id).ok_or(e),
             Err(e) => Err(e),
         }
+    }
+
+    pub async fn change_contact(&self, contact: i64, change: Value) -> Result<(), Trouble> {
+        self.json(Method::PUT, &format!("contacts/{contact}"), change).await.map(drop)
+    }
+
+    pub async fn drop_picture(&self, contact: i64) -> Result<(), Trouble> {
+        self.call(Method::DELETE, &format!("contacts/{contact}/avatar"), None).await.map(drop)
     }
 
     /// The conversation that new messages go to. Chatwoot itself opens a resolved one again when somebody writes.

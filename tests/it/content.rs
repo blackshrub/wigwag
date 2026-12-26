@@ -429,3 +429,29 @@ async fn answers_changes_and_votes_belong_to_their_message() {
     let gone = api.call("messages.get", json!({ "id": "Q1" })).await;
     assert!(gone["text"].is_null() && gone["content"].is_null() && gone["deleted_at"].is_i64(), "{gone}");
 }
+
+#[tokio::test]
+async fn the_sharper_copy_of_a_picture_takes_the_place_of_the_first() {
+    let mut api = Api::linked().await;
+    let picture = |id: &str, caption: Option<&str>| {
+        let file = Media { id: Some(id.into()), mime: Some("image/jpeg".into()), ..Media::default() };
+        Content::Image { file, caption: caption.map(str::to_owned), view_once: false, compress: false }
+    };
+    let finer = |id: &str, target: &str| {
+        let change = Change::Finer { target: target.into(), content: Box::new(picture("sharp", None)) };
+        Inbound { raw: Some(b"sharp".to_vec()), ..received(id, picture("sharp", None), Some(change)) }
+    };
+    api.whatsapp.deliver("shop", received("SD", picture("small", Some("Look")), None)).await.unwrap();
+    api.whatsapp.deliver("shop", finer("HD", "SD")).await.unwrap();
+    // The first copy of this one never came.
+    api.whatsapp.deliver("shop", finer("ALONE", "LOST")).await.unwrap();
+    let list = api.call("messages.list", json!({ "chat": FRIEND_JID })).await;
+    let ids: Vec<&str> = list["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["ALONE", "SD"]);
+    let kept = api.core.message("shop", "SD").await.unwrap();
+    assert!(
+        matches!(&kept.content, Some(Content::Image { file, caption: Some(c), .. }) if file.id.as_deref() == Some("sharp") && c == "Look"),
+        "{:?}",
+        kept.content
+    );
+}

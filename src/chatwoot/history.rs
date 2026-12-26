@@ -139,6 +139,8 @@ impl Core {
                 writer: writer.filter(|_| chat.ends_with("@g.us")),
                 content,
                 reply_to: m.reply_to,
+                origin: m.origin,
+                by_hand: false,
                 at: Some(m.created_at),
                 with_file,
             };

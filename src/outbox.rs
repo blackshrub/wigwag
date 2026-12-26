@@ -284,7 +284,8 @@ impl Core {
     /// The same for a caller, within the limits of its key.
     pub async fn send_by(&self, by: Option<Arc<Bound>>, mut new: NewMessage) -> Result<Message, ApiError> {
         let line = self.line(&new.device)?;
-        let chat = address(&new.chat)?;
+        let named = address(&new.chat)?;
+        let chat = self.true_number(&new.device, named.clone()).await;
         new.content.check()?;
         let group = chat.ends_with("@g.us");
         if new.extras.mention_all && !group {
@@ -306,7 +307,7 @@ impl Core {
             return Ok(earlier);
         }
         if let Some(by) = &by {
-            by.allows(&chat, new.send_at.unwrap_or_else(now))?;
+            by.allows(&named, new.send_at.unwrap_or_else(now))?;
         }
         if chat == STATUS && new.extras.audience.is_empty() {
             new.extras.audience = self.audience(&new.device).await?;
