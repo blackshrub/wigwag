@@ -6,14 +6,18 @@
 //   once a day  the library's protocol tables, made again from that reading, tested, and merged into the local main branch
 //   once a day  a new whatsapp-rust release is built and tested here on a copy, and never merged by itself
 //   once a day  routes that GOWA added and docs/parity.md does not list
+//   once a day  a new release of another gateway is started without a network, filled with test keys and moved here.
+//               Tables newer than the ones we know are merged like the protocol tables
 //
 // WATCH_STATE   folder for the state, the reports and bin/gateway + bin/whatspec + bin/protoc
 // WATCH_SCRATCH folder for builds, may be emptied at any time
 // WATCH_NOTIFY  command that gets a level (OK, WARN, CRIT) and a message
-// WATCH_PUSH    remote that also gets the new tables, such as origin. Left out, they stay in the local main branch
+// WATCH_PUSH    remote that also gets what was merged by itself, such as origin. Left out, they stay in the local main branch
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+
+import * as gowa from './try-move.mjs';
 
 const repo = path.resolve(import.meta.dirname, '..');
 const state = path.resolve(process.env.WATCH_STATE ?? path.join(repo, 'data/watch'));
@@ -24,6 +28,11 @@ fs.mkdirSync(path.join(state, 'reports'), { recursive: true });
 fs.mkdirSync(scratch, { recursive: true });
 const memory = fs.existsSync(memoryFile) ? JSON.parse(fs.readFileSync(memoryFile, 'utf8')) : {};
 const TABLES = 'Protocol tables of WhatsApp Web';
+const MOVES = 'Tables of';
+// The gateways people move from. `versions` are the tables with their version numbers, in the order of TESTED in the reader.
+const GATEWAYS = [
+  { ...gowa, name: 'GOWA', reader: 'src/moves/gowa.rs', kept: 'tests/moves/gowa/tables', versions: ['whatsmeow_version', 'schema_info'] },
+];
 const today = new Date().toISOString().slice(0, 10);
 
 const say = (level, text) => {
@@ -98,12 +107,40 @@ function protocol() {
   memory.protocol = { version, on: today };
 }
 
+const buildEnv = { ...process.env, PATH: `${path.join(state, 'bin')}:${process.env.PATH}`, WATCH_SCRATCH: scratch, CARGO_BUILD_JOBS: '16' };
+const cargo = (tree, ...args) =>
+  run('cargo', args, { cwd: tree, env: { ...buildEnv, CARGO_TARGET_DIR: path.join(scratch, 'target') } });
+
+/** Gives the job a copy of main to change. */
+async function onMain(job) {
+  const tree = path.join(scratch, 'tables');
+  git(repo, 'worktree', 'prune');
+  if (fs.existsSync(tree)) git(repo, 'worktree', 'remove', '--force', tree);
+  git(repo, 'worktree', 'add', '-q', '--detach', tree, 'main');
+  try {
+    return await job(tree);
+  } finally {
+    git(repo, 'worktree', 'remove', '--force', tree);
+  }
+}
+
+/** Puts what is staged in this copy into main, when every test passes and it connects. */
+function merge(tree, message, log) {
+  const test = cargo(tree, 'test');
+  fs.appendFileSync(log, `${test.stdout}\n${test.stderr}\n`);
+  const answer = test.status === 0 ? connect(path.join(scratch, 'target/debug/wigwag')) : { ok: false, problem: 'the tests fail' };
+  if (!answer.ok) throw new Error(`"${message}" does not work: ${answer.problem}. Log: ${log}`);
+  git(tree, 'commit', '-q', '-m', message);
+  git(repo, 'merge', '-q', '--ff-only', git(tree, 'rev-parse', 'HEAD'));
+  fs.copyFileSync(path.join(scratch, 'target/debug/wigwag'), `${bin('gateway')}.new`);
+  fs.renameSync(`${bin('gateway')}.new`, bin('gateway'));
+}
+
 // Our copy of the library follows WhatsApp Web, not the pace of upstream. Nothing is merged unless the tests pass and it connects.
 async function tables() {
   const live = path.join(state, 'protocol');
   const checkout = path.join(scratch, 'library');
   const reviewed = path.join(scratch, 'reviewed');
-  const tree = path.join(scratch, 'tables');
   const log = path.join(state, 'reports', `${today}-tables.txt`);
   const fetchAt = (dir, url, rev) => {
     if (!fs.existsSync(path.join(dir, '.git'))) execFileSync('git', ['init', '-q', dir]);
@@ -114,13 +151,9 @@ async function tables() {
   fetchAt(checkout, 'https://github.com/oxidezap/whatsapp-rust', commit);
   const lock = JSON.parse(fs.readFileSync(path.join(checkout, 'tools/whatspec-codegen/whatspec.lock.json'), 'utf8'));
   fetchAt(reviewed, lock.repo, lock.rev);
-  git(repo, 'worktree', 'prune');
-  if (fs.existsSync(tree)) git(repo, 'worktree', 'remove', '--force', tree);
-  git(repo, 'worktree', 'add', '-q', '--detach', tree, 'main');
-  const env = { ...process.env, PATH: `${path.join(state, 'bin')}:${process.env.PATH}`, WATCH_SCRATCH: scratch, CARGO_BUILD_JOBS: '16' };
-  try {
+  await onMain((tree) => {
     const script = path.join(tree, 'scripts/protocol-tables.mjs');
-    const made = run('node', [script, checkout, live, path.join(reviewed, 'generated'), path.join(tree, 'vendor')], { env });
+    const made = run('node', [script, checkout, live, path.join(reviewed, 'generated'), path.join(tree, 'vendor')], { env: buildEnv });
     fs.writeFileSync(log, `${made.stdout}\n${made.stderr}\n`);
     if (made.status !== 0) throw new Error(`the tables could not be made. Log: ${log}`);
     const { version } = JSON.parse(made.stdout);
@@ -131,20 +164,11 @@ async function tables() {
       .some((line) => /^[-+](?![-+])/.test(line) && !/\d\.\d+\.\d{6,}|\d{10}|^[-+](proto|desc) [0-9a-f]{64}$/.test(line));
     if (!changed) console.log(`tables: nothing but the version changed in ${version}`);
     else {
-      const test = run('cargo', ['test'], { cwd: tree, env: { ...env, CARGO_TARGET_DIR: path.join(scratch, 'target') } });
-      fs.appendFileSync(log, `${test.stdout}\n${test.stderr}\n`);
-      const answer = test.status === 0 ? connect(path.join(scratch, 'target/debug/wigwag')) : { ok: false, problem: 'the tests fail' };
-      if (!answer.ok) throw new Error(`the tables of ${version} do not work: ${answer.problem}. Log: ${log}`);
-      git(tree, 'commit', '-q', '-m', `${TABLES} ${version}`);
-      git(repo, 'merge', '-q', '--ff-only', git(tree, 'rev-parse', 'HEAD'));
-      fs.copyFileSync(path.join(scratch, 'target/debug/wigwag'), `${bin('gateway')}.new`);
-      fs.renameSync(`${bin('gateway')}.new`, bin('gateway'));
+      merge(tree, `${TABLES} ${version}`, log);
       console.log(`tables: ${version} tested, connected and merged`);
     }
     memory.tables = { version, on: today };
-  } finally {
-    git(repo, 'worktree', 'remove', '--force', tree);
-  }
+  });
 }
 
 // Only tables go out by themselves. Anything else that waits in main is for a person to push.
@@ -153,7 +177,7 @@ function publish() {
   if (!remote) return;
   git(repo, 'fetch', '-q', remote, 'main');
   const waiting = git(repo, 'log', '--format=%s', 'FETCH_HEAD..main').split('\n').filter(Boolean);
-  const other = waiting.find((subject) => !subject.startsWith(TABLES));
+  const other = waiting.find((subject) => ![TABLES, MOVES].some((ours) => subject.startsWith(ours)));
   if (other) return console.log(`push: not done, "${other}" waits in main as well`);
   if (!waiting.length) return;
   git(repo, 'push', '-q', remote, 'main:main');
@@ -199,6 +223,65 @@ async function parity() {
   memory.parity = { missing, on: today };
 }
 
+/** Fills the folder this release made with test keys and moves it. Returns what is wrong, or nothing. */
+async function tryMove(gateway, version, program, folder) {
+  const { name, reader, kept, versions } = gateway;
+  const log = path.join(state, 'reports', `${today}-${name}-${version}.txt`);
+  await gateway.start(version, program, folder);
+  const text = gateway.tables(folder);
+  fs.copyFileSync(path.join(folder, 'output.txt'), log);
+  const found = gateway.newest(text);
+  const without = versions.find((table) => !found[table]);
+  if (without) return `it starts without the table ${without}: ${fs.readFileSync(log, 'utf8').trim().split('\n').at(-1)}`;
+  return onMain((tree) => {
+    const home = path.join(tree, kept);
+    const known = fs.readdirSync(home).some((f) => fs.readFileSync(path.join(home, f), 'utf8') === text);
+    fs.writeFileSync(path.join(home, `${version}.sql`), text);
+    const source = fs.readFileSync(path.join(tree, reader), 'utf8');
+    const raised = source.replace(/(const TESTED: .* = \[)(.*)\]/, (_, start, tested) => {
+      const higher = tested.split(', ').map((n, i) => Math.max(n, found[versions[i]]));
+      return `${start}${higher.join(', ')}]`;
+    });
+    fs.writeFileSync(path.join(tree, reader), raised);
+    const test = cargo(tree, 'test', '-p', 'wigwag', '--lib', '--test', 'it', 'move');
+    const said = `${test.stdout}\n${test.stderr}`;
+    fs.appendFileSync(log, said);
+    if (test.status !== 0) {
+      const lines = [new RegExp(`(?<=^${version}: ).*(\\n +.*)*`, 'm'), /(?<=panicked at .*\n).*(\n +.*)*/, /^error.*(\n +.*)*/m];
+      return `${lines.map((line) => said.match(line)?.[0]).find(Boolean) ?? test.error?.message}. Log: ${log}`;
+    }
+    if (known && raised === source) return console.log(`${name} ${version}: moves, its tables are known`);
+    git(tree, 'add', kept, reader);
+    merge(tree, `${MOVES} ${name} ${version}`, log);
+    console.log(`${name} ${version}: moves, its tables are merged`);
+  });
+}
+
+async function moves() {
+  for (const gateway of GATEWAYS) {
+    const { name } = gateway;
+    const all = await gateway.releases();
+    const last = all.findIndex((r) => r.version === memory.moves?.[name]?.tried);
+    const fresh = last < 0 ? all.slice(-1) : all.slice(last + 1);
+    if (!fresh.length) console.log(`${name}: ${all.at(-1).version} was tried, nothing is newer`);
+    for (const release of fresh) {
+      const { version } = release;
+      const place = path.join(scratch, 'moves', name, version);
+      fs.rmSync(place, { recursive: true, force: true });
+      const program = gateway.download(release, path.join(place, 'program'));
+      const problem = await tryMove(gateway, version, program, path.join(place, 'folder'));
+      fs.rmSync(place, { recursive: true, force: true });
+      const before = memory.moves?.[name];
+      // One that failed is tried again every day, because the repair is a change on our side.
+      if (problem && before?.failed?.[version]) console.log(`${name} ${version}: still does not move: ${problem}`);
+      else if (problem) say('WARN', `WhatsApp gateway: ${name} ${version} is out and does not move here yet: ${problem}`);
+      const now = problem ? { ...before, failed: { ...before?.failed, [version]: problem } } : { tried: version };
+      memory.moves = { ...memory.moves, [name]: now };
+    }
+  }
+  memory.moves = { ...memory.moves, on: today };
+}
+
 let failed = false;
 const step = async (name, job) => {
   try {
@@ -214,7 +297,7 @@ const step = async (name, job) => {
   if (memory.errors) delete memory.errors[name];
 };
 await step('connection', connection);
-for (const [name, job] of Object.entries({ protocol, tables, library, parity }))
+for (const [name, job] of Object.entries({ protocol, tables, library, parity, moves }))
   if (memory[name]?.on !== today || process.argv.includes('--all')) await step(name, job);
 await step('push', publish);
 fs.writeFileSync(memoryFile, `${JSON.stringify(memory, null, 2)}\n`);

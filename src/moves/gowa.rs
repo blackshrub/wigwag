@@ -358,13 +358,17 @@ mod tests {
 
     #[test]
     fn tested_versions_are_the_ones_in_the_tests() {
-        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/moves/gowa/storages");
-        let newest =
-            [("whatsapp.sql", "whatsmeow_version"), ("chatstorage.sql", "schema_info")].map(|(file, table)| {
-                let db = rusqlite::Connection::open_in_memory().unwrap();
-                db.execute_batch(&std::fs::read_to_string(home.join(file)).unwrap()).unwrap();
-                db.query_row(&format!("SELECT max(version) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap()
-            });
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/moves/gowa");
+        let files = ["storages", "tables"].map(|part| std::fs::read_dir(home.join(part)).unwrap());
+        let mut newest = [0; 2];
+        for file in files.into_iter().flatten() {
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            db.execute_batch(&std::fs::read_to_string(file.unwrap().path()).unwrap()).unwrap();
+            for (newest, table) in newest.iter_mut().zip(["whatsmeow_version", "schema_info"]) {
+                let version = db.query_row(&format!("SELECT max(version) FROM {table}"), [], |r| r.get(0));
+                *newest = version.unwrap_or(0).max(*newest);
+            }
+        }
         assert_eq!(newest, TESTED);
     }
 

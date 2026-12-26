@@ -104,6 +104,12 @@ export function tables(folder) {
     .join('');
 }
 
+/** The highest version of each table that keeps one. */
+export function newest(text) {
+  const rows = text.matchAll(/^INSERT INTO (\w+) .*\((\d+)[^(]*\);$/gm);
+  return Object.fromEntries([...rows].map(([, table, version]) => [table, Number(version)]));
+}
+
 async function main(wanted) {
   if (!wanted.length) {
     console.error('usage: try-move.mjs <version...> | all');
@@ -130,7 +136,7 @@ async function main(wanted) {
         fs.writeFileSync(path.join(kept, `${version}.sql`), text);
         known.set(text, version);
       }
-      const numbers = [...text.matchAll(/^INSERT INTO (\w+) .*\((\d+)[^(]*\);$/gm)].map((m) => `${m[1]} ${m[2]}`);
+      const numbers = Object.entries(newest(text)).map((pair) => pair.join(' '));
       console.log(`${version}: ${numbers.join(', ')}, ${same ? `the same as ${same}` : 'new'}`);
     } catch (e) {
       failed += 1;

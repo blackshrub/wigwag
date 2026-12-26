@@ -16,7 +16,7 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 - [ ] "Is my app supported?", from an access log or live requests
 - [x] `wigwag move` stops and says so when the old gateway is newer than what we tested, or a key cannot be read
 - [x] Folders of old GOWA versions: the 32 different storages since 3.9.0, each kept as a test
-- [ ] A watch on new releases of the other gateways: each one starts with test keys and is then moved here
+- [x] A watch on new GOWA releases: each one is started, filled with test keys and moved here
 - [ ] Export of everything to one file, at any time
 
 ## Building faster

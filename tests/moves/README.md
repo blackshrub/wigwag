@@ -7,7 +7,8 @@ Made-up numbers, so the tests can move a real folder without a phone.
 - `gowa/` is what GOWA 10.9.0 made of that folder when it started on it without a network, with a short history added.
   The databases are kept as text (`sqlite3 whatsapp.db .dump`), and `env` is its `.env`.
 - `gowa/tables/` holds the empty tables of older releases, one file for each different storage, named after the first
-  release that has it. `node scripts/try-move.mjs <version...>` makes them.
+  release that has it. `node scripts/try-move.mjs <version...>` makes them. `scripts/watch-whatsapp.mjs` does it for every
+  new release.
 
 `src/engine/moved.rs` opens the unread messages with the keys that moved. `tests/it/moves.rs` moves the whole folder.
 A test in `src/engine/moved.rs` also fills the tables of every older release with the made-up numbers and moves them.
