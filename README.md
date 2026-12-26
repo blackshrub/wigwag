@@ -345,12 +345,30 @@ Everything has a default that is safe. Set these in the environment or in `setti
 There is no default password. The dashboard trades the key for a cookie that scripts cannot read and other sites cannot use. The API key is made at the first start and kept in a file that only you can read. Logs hold no phone
 numbers and no message text.
 
+### Files in a bucket
+
+Files are kept in the data folder. Name a bucket and they go to Amazon S3, or to any server that speaks its language, such as
+MinIO, Cloudflare R2, Backblaze B2 or SeaweedFS:
+
+| Setting | What it is |
+| --- | --- |
+| `WIGWAG_S3_BUCKET` | The bucket. This one turns it on |
+| `WIGWAG_S3_KEY_ID`, `WIGWAG_S3_SECRET` | The key that may read, write and delete there |
+| `WIGWAG_S3_ENDPOINT` | The address of the server, such as `https://minio:9000`. Leave it out for Amazon |
+| `WIGWAG_S3_REGION` | `us-east-1` when left out |
+| `WIGWAG_S3_PREFIX` | A folder inside the bucket |
+
+A file is on your disk first and in the bucket a moment later. The copy on the disk leaves a day after its last use and comes back when it
+is needed. If the bucket does not answer, messages go on and the files wait. Files you have already go there at the first start, and what
+you delete here is deleted there. `wigwag doctor` tries the bucket and says what is wrong with it. The `S3_` settings of GOWA work too, with
+`MEDIA_STORAGE=s3`. A backup holds the files on the disk. Those in the bucket stay where they are.
+
 ## What is not there yet
 
 We would rather tell you here than let you find out later.
 
 - **No ready image or program files.** You build it yourself with the commands above.
-- **No S3, PostgreSQL, n8n node or OAuth for agents.**
+- **No PostgreSQL, n8n node or OAuth for agents.**
 - **No official Cloud API.** It is planned behind the same routes.
 
 Every line of the comparison with the other gateways is in [docs/comparison.md](docs/comparison.md), also the ones where another one is ahead.

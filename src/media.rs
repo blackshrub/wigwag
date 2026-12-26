@@ -1,9 +1,10 @@
 //! Files that are sent or received, stored once by the hash of their content.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::body::Bytes;
 use base64::Engine as _;
@@ -13,6 +14,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
+use crate::bucket::Bucket;
 use crate::convert::kind_in;
 use crate::core::ApiError;
 use crate::ops::types::Media;
@@ -145,24 +147,75 @@ pub struct MediaStore {
     /// For the files of a connected program, which may be next to this one.
     home: OnceLock<reqwest::Client>,
     trusted: Trusted,
+    /// Where files stay when they are not kept on this disk.
+    pub bucket: Option<Arc<Bucket>>,
 }
 
 impl MediaStore {
     /// Files are never fetched from inside the own network, except from the hosts named in `trusted`.
-    pub fn open(folder: PathBuf, trusted: Vec<String>) -> anyhow::Result<Self> {
+    pub fn open(folder: PathBuf, trusted: Vec<String>, bucket: Option<Bucket>) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&folder)?;
         let trusted = Arc::new(trusted);
-        Ok(Self { folder, http: OnceLock::new(), home: OnceLock::new(), trusted })
+        Ok(Self { folder, http: OnceLock::new(), home: OnceLock::new(), trusted, bucket: bucket.map(Arc::new) })
     }
 
     fn http(&self) -> &reqwest::Client {
         self.http.get_or_init(|| outside(&self.trusted))
     }
 
-    /// Two letters of the hash as a folder keeps every folder small.
     pub fn path(&self, id: &str) -> Option<PathBuf> {
-        let valid = id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        valid.then(|| self.folder.join(&id[..2]).join(id))
+        is_id(id).then(|| place(&self.folder, id))
+    }
+
+    /// The file on this disk, brought from the bucket when it is only there. Nothing means that there is no such file.
+    pub async fn here(&self, id: &str) -> Result<Option<PathBuf>, ApiError> {
+        let Some(path) = self.path(id) else { return Ok(None) };
+        let used = tokio::fs::metadata(&path).await.and_then(|m| m.modified()).ok();
+        let Some(bucket) = &self.bucket else { return Ok(used.map(|_| path)) };
+        if let Some(used) = used {
+            // The copy leaves a day after its last use, and it must not leave now.
+            if used.elapsed().is_ok_and(|age| age > Duration::from_secs(3600)) {
+                touch(&path);
+            }
+            return Ok(Some(path));
+        }
+        if !bucket.has(id).await? {
+            return Ok(None);
+        }
+        let failed = |e: anyhow::Error| {
+            ApiError::new(
+                502,
+                "BUCKET_UNREACHABLE",
+                format!("The file did not come: {}.", format!("{e:#}").trim_end_matches('.')),
+            )
+        };
+        let Some(answer) = bucket.get(id).await.map_err(failed)? else { return Ok(None) };
+        let pieces = answer.bytes_stream().map(|piece| piece.map_err(|e| failed(e.into())));
+        let got = self.receive(pieces).await?;
+        if got != id {
+            self.remove(&got).await?;
+            return Err(failed(anyhow::anyhow!("the bucket holds something else under its name")));
+        }
+        Ok(Some(path))
+    }
+
+    /// Removes a file for good, here and in the bucket. True when it was on this disk.
+    pub async fn remove(&self, id: &str) -> Result<bool, ApiError> {
+        let Some(path) = self.path(id) else { return Ok(false) };
+        if let Some(bucket) = &self.bucket {
+            bucket.forget(id).await?;
+        }
+        Ok(tokio::fs::remove_file(path).await.is_ok())
+    }
+
+    /// Removes the files that nobody used since `before` and nothing needs. Returns how many.
+    pub async fn remove_unused(&self, before: SystemTime, needed: HashSet<String>) -> anyhow::Result<usize> {
+        let (folder, needed) = (self.folder.clone(), Arc::new(needed));
+        let still = needed.clone();
+        let gone = tokio::task::spawn_blocking(move || unused_since(&folder, before, &still)).await??;
+        let Some(bucket) = &self.bucket else { return Ok(gone) };
+        let before = before.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        bucket.forget_unused(before, Arc::unwrap_or_clone(needed)).await
     }
 
     pub async fn put(&self, bytes: &[u8]) -> Result<String, ApiError> {
@@ -204,6 +257,9 @@ impl MediaStore {
             Ok::<_, std::io::Error>(id)
         };
         let result = moved.await;
+        if let (Ok(id), Some(bucket)) = (&result, &self.bucket) {
+            bucket.arrived(id);
+        }
         if result.is_err() {
             let _ = tokio::fs::remove_file(&part).await;
         }
@@ -297,13 +353,6 @@ impl MediaStore {
         self.keep(part, flushed.map(|()| hex::encode(hash.finalize()))).await
     }
 
-    pub async fn kind(&self, path: &Path) -> Result<Option<&'static str>, ApiError> {
-        let mut head = [0u8; 64];
-        let mut file = tokio::fs::File::open(path).await.map_err(anyhow::Error::from)?;
-        let read = tokio::io::AsyncReadExt::read(&mut file, &mut head).await.map_err(anyhow::Error::from)?;
-        Ok(kind_in(&head[..read]))
-    }
-
     /// The first part of a web page, for its title and picture.
     pub async fn page(&self, url: &str) -> Result<(reqwest::Url, String), ApiError> {
         let address: reqwest::Url = url.parse().map_err(|_| bad(format!("\"{url}\" is not a web address.")))?;
@@ -344,17 +393,53 @@ impl MediaStore {
             _ => return Err(bad("Give the file as one of url, base64 or id.")),
         };
         let gone = || ApiError::new(404, "MEDIA_NOT_FOUND", "There is no file with this id. Upload it again.");
-        let path = self.path(&id).filter(|p| p.is_file()).ok_or_else(gone)?;
+        let path = self.here(&id).await?.ok_or_else(gone)?;
         // A file in use counts as new, so the cleaning lets it stay.
-        let _ = std::fs::File::open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        touch(&path);
         if media.mime.is_none() {
             let named = || media.name.as_deref().and_then(by_name);
-            media.mime = Some(self.kind(&path).await?.or_else(named).unwrap_or("application/octet-stream").into());
+            media.mime = Some(kind(&path).await?.or_else(named).unwrap_or("application/octet-stream").into());
         }
         media.id = Some(id);
         media.file = Some(path);
         Ok(())
     }
+}
+
+/// Other names in the folder are notes about a file, or files that are still arriving.
+pub fn is_id(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Two letters of the hash as a folder keeps every folder small.
+pub fn place(folder: &Path, id: &str) -> PathBuf {
+    folder.join(&id[..2]).join(id)
+}
+
+fn touch(path: &Path) {
+    let _ = std::fs::File::open(path).and_then(|f| f.set_modified(SystemTime::now()));
+}
+
+pub async fn kind(path: &Path) -> anyhow::Result<Option<&'static str>> {
+    let mut head = [0u8; 64];
+    let mut file = tokio::fs::File::open(path).await?;
+    let read = tokio::io::AsyncReadExt::read(&mut file, &mut head).await?;
+    Ok(kind_in(&head[..read]))
+}
+
+fn unused_since(folder: &Path, before: SystemTime, needed: &HashSet<String>) -> std::io::Result<usize> {
+    let mut gone = 0;
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let about = entry.metadata()?;
+        if about.is_dir() {
+            gone += unused_since(&entry.path(), before, needed)?;
+        } else if about.modified()? < before && !entry.file_name().to_str().is_some_and(|n| needed.contains(n)) {
+            std::fs::remove_file(entry.path())?;
+            gone += 1;
+        }
+    }
+    Ok(gone)
 }
 
 /// Text says nothing about its kind inside, so its name decides.
@@ -400,7 +485,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_is_kept_once_and_private_addresses_are_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let store = MediaStore::open(dir.path().join("media"), Vec::new()).unwrap();
+        let store = MediaStore::open(dir.path().join("media"), Vec::new(), None).unwrap();
         let mut first = Media { base64: Some("data:image/png;base64,iVBORw0KGgo=".into()), ..Media::default() };
         store.fill(&mut first).await.unwrap();
         assert_eq!(first.mime.as_deref(), Some("image/png"));

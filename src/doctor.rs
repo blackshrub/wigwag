@@ -141,6 +141,18 @@ async fn running(listen: &str) -> Finding {
     }
 }
 
+async fn bucket() -> Option<Finding> {
+    let place = settings::bucket()?;
+    let tried = async { crate::bucket::Remote::open(&place)?.try_it().await };
+    Some(match tried.await {
+        Ok(()) => fine(format!("The bucket {} takes files and gives them back.", place.bucket)),
+        Err(e) => broken(
+            format!("The bucket {} does not work: {}.", place.bucket, format!("{e:#}").trim_end_matches('.')),
+            "Compare the WIGWAG_S3_ settings with your storage. Until then files stay on this disk.",
+        ),
+    })
+}
+
 async fn whatsapp() -> Finding {
     let folder = std::env::temp_dir().join(format!("doctor-{}", uuid::Uuid::new_v4().simple()));
     let made = std::fs::create_dir_all(&folder);
@@ -184,9 +196,9 @@ pub async fn local(data: &Path, listen: &str) -> Vec<Finding> {
 
 /// Prints what it finds. False when something is broken.
 pub async fn run(data: &Path, listen: &str, offline: bool) -> bool {
-    let (mut found, outside) =
-        tokio::join!(local(data, listen), async { if offline { None } else { Some(whatsapp().await) } });
-    found.extend(outside);
+    let (mut found, files, outside) =
+        tokio::join!(local(data, listen), bucket(), async { if offline { None } else { Some(whatsapp().await) } });
+    found.extend(files.into_iter().chain(outside));
     for f in &found {
         let mark = match f.level {
             Level::Fine => "  ok      ",

@@ -191,12 +191,12 @@ impl Webhooks {
 /// Stores an event and its deliveries.
 pub fn enqueue(c: &Connection, hooks: &Webhooks, device: &str, event: &str, payload: &Value) -> rusqlite::Result<()> {
     let at = now();
-    c.prepare_cached("INSERT INTO events (device_id, event, data, at) VALUES (?1, ?2, ?3, ?4)")?.execute(params![
-        device,
-        event,
-        payload.to_string(),
-        at
-    ])?;
+    // The last events of a device may come after it was removed, and nothing of it stays then.
+    let sql = "INSERT INTO events (device_id, event, data, at) SELECT ?1, ?2, ?3, ?4
+        WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?1)";
+    if c.prepare_cached(sql)?.execute(params![device, event, payload.to_string(), at])? == 0 {
+        return Ok(());
+    }
     address(c, hooks, device, event, payload, at, None).map(drop)
 }
 

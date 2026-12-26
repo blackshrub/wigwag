@@ -646,9 +646,7 @@ impl Core {
         let (row, call) = (device.to_owned(), call.to_owned());
         let sql = "UPDATE calls SET recording = NULL WHERE device_id = ?1 AND id = ?2";
         self.store.write(move |c| c.execute(sql, params![row, call])).await?;
-        if let Some(path) = self.media.path(&id) {
-            let _ = tokio::fs::remove_file(path).await;
-        }
+        self.media.remove(&id).await?;
         Ok(())
     }
 }

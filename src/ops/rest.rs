@@ -138,8 +138,10 @@ async fn gather(
 /// The bytes of a stored file, whole or the part that was asked for.
 pub(crate) async fn file(core: &Core, about: &Value, asked: &HeaderMap) -> Response {
     let text = |name: &str| about.get(name).and_then(Value::as_str);
-    let Some(path) = text("id").and_then(|id| core.media.path(id)) else {
-        return failure(&ApiError::new(404, "MEDIA_NOT_FOUND", "There is no such file."));
+    let path = match core.media.here(text("id").unwrap_or_default()).await {
+        Ok(Some(path)) => path,
+        Ok(None) => return failure(&ApiError::new(404, "MEDIA_NOT_FOUND", "There is no such file.")),
+        Err(e) => return failure(&e),
     };
     let mime = text("mime").unwrap_or("application/octet-stream");
     let mut request = Request::new(Body::empty());

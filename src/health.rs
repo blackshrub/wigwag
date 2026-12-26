@@ -55,6 +55,9 @@ pub struct Metrics {
     pub uptime_seconds: u64,
     pub devices: Vec<DeviceMetrics>,
     pub webhooks: WebhookMetrics,
+    /// Only when files are kept in a bucket.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<crate::bucket::BucketMetrics>,
     pub system: SystemMetrics,
 }
 
@@ -189,6 +192,7 @@ impl Core {
                 refused: read(&self.health.webhooks_refused),
                 waiting,
             },
+            bucket: self.media.bucket.as_ref().map(|b| b.metrics()),
             system,
         })
     }
@@ -223,6 +227,11 @@ impl Metrics {
         let answers = answers.map(|(name, n)| (format!("{{result=\"{name}\"}}"), n as f64)).to_vec();
         family("webhook_attempts_total", "counter", "Webhook requests by result.", answers);
         family("webhook_waiting", "gauge", "Webhook requests still to be made.", one(self.webhooks.waiting as f64));
+        if let Some(bucket) = &self.bucket {
+            family("bucket_waiting", "gauge", "Files that are not in the bucket yet.", one(bucket.waiting as f64));
+            let help = "Whether the last attempt to reach the bucket worked.";
+            family("bucket_up", "gauge", help, one(bucket.error.is_none().into()));
+        }
         let s = &self.system;
         family("cpu_seconds_total", "counter", "Processor time used.", one(s.cpu_seconds));
         family("memory_bytes", "gauge", "Memory in use.", one(s.memory_bytes as f64));

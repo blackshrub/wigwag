@@ -75,7 +75,7 @@ Repeat it with [`bench/gateways/field.mjs`](../bench/gateways/field.mjs). Every 
 | Moves numbers in without a QR code | yes | no | no | no | no | no | no | no | only from waxum |
 | Dashboard | yes | yes | yes | yes | yes | yes | no | yes | yes |
 | PostgreSQL | not yet | yes | yes | yes | yes | yes | no | yes | yes |
-| Files on S3 | not yet | yes | yes | yes | yes | yes | yes | yes | recordings |
+| Files on S3 | yes | yes | yes | yes | yes | yes | yes | yes | recordings |
 | Chatwoot | yes | yes | yes | yes | yes | no | yes | no | no |
 | Official Cloud API too | not yet | no | yes | no | no | no | no | no | yes |
 | Ready-made image | not yet | yes | yes | yes | yes | yes | yes | yes | yes |

@@ -29,7 +29,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 
 - **You run another gateway.** Write a reader in `src/moves/` for its folder. `src/moves/gowa.rs` is the example.
 - **You have a spare number.** Link it and tell us what differs from `--demo`. This helps more than anything else right now.
-- **You like interfaces.** The dashboard has not been started.
+- **You like interfaces.** The dashboard is in `web/`. Say where you got stuck in it.
 - **You speak another client library.** Run its examples against `--demo` and report what breaks.
 - **You doubt a number.** Run the scripts in `bench/` on your machine and send the result, also when we lose.
 

@@ -1,7 +1,6 @@
 //! How long things stay, and everything about one person: handed over or erased on request.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::Weak;
 use std::time::{Duration, SystemTime};
 
@@ -111,21 +110,6 @@ fn needed(c: &Connection) -> rusqlite::Result<HashSet<String>> {
     Ok(found)
 }
 
-fn unused_since(folder: &Path, before: SystemTime, needed: &HashSet<String>) -> std::io::Result<usize> {
-    let mut gone = 0;
-    for entry in std::fs::read_dir(folder)? {
-        let entry = entry?;
-        let about = entry.metadata()?;
-        if about.is_dir() {
-            gone += unused_since(&entry.path(), before, needed)?;
-        } else if about.modified()? < before && !entry.file_name().to_str().is_some_and(|n| needed.contains(n)) {
-            std::fs::remove_file(entry.path())?;
-            gone += 1;
-        }
-    }
-    Ok(gone)
-}
-
 /// The indexes that finding old messages needs. Without a limit they would only cost time at every message.
 fn prepare(c: &Connection, keep: Keep) -> rusqlite::Result<()> {
     c.execute_batch(if keep.messages.is_some() {
@@ -226,9 +210,8 @@ impl Core {
         }
         if let Some(time) = keep.files {
             let needed = self.store.read(needed).await?;
-            let folder = self.store.folder.join("media");
             let before = SystemTime::now() - Duration::from_secs(time.unsigned_abs());
-            swept.files = tokio::task::spawn_blocking(move || unused_since(&folder, before, &needed)).await??;
+            swept.files = self.media.remove_unused(before, needed).await?;
         }
         if keep.no_content && swept != Swept::default() {
             self.store.settle().await?;
@@ -390,9 +373,7 @@ impl Core {
         });
         let mut gone = 0;
         for id in unused.await? {
-            if let Some(path) = self.media.path(&id) {
-                gone += usize::from(tokio::fs::remove_file(path).await.is_ok());
-            }
+            gone += usize::from(self.media.remove(&id).await?);
         }
         Ok(gone)
     }

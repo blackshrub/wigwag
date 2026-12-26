@@ -37,6 +37,12 @@ const KNOWN: &[&str] = &[
     "WIGWAG_NEW_CHATS_PER_DAY",
     "WIGWAG_NEW_CHATS_PER_MINUTE",
     "WIGWAG_PROXY",
+    "WIGWAG_S3_BUCKET",
+    "WIGWAG_S3_ENDPOINT",
+    "WIGWAG_S3_KEY_ID",
+    "WIGWAG_S3_PREFIX",
+    "WIGWAG_S3_REGION",
+    "WIGWAG_S3_SECRET",
     "WIGWAG_THREADS",
     "WIGWAG_WEBHOOK",
     "WIGWAG_WEBHOOK_EVENTS",
@@ -96,6 +102,20 @@ pub fn keep(data: &Path, new: &[(&str, String)]) -> Result<()> {
     std::io::Write::write_all(&mut to, lines.as_bytes())?;
     to.sync_all()?;
     Ok(std::fs::rename(next, file)?)
+}
+
+/// The bucket for files. The names of GOWA work too, when its own switch for them is on.
+pub fn bucket() -> Option<crate::bucket::Place> {
+    let theirs = env(&["MEDIA_STORAGE"]).is_some_and(|v| v.trim().eq_ignore_ascii_case("s3"));
+    let one = |ours: &str, name: &str| env(&[ours, name][..if theirs { 2 } else { 1 }]);
+    Some(crate::bucket::Place {
+        bucket: one("WIGWAG_S3_BUCKET", "S3_BUCKET")?.trim().to_owned(),
+        endpoint: one("WIGWAG_S3_ENDPOINT", "S3_ENDPOINT").map(|e| e.trim().to_owned()),
+        region: one("WIGWAG_S3_REGION", "S3_REGION").map(|r| r.trim().to_owned()),
+        prefix: one("WIGWAG_S3_PREFIX", "S3_PREFIX").unwrap_or_default(),
+        key_id: one("WIGWAG_S3_KEY_ID", "S3_ACCESS_KEY_ID").unwrap_or_default(),
+        secret: one("WIGWAG_S3_SECRET", "S3_SECRET_ACCESS_KEY").unwrap_or_default(),
+    })
 }
 
 /// The names that GOWA uses for it, which work here as they are.
@@ -162,7 +182,7 @@ mod tests {
     fn every_setting_in_the_program_and_the_readme_is_known() {
         let texts =
             [include_str!("main.rs"), include_str!("../README.md"), include_str!("cli.rs"), include_str!("backup.rs")];
-        let letter = |c: char| c.is_ascii_uppercase() || c == '_';
+        let letter = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
         for text in texts {
             for name in text.split(|c| !letter(c)).filter(|w| w.starts_with("WIGWAG_")) {
                 assert!(KNOWN.contains(&name), "{name} is missing");

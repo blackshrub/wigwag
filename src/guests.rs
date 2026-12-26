@@ -1,6 +1,6 @@
 //! The playground of a `--demo` server: every visitor gets a device and a key of their own for an hour.
 
-use std::path::Path;
+use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
@@ -81,19 +81,6 @@ impl Core {
     }
 }
 
-/// Files are shared by their content and not by device, so their age decides.
-fn forget_files(folder: &Path, before: SystemTime) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(folder)?.flatten() {
-        let about = entry.metadata()?;
-        if about.is_dir() {
-            forget_files(&entry.path(), before)?;
-        } else if about.modified()? < before {
-            std::fs::remove_file(entry.path())?;
-        }
-    }
-    Ok(())
-}
-
 pub async fn clean(core: std::sync::Weak<Core>) {
     let mut beat = tokio::time::interval(Duration::from_secs(60));
     loop {
@@ -102,8 +89,8 @@ pub async fn clean(core: std::sync::Weak<Core>) {
         if let Err(e) = core.see_off(now()).await {
             tracing::warn!(error = %e, "could not see a guest off");
         }
-        let folder = core.store.folder.join("media");
+        // Files are shared by their content and not by device, so their age decides.
         let before = SystemTime::now() - Duration::from_secs(2 * STAYS as u64);
-        let _ = tokio::task::spawn_blocking(move || forget_files(&folder, before)).await;
+        let _ = core.media.remove_unused(before, HashSet::new()).await;
     }
 }

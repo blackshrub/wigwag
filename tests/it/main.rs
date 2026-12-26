@@ -2,6 +2,7 @@
 
 mod automation;
 mod backup;
+mod bucket;
 mod calls;
 mod chatwoot;
 mod common;

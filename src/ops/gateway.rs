@@ -290,11 +290,11 @@ async fn forward(cx: &Context, i: Forward) -> Result<Message, ApiError> {
 async fn described(cx: &Context, media: Media) -> Result<FileInfo, ApiError> {
     let none = || ApiError::new(404, "MEDIA_NOT_FOUND", "There is no such file.");
     let id = media.id.ok_or_else(none)?;
-    let path = cx.core.media.path(&id).ok_or_else(none)?;
+    let path = cx.core.media.here(&id).await?.ok_or_else(none)?;
     let size = tokio::fs::metadata(&path).await.map_err(|_| none())?.len();
     let mime = match media.mime {
         Some(mime) => mime,
-        None => cx.core.media.kind(&path).await?.unwrap_or("application/octet-stream").into(),
+        None => crate::media::kind(&path).await?.unwrap_or("application/octet-stream").into(),
     };
     Ok(FileInfo { url: format!("{}/v1/media/{id}", cx.core.settings.base_path), id, name: media.name, mime, size })
 }

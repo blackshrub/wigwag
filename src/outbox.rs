@@ -535,7 +535,9 @@ impl Core {
         let mut found = self.message(device, id).await?;
         let none = || ApiError::new(404, "NO_FILE", "This message has no file.");
         let mut media = found.content.as_ref().and_then(Content::file).cloned().ok_or_else(none)?;
-        if let Some(path) = media.id.as_deref().and_then(|id| self.media.path(id)).filter(|p| p.is_file()) {
+        if let Some(id) = &media.id
+            && let Some(path) = self.media.here(id).await?
+        {
             media.file = Some(path);
             return Ok(media);
         }
@@ -884,7 +886,11 @@ impl Core {
         }
         if due.out.raw.is_none() && !due.out.content.files().is_empty() {
             for file in due.out.content.files() {
-                file.file = file.id.as_deref().and_then(|id| self.media.path(id));
+                let Some(id) = file.id.as_deref() else { continue };
+                file.file = match self.media.here(id).await {
+                    Ok(path) => path,
+                    Err(e) => return Ok(Err(SendFailure::Retry(e.message))),
+                };
             }
             let raw = match link.prepare(&due.out).await {
                 Ok(raw) => raw,

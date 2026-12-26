@@ -488,7 +488,7 @@ async fn ready(store: &MediaStore, media: &mut Media, want: Want) -> Result<(), 
         Some(made) => made,
         None => {
             let _turn = WORKERS.acquire().await.map_err(internal)?;
-            let kind = store.kind(&path).await?.ok_or_else(|| unsupported("a kind of file"))?;
+            let kind = crate::media::kind(&path).await?.ok_or_else(|| unsupported("a kind of file"))?;
             let made = Job { store, path: &path, kind, id, size }.make(want).await?;
             tokio::fs::write(&note, serde_json::to_vec(&made).map_err(internal)?).await.map_err(internal)?;
             made

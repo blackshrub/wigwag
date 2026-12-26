@@ -15,6 +15,7 @@ use tokio::sync::{Notify, broadcast, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::access::Access;
+use crate::bucket::Bucket;
 use crate::engine::{Engine, Inbound, Link, LinkEvent, Passkey, Proxy, Reach, Sink};
 use crate::health::{Counts, Health};
 use crate::media::MediaStore;
@@ -77,6 +78,8 @@ pub struct Settings {
     pub answer_within: i64,
     /// Hosts inside the own network that files may be fetched from, such as `minio`.
     pub media_hosts: Vec<String>,
+    /// Where files stay, when that is not the disk of this server.
+    pub bucket: Option<crate::bucket::Place>,
     /// The proxy of every device that has none of its own.
     pub proxy: Option<String>,
     /// How many visitors a `--demo` server takes at once. None means that it is no playground.
@@ -248,7 +251,9 @@ pub fn address(phone: &str) -> Result<String, ApiError> {
 impl Core {
     pub async fn start(store: Store, engine: Arc<dyn Engine>, settings: Settings) -> Result<Arc<Self>> {
         let access = Access::open(&store, &settings.owner_secrets).await?;
-        let media = MediaStore::open(store.folder.join("media"), settings.media_hosts.clone())?;
+        let files = store.folder.join("media");
+        let bucket = settings.bucket.as_ref().map(|b| Bucket::open(b, store.clone(), files.clone())).transpose()?;
+        let media = MediaStore::open(files, settings.media_hosts.clone(), bucket)?;
         let proxy = settings.proxy.as_deref().map(Proxy::parse).transpose()?;
         let wanted = settings.clone();
         let webhooks = Arc::new(store.read(move |c| Webhooks::open(c, &wanted)).await?);
@@ -288,6 +293,9 @@ impl Core {
         }
         tokio::spawn(webhook::deliver(core.clone()));
         tokio::spawn(crate::chatwoot::serve(core.clone()));
+        if let Some(bucket) = &core.media.bucket {
+            tokio::spawn(crate::bucket::run(Arc::downgrade(bucket)));
+        }
         tokio::spawn(crate::schedule::run_clock(Arc::downgrade(&core)));
         tokio::spawn(crate::live::run(Arc::downgrade(&core)));
         tokio::spawn(crate::keep::run(Arc::downgrade(&core)));

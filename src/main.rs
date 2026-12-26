@@ -146,6 +146,7 @@ async fn run() -> Result<()> {
         media_hosts: env(&["WIGWAG_MEDIA_HOSTS"])
             .map(|hosts| hosts.split(',').map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect())
             .unwrap_or_default(),
+        bucket: wigwag::settings::bucket(),
         proxy: env(&["WIGWAG_PROXY", "WHATSAPP_PROXY"]),
     };
     let Some(opened) = opened else {
