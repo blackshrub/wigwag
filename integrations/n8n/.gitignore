@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.tgz
+nodes/Wigwag/operations.json
+nodes/Wigwag/wigwag.svg

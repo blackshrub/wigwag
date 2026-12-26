@@ -1,0 +1,25 @@
+{
+  "name": "n8n-nodes-wigwag",
+  "version": "0.1.0",
+  "description": "n8n nodes for Wigwag, the self-hosted WhatsApp gateway that follows every message until it is read",
+  "keywords": ["n8n-community-node-package", "whatsapp", "wigwag"],
+  "license": "MIT",
+  "homepage": "https://wigwag.tesarg.com",
+  "repository": { "type": "git", "url": "git+https://github.com/blackshrub/wigwag.git", "directory": "integrations/n8n" },
+  "scripts": {
+    "build": "node build.mjs && tsc && cp nodes/Wigwag/*.svg dist/nodes/Wigwag/",
+    "prepack": "npm run build"
+  },
+  "files": ["dist", "README.md"],
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "credentials": ["dist/credentials/WigwagApi.credentials.js"],
+    "nodes": ["dist/nodes/Wigwag/Wigwag.node.js", "dist/nodes/Wigwag/WigwagTrigger.node.js"]
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "n8n-workflow": "^3.7.3",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": { "n8n-workflow": "*" }
+}

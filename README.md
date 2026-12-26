@@ -369,6 +369,11 @@ is needed. If the bucket does not answer, messages go on and the files wait. Fil
 you delete here is deleted there. `wigwag doctor` tries the bucket and says what is wrong with it. The `S3_` settings of GOWA work too, with
 `MEDIA_STORAGE=s3`. A backup holds the files on the disk. Those in the bucket stay where they are.
 
+### n8n
+
+[`integrations/n8n`](integrations/n8n) has two nodes for n8n: one does everything the API can, the other starts a workflow when something
+happens on WhatsApp. The release page has them as one file.
+
 ### A copy in PostgreSQL
 
 Wigwag keeps its data in its own folder. For reports you can have a live copy in PostgreSQL 12 or later, a second behind the gateway:
@@ -396,7 +401,7 @@ We would rather tell you here than let you find out later.
 
 - **No program for Windows or macOS.** Docker runs it there.
 - **PostgreSQL holds a copy only.** The data itself stays in the folder of the gateway, so two servers cannot share it.
-- **No n8n node, and no OAuth for agents.**
+- **No OAuth for agents.** They use a key.
 - **No official Cloud API.** It is planned behind the same routes.
 
 Every line of the comparison with the other gateways is in [docs/comparison.md](docs/comparison.md), also the ones where another one is ahead.
