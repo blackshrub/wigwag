@@ -3,9 +3,10 @@ import { Show } from 'solid-js';
 import { ask } from '../api';
 import { go, href } from '../route';
 import { device, may, readDevices } from '../state';
-import { Act, copy, Empty, Head, Note, sure, tell } from '../ui/parts';
-import { doing, nameOf } from '../ui/shell';
+import { Act, copy, Empty, Head, sure, tell } from '../ui/parts';
+import { nameOf } from '../ui/shell';
 import { many, moment, phone } from '../words';
+import { Health } from './health';
 import { Settings } from './settings';
 
 export const NumberScreen = () => (
@@ -54,23 +55,8 @@ export const NumberScreen = () => (
       return (
         <div class="page narrow">
           <Head title={nameOf(d)} about={d.jid ? phone(d.jid) : 'Not linked yet'} />
-          <Show
-            when={doing(d).kind === 'good'}
-            fallback={
-              <Note kind={doing(d).kind === 'bad' ? 'bad' : 'ask'}>
-                <b>{doing(d).text}.</b>{' '}
-                <Show
-                  when={d.restricted_until}
-                  fallback={d.jid ? 'Messages wait here and go out when the number is back.' : 'Scan the code with the phone to begin.'}
-                >
-                  WhatsApp stopped this number from writing to new people. Chats that exist go on as usual, and blasts wait until it ends.
-                </Show>
-              </Note>
-            }
-          >
-            <Note kind="good">
-              <b>Connected.</b> Messages go out and come in.
-            </Note>
+          <Show when={may('read')}>
+            <Health device={d.id} linked={!!d.jid} />
           </Show>
           <dl class="facts">
             <div>

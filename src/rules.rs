@@ -48,6 +48,9 @@ pub struct DeviceSettings {
     /// New chats this device may start per day. When left out it grows with the age of the link: 20 on the first day,
     /// no limit after a month. 0 means no limit.
     pub new_chats_per_day: Option<i64>,
+    /// Every so many hours the number sends a message to itself, which deletes itself again. When WhatsApp does not
+    /// answer it, the connection is opened anew. 0 means never.
+    pub self_test_hours: u32,
 }
 
 impl Default for DeviceSettings {
@@ -64,6 +67,7 @@ impl Default for DeviceSettings {
             reject_call_reply: None,
             new_chats_per_minute: None,
             new_chats_per_day: None,
+            self_test_hours: 0,
         }
     }
 }

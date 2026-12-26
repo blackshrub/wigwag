@@ -3,6 +3,7 @@
 mod automation;
 mod calls;
 mod common;
+mod condition;
 mod content;
 mod dashboard;
 mod flow;

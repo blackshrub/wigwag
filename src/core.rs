@@ -1,7 +1,7 @@
 //! Devices and number health.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use rusqlite::params;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::access::Access;
@@ -160,6 +160,14 @@ pub(crate) struct Line {
     turn: AtomicU64,
     pub(crate) wake: Notify,
     pub(crate) counts: Counts,
+    /// When WhatsApp last said anything on this connection.
+    pub(crate) heard: AtomicI64,
+    /// When a connection without an answer was last replaced.
+    pub(crate) revived: AtomicI64,
+    /// The message to the own number that waits for its answer: nothing, or the code of a refusal.
+    pub(crate) test: Mutex<Option<(String, oneshot::Sender<Option<String>>)>>,
+    /// One test at a time.
+    pub(crate) testing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Line {
@@ -281,6 +289,7 @@ impl Core {
         tokio::spawn(crate::live::run(Arc::downgrade(&core)));
         tokio::spawn(crate::keep::run(Arc::downgrade(&core)));
         tokio::spawn(crate::access::run(Arc::downgrade(&core)));
+        tokio::spawn(crate::condition::run(Arc::downgrade(&core)));
         if core.settings.guests > 0 {
             tokio::spawn(crate::guests::clean(Arc::downgrade(&core)));
         }
@@ -314,6 +323,10 @@ impl Core {
             turn: AtomicU64::new(0),
             wake: Notify::new(),
             counts: Counts::default(),
+            heard: AtomicI64::new(0),
+            revived: AtomicI64::new(0),
+            test: Mutex::default(),
+            testing: Arc::default(),
         });
         self.lines.write().unwrap().insert(id.into(), line.clone());
         tokio::spawn(run_queue(self.me.clone(), id.into(), Arc::downgrade(&line)));
@@ -415,6 +428,10 @@ impl Core {
 
     /// Closes the connection and opens a new one.
     pub async fn reconnect(&self, id: &str) -> Result<(), ApiError> {
+        self.reconnect_for(id, "reconnect").await
+    }
+
+    pub(crate) async fn reconnect_for(&self, id: &str, reason: &str) -> Result<(), ApiError> {
         let line = self.line(id)?;
         if let Some(link) = line.link.lock().await.take() {
             link.stop().await;
@@ -422,7 +439,7 @@ impl Core {
         *line.qr.lock().unwrap() = None;
         *line.passkey.lock().unwrap() = NO_PASSKEY;
         if line.online.swap(false, Ordering::Relaxed) {
-            self.device_event(id, "device.disconnected", json!({ "reason": "reconnect" })).await?;
+            self.device_event(id, "device.disconnected", json!({ "reason": reason })).await?;
         }
         self.connect(id, &line).await
     }
@@ -616,6 +633,16 @@ impl Core {
 
     async fn handle(&self, device: &str, event: LinkEvent) -> Result<()> {
         let Ok(line) = self.line(device) else { return Ok(()) };
+        if !matches!(event, LinkEvent::Offline { .. }) {
+            line.heard.store(now(), Ordering::Relaxed);
+        }
+        if let LinkEvent::Ack { id, refused } = &event {
+            let test = line.test.lock().unwrap().take_if(|(sent, _)| sent == id);
+            if let Some((_, reply)) = test {
+                let _ = reply.send(refused.clone());
+                return Ok(());
+            }
+        }
         match event {
             LinkEvent::Qr { code, ttl } => {
                 let token = uuid::Uuid::new_v4().to_string();
@@ -715,8 +742,9 @@ impl Core {
             LinkEvent::Ack { id, refused: None } => self.advance(device, vec![id], ACCEPTED, None).await?,
             LinkEvent::Ack { id, refused: Some(code) } if code == "463" => {
                 let reason = "WhatsApp is not letting this number start new chats for now. Existing chats still work.";
-                self.fail(device, &id, "WA_REACHOUT_TIMELOCK", reason).await?;
+                // First the number, so whoever sees the message fail also sees why.
                 self.restrict(device, None, Some("463".into())).await?;
+                self.fail(device, &id, "WA_REACHOUT_TIMELOCK", reason).await?;
             }
             LinkEvent::Ack { id, refused: Some(code) } => {
                 self.fail(device, &id, "WA_REFUSED", &format!("WhatsApp refused the message with code {code}."))
@@ -803,6 +831,9 @@ impl Sink for Core {
     }
 
     async fn inbound(&self, device: &str, batch: Vec<Inbound>) -> Result<()> {
+        if let Ok(line) = self.line(device) {
+            line.heard.store(now(), Ordering::Relaxed);
+        }
         self.receive(device, batch).await
     }
 }

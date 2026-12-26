@@ -76,6 +76,19 @@ export const Settings = (p: { device: string; may: boolean }) => {
               />
             </Field>
           </div>
+          <Field
+            label="Test this number every so many hours"
+            hint="It sends a message to itself and deletes it. Without an answer it connects again. Empty or 0 means never."
+          >
+            <input
+              class="in num"
+              type="number"
+              min="0"
+              max="168"
+              value={s().self_test_hours || ''}
+              onChange={(e) => save({ self_test_hours: Number(e.currentTarget.value) || 0 })}
+            />
+          </Field>
           <Field label="Words that mean “no more news”" hint="Whoever sends one of them is left out of every blast.">
             <input class="in" value={s().opt_out_words?.join(', ') ?? ''} onChange={(e) => save({ opt_out_words: words(e) })} />
           </Field>

@@ -103,7 +103,7 @@ async fn own_webhook(cx: &Context) -> Result<Webhook, ApiError> {
 }
 
 pub fn ops() -> Vec<Op> {
-    use Scope::{Admin, Read};
+    use Scope::{Admin, Read, Session};
     use Verb::{Delete, Get, Patch as Change, Post, Put};
     vec![
         op(
@@ -202,6 +202,22 @@ pub fn ops() -> Vec<Op> {
                 }
                 own_webhook(&cx).await
             },
+        ),
+        op(
+            "devices.health",
+            Get,
+            "/devices/{device}/health",
+            Read,
+            "Read how a number is doing, in words: the connection, a restriction, what failed, how many people answer, and what to do about it.",
+            |cx, _: Nothing| async move { cx.core.condition(&cx.device).await },
+        ),
+        op(
+            "devices.test",
+            Post,
+            "/devices/{device}/test",
+            Session,
+            "Test a number: it sends a message to itself, which deletes itself again. When WhatsApp does not answer, the connection is opened anew.",
+            |cx, _: Nothing| async move { cx.core.test_device(&cx.device).await },
         ),
         op(
             "channels.live",

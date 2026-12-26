@@ -30,6 +30,7 @@ const NAMES = [
   'device.qr',
   'device.qr_expired',
   'device.reachout_timelock',
+  'device.self_test',
   'device.temporary_ban',
   'blast.completed',
   'blast.paused',

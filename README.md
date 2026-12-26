@@ -42,6 +42,7 @@ The links are to people who ran into it.
 | The API said OK, but nothing arrived. [1](https://github.com/evolution-foundation/evolution-api/issues/2404) [2](https://github.com/evolution-foundation/evolution-api/issues/2613) | A message is `queued`, `sending`, `accepted`, `delivered`, `read` or `failed` with a reason. It never says accepted before WhatsApp has answered. |
 | The server restarts and messages are lost, or sent twice. | Messages are on disk before you get an answer. After a restart they go out again under the same id, and WhatsApp drops a repeat. |
 | My webhook missed messages. [1](https://github.com/devlikeapro/waha/issues/671) | Events wait on disk and are tried again for hours. Each delivery has a log, and you can send them again. |
+| It says connected, and nothing goes out or comes in. | `GET /v1/devices/{device}/health` says in words what is wrong and what to do. A number can also send itself a message every few hours, and without an answer Wigwag opens a new connection. |
 | "Client outdated", and then waiting for a release. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/733) | Wigwag reads the version WhatsApp Web serves right now and reconnects by itself. |
 | A new number is refused with error 463. [1](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/777) [2](https://github.com/devlikeapro/waha/issues/1904) | New chats are paced from the first message, and a number may start more of them the longer it has been linked. After a 463 it stops by itself and says until when. |
 | Changing gateway means asking every customer to scan again. | `wigwag move` brings the keys, chats, contacts, webhooks and logins here. |
@@ -182,7 +183,7 @@ It is not in the gateway yet. The trial, and the numbers where ours loses, are i
 
 ## What you can build with it
 
-246 operations, each with a route under `/v1`, a line in the OpenAPI file and a tool for agents.
+248 operations, each with a route under `/v1`, a line in the OpenAPI file and a tool for agents.
 
 | Area | What is in it |
 | --- | --- |
@@ -193,7 +194,7 @@ It is not in the gateway yet. The trial, and the numbers where ours loses, are i
 | **Calls** (15) | Play a file, record both sides, or connect a voice program over a WebSocket |
 | **Contacts, chats, labels** (40) | Notes on people, everything about one person in one answer or erased, older messages from the phone, disappearing messages, unread, archive |
 | **Webhooks and events** (10) | Signed deliveries with a log. Send them again one by one, or everything since a moment. A live stream over WebSocket or HTTP that continues where you left |
-| **Devices and keys** (21) | QR, code or passkey. A proxy per device. API keys limited to devices, to kinds of work, in time, to some chats, to a number of messages a day and to hours |
+| **Devices and keys** (23) | QR, code or passkey. A proxy per device. Health in words and a test message to the number itself. API keys limited to devices, to kinds of work, in time, to some chats, to a number of messages a day and to hours |
 
 **Why did this message not arrive?** `GET /v1/devices/{device}/messages/{id}/story` answers with every step and its time, what your webhooks
 were told, and what you can do now.

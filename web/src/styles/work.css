@@ -31,6 +31,16 @@
 .rows > li.cells {
   padding-inline: 0;
 }
+.health {
+  display: grid;
+  gap: 14px;
+}
+.health li {
+  display: grid;
+  grid-template-columns: 18px 150px minmax(0, 1fr);
+  gap: 2px 12px;
+  align-items: start;
+}
 .cells {
   display: grid;
   align-items: center;
@@ -367,6 +377,12 @@ pre {
   font-weight: 500;
 }
 @media (max-width: 760px) {
+  .health li {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .health li > div {
+    grid-column: 2;
+  }
   .cells.out {
     grid-template-columns: 16px minmax(0, 1fr) auto;
   }

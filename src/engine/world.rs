@@ -23,6 +23,8 @@ pub struct World {
     business: Business,
     /// The calls this number declined.
     pub declined: Vec<String>,
+    /// The messages this number deleted for itself.
+    pub deleted: Vec<String>,
 }
 
 fn mug() -> Product {
@@ -531,6 +533,10 @@ impl World {
             }
             A::Decline(a) => {
                 self.declined.push(a.call);
+                Ok(DONE)
+            }
+            A::DeleteForMe(a) => {
+                self.deleted.push(a.key.id);
                 Ok(DONE)
             }
             A::StatusRevoke(a) => return answer(Sent { id: format!("D{}", a.id) }),

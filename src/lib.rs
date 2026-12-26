@@ -5,6 +5,7 @@ pub mod access;
 pub mod blast;
 pub mod calls;
 pub mod cli;
+pub mod condition;
 pub mod content;
 mod convert;
 pub mod core;
