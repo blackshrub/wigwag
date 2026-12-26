@@ -47,7 +47,8 @@ function table(fields: Field[]): HTMLElement {
 async function fill(row: HTMLDetailsElement) {
   if (row.dataset.filled) return;
   row.dataset.filled = 'yes';
-  const op = (await load()).get(row.id)!;
+  const here = row.querySelector('script');
+  const op: Op = here ? JSON.parse(here.textContent!) : (await load()).get(row.id)!;
   const area = op.path.split('/')[4] ?? '';
   const inputs = op.in.map((f) => ({ f, box: make('input', { value: known[`${area}/${f.name}`] ?? f.sample ?? '', placeholder: f.about.slice(0, 60) }) }));
   const asks = op.query.slice(0, 12);
@@ -135,7 +136,7 @@ function search() {
   for (const section of sections) {
     let some = false;
     for (const row of section.querySelectorAll('details')) {
-      const text = `${row.id.replaceAll('_', ' ')} ${row.firstElementChild!.textContent}`.toLowerCase();
+      const text = `${row.id.replaceAll('_', ' ')} ${row.querySelector('summary')!.textContent}`.toLowerCase();
       row.hidden = !words.every((w) => text.includes(w));
       some ||= !row.hidden;
     }

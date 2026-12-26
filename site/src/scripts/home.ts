@@ -30,6 +30,8 @@ const line = (to: string) => (to.endsWith('463') ? eka : shop);
 let stop = new AbortController();
 let last: Last | undefined;
 let answered = false;
+/** The time shown last. A story counts on the clock of the server, live steps on this one, and time never runs back. */
+let latest = 0;
 
 function raise(state: string, at: number, note?: string) {
   const mark = stations.find((s) => s.dataset.state === state);
@@ -63,6 +65,7 @@ function clear() {
   talk.replaceChildren();
   events.replaceChildren();
   answered = false;
+  latest = 0;
   last = undefined;
   sessionStorage.removeItem(LAST);
 }
@@ -79,6 +82,7 @@ function reach(state: string, at: number, data: any) {
   const { to, name, words } = last!;
   const mark = stations.find((s) => s.dataset.state === (state === 'failed' ? 'accepted' : state));
   if (!mark || mark.classList.contains('up') || mark.classList.contains('no')) return;
+  at = latest = Math.max(at, latest);
   if (state !== 'queued') log(at, 'message.state', data);
   if (state === 'failed') return failed(data);
   for (const earlier of ORDER.slice(0, ORDER.indexOf(state) + 1)) raise(earlier, at);
@@ -98,6 +102,7 @@ function reach(state: string, at: number, data: any) {
 function reply(answer: string, at: number) {
   if (answered) return;
   answered = true;
+  at = Math.max(at, latest);
   bubble(answer, true);
   log(at, 'message', { from: last!.name, body: answer });
   say(`${last!.name} wrote back: "${answer}" Your server gets this as a webhook.`);

@@ -34,6 +34,7 @@ const name = (area: string) => area[0].toUpperCase() + area.slice(1).replace('_'
           <h2>{name(area)}</h2>
           {list.map((op) => (
             <details id={op.id} class:list={{ first: op.id === FIRST }}>
+              {op.id === FIRST && <script type="application/json" is:inline set:html={JSON.stringify(op).replaceAll('<', '\\u003c')} />}
               <summary><b class={op.verb}>{op.verb}</b><span class="about">{words(op.about).map((part, i) => (i % 2 ? <code>{part}</code> : part))}</span><code>{op.path.replace('/v1', '')}</code></summary>
             </details>
           ))}
