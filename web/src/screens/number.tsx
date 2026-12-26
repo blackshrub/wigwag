@@ -6,6 +6,7 @@ import { device, may, readDevices } from '../state';
 import { Act, copy, Empty, Head, sure, tell } from '../ui/parts';
 import { nameOf } from '../ui/shell';
 import { many, moment, phone } from '../words';
+import { Chatwoot } from './chatwoot';
 import { Health } from './health';
 import { Settings } from './settings';
 
@@ -107,6 +108,9 @@ export const NumberScreen = () => (
           </Show>
           <Show when={d.jid && may('read')}>
             <Settings device={d.id} may={may('manage')} />
+          </Show>
+          <Show when={d.jid && may('admin')}>
+            <Chatwoot device={d.id} />
           </Show>
         </div>
       );

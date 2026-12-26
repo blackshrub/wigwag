@@ -3,6 +3,7 @@
 mod automation;
 mod backup;
 mod calls;
+mod chatwoot;
 mod common;
 mod condition;
 mod content;

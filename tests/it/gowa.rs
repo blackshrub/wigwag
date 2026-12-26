@@ -21,17 +21,14 @@ const FRIEND: &str = "6281234567890";
 const FRIEND_JID: &str = "6281234567890@s.whatsapp.net";
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
-/// Paths without an answer yet.
-const LATER: [&str; 5] = [
-    "POST /chatwoot/sync",
-    "GET /chatwoot/sync/status",
-    "POST /chatwoot/webhook",
-    "POST /chatwoot/webhook/{device_id}",
-    "GET /chatwoot/configs",
-];
+/// Chatwoot calls these itself, and the contract names no answer for them. chatwoot.rs has their tests.
+const ELSEWHERE: [&str; 2] = ["POST /chatwoot/webhook", "POST /chatwoot/webhook/{device_id}"];
 
 /// Fields of the answers that this test never sees, by the end of their path.
-const NEVER: [&str; 28] = [
+const NEVER: [&str; 30] = [
+    // Only the answer that makes the inbox says so.
+    "GET /chatwoot/configs.results.data.inbox_created",
+    "GET /devices/{device_id}/chatwoot/config.results.inbox_created",
     // GOWA gives the tokens of a call only to who starts or answers it.
     "GET /call/status.results.audio_token",
     "GET /call/status.results.video_token",
@@ -70,10 +67,6 @@ const NEVER: [&str; 28] = [
     "last_message_id",
     "last_run_at",
 ];
-
-fn is_later(path: &str) -> bool {
-    LATER.contains(&path) || path.contains("/chatwoot/")
-}
 
 /// Compares an answer with its shape, and notes which fields it had.
 fn compare(shape: &Value, value: &Value, at: &str, had: &mut BTreeSet<String>, wrong: &mut Vec<String>) {
@@ -268,6 +261,7 @@ async fn every_path_answers_as_in_the_contract() {
     chats(&mut c).await;
     groups(&mut c).await;
     channels(&mut c).await;
+    chatwoot(&mut c).await;
     // Last, because it stops messages to new people.
     let refused = c.ask("POST", "/send/message", json!({ "phone": "6281200000463", "message": "Hi" })).await;
     assert_eq!((refused.0, &refused.1["code"]), (429, &json!("WA_REACHOUT_TIMELOCK")), "{}", refused.1);
@@ -278,7 +272,7 @@ async fn every_path_answers_as_in_the_contract() {
     let (mut all, mut fields) = (BTreeSet::new(), BTreeSet::new());
     for row in &c.contract {
         let path = format!("{} {}", row["method"].as_str().unwrap(), row["path"].as_str().unwrap());
-        if !is_later(&path) {
+        if !ELSEWHERE.contains(&path.as_str()) {
             if row["answer"]["application/json"]["results"].is_object()
                 || row["answer"]["application/json"]["results*"].is_object()
             {
@@ -296,6 +290,7 @@ async fn every_path_answers_as_in_the_contract() {
     let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/parity.md")).unwrap();
     let ticked: BTreeSet<String> =
         page.lines().filter_map(|l| l.strip_prefix("- [x] `")?.split('`').next().map(str::to_owned)).collect();
+    c.called.extend(ELSEWHERE.map(str::to_owned));
     let differ: Vec<_> = ticked.symmetric_difference(&c.called).collect();
     assert!(differ.is_empty(), "docs/parity.md is not up to date about {differ:#?}");
 }
@@ -484,6 +479,52 @@ async fn sending(c: &mut Client) {
     for action in ["start", "recording", "stop"] {
         c.call("POST", "/send/chat-presence", json!({ "phone": FRIEND, "action": action })).await;
     }
+}
+
+async fn chatwoot(c: &mut Client) {
+    let there = crate::chatwoot::Chatwoot::start().await;
+    let config = "/devices/{device_id}/chatwoot/config";
+    let none = c.ask("GET", config, json!({ "device_id": "shop" })).await;
+    assert_eq!((none.0, &none.1["code"]), (404, &json!("CONFIG_NOT_FOUND")));
+    let idle = c.call("GET", "/chatwoot/sync/status", json!({ "device_id": "shop" })).await;
+    assert_eq!(idle["status"], "idle");
+    let none = c.ask("POST", "/chatwoot/sync", json!({ "device_id": "shop" })).await;
+    assert_eq!((none.0, &none.1["code"]), (400, &json!("CHATWOOT_NOT_CONFIGURED")));
+    let wish = json!({
+        "device_id": "shop", "chatwoot_url": there.url, "account_id": 4, "auto_create": true, "inbox_name": "Shop",
+        "api_token": "token", "enabled": true,
+    });
+    let made = c.call("PUT", config, wish).await;
+    assert_eq!(
+        (&made["inbox_id"], &made["inbox_created"], &made["api_token"]),
+        (&json!(7), &json!(true), &json!("****oken"))
+    );
+    assert_eq!(there.has.lock().unwrap().inboxes[0]["name"], "Shop");
+    // The masked token keeps the one that is stored, and an empty secret takes it away.
+    let same = json!({
+        "device_id": "shop", "chatwoot_url": there.url, "account_id": 4, "inbox_id": 7, "api_token": "****oken",
+        "webhook_secret": "mine",
+    });
+    assert_eq!(c.call("PUT", config, same).await["webhook_secret_set"], true);
+    assert_eq!(c.call("GET", config, json!({ "device_id": "shop" })).await["account_id"], 4);
+    let all = c.call("GET", "/chatwoot/configs", json!({ "limit": 5, "offset": 0 })).await;
+    assert_eq!((&all["data"][0]["device_id"], &all["pagination"]["total"]), (&json!("shop"), &json!(1)));
+    // First with a token that no longer works, and then again.
+    for (broken, end) in [(Some(401), "failed"), (None, "completed")] {
+        there.has.lock().unwrap().broken = broken;
+        let sync = json!({ "device_id": "shop", "days_limit": 2, "include_media": false, "include_groups": true });
+        c.call("POST", "/chatwoot/sync", sync).await;
+        let mut state = json!(null);
+        for _ in 0..1000 {
+            state = c.call("GET", "/chatwoot/sync/status", json!({ "device_id": "shop" })).await;
+            if state["status"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(state["status"], end, "{state}");
+    }
+    c.call("DELETE", config, json!({ "device_id": "shop" })).await;
 }
 
 async fn plans(c: &mut Client) {

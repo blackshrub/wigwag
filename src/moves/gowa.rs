@@ -7,12 +7,14 @@ use anyhow::{Context, Result};
 use rusqlite::Row;
 
 use super::{Copy, Number, Old, Stores, counted, know, maybe, signal};
+use crate::chatwoot;
 use crate::content::{Content, Extras};
 use crate::core::now;
 use crate::engine::moved::{Earlier, Keys, Peer, Signed, SyncKey, earlier};
 use crate::engine::{Known, Past, PastChat};
 use crate::ops::types::Address;
 use crate::schedule::{Plan, Repeat, zone};
+use crate::settings::CHATWOOT;
 use crate::webhook::Wish;
 
 pub(super) const NUMBER: &str = "s.whatsapp.net";
@@ -24,8 +26,16 @@ pub(super) const TESTED: [i64; 2] = [16, 67];
 const TESTED_SERVER: i64 = 4;
 
 /// Its own tables, which lie beside the keys when it uses a server.
-pub(super) const TABLES: &[&str] =
-    &["blasts", "chats", "devices", "gowa_schema", "messages", "scheduled_sends", "schema_info"];
+pub(super) const TABLES: &[&str] = &[
+    "blasts",
+    "chats",
+    "chatwoot_device_configs",
+    "devices",
+    "gowa_schema",
+    "messages",
+    "scheduled_sends",
+    "schema_info",
+];
 
 /// The databases of GOWA under this folder, or beside a file somebody named.
 pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
@@ -351,6 +361,10 @@ fn number(
             (number.id, number.webhook, number.proxy, number.linked_at) = row;
         }
         let mut own = vec![number.id.clone(), keys.jid.clone(), plain.clone()];
+        for id in &own {
+            let mut found = history.all("chatwoot_device_configs", "WHERE ?1 IN (device_id, device_jid)", id, inbox)?;
+            number.chatwoot = number.chatwoot.or(found.pop());
+        }
         // Before version 8 there was one number, and its history did not say whose it is.
         own.extend(first.then(String::new));
         let whose = |table| -> Result<&str> {
@@ -426,6 +440,20 @@ fn device(r: &Row) -> rusqlite::Result<Row4> {
     Ok((r.get("device_id")?, webhook, text("proxy_url"), seconds(r, "paired_at").or_else(|| seconds(r, "created_at"))))
 }
 
+/// How the number was connected to an inbox of Chatwoot. The inbox calls the same path here.
+fn inbox(r: &Row) -> rusqlite::Result<chatwoot::Wish> {
+    let text = |column| maybe::<String>(r, column).filter(|t| !t.trim().is_empty());
+    Ok(chatwoot::Wish {
+        url: r.get("chatwoot_url")?,
+        account_id: r.get("account_id")?,
+        token: text("api_token"),
+        inbox_id: maybe(r, "inbox_id"),
+        secret: text("webhook_secret"),
+        paused: !maybe(r, "enabled").unwrap_or(true),
+        ..chatwoot::Wish::default()
+    })
+}
+
 pub(super) fn words(list: Option<String>) -> Vec<String> {
     list.iter().flat_map(|l| l.split(',')).map(|w| w.trim().to_owned()).filter(|w| !w.is_empty()).collect()
 }
@@ -433,6 +461,7 @@ pub(super) fn words(list: Option<String>) -> Vec<String> {
 /// What of its settings we have under another name, and what we have not.
 fn settings(env: &HashMap<String, String>) -> (Vec<(&'static str, String)>, Vec<String>) {
     let get = |name: &str| env.get(name).filter(|v| !v.trim().is_empty());
+    let on = |name: &str| get(name).is_some_and(|v| v == "true" || v == "1");
     let mut ours = Vec::new();
     for (theirs, name) in [
         ("APP_BASIC_AUTH", "WIGWAG_BASIC_AUTH"),
@@ -444,17 +473,18 @@ fn settings(env: &HashMap<String, String>) -> (Vec<(&'static str, String)>, Vec<
     ] {
         ours.extend(get(theirs).map(|value| (name, value.clone())));
     }
+    if on("CHATWOOT_ENABLED") {
+        ours.extend(CHATWOOT.iter().filter_map(|name| get(name).map(|value| (*name, value.clone()))));
+    }
     if get("APP_PORT").is_some() || get("APP_HOST").is_some() {
         let host = get("APP_HOST").map_or("0.0.0.0", String::as_str);
         ours.push(("WIGWAG_LISTEN", format!("{host}:{}", get("APP_PORT").map_or("3000", String::as_str))));
     }
-    let on = |name: &str| get(name).is_some_and(|v| v == "true" || v == "1");
     let mut left = Vec::new();
     let mut say = |yes: bool, what: &str| yes.then(|| left.push(what.to_owned()));
     say(get("WHATSAPP_AUTO_REPLY").is_some(), "The automatic reply. Make a rule for it under automatic replies.");
     say(on("WHATSAPP_AUTO_MARK_READ"), "Marking messages as read by itself. Turn it on in the settings of the device.");
     say(on("WHATSAPP_AUTO_REJECT_CALL"), "Declining calls by itself. Turn it on in the settings of the device.");
-    say(on("CHATWOOT_ENABLED"), "The connection to Chatwoot.");
     (ours, left)
 }
 

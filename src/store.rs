@@ -296,11 +296,12 @@ impl Store {
         let conn = connect(path).with_context(|| format!("open {}", path.display()))?;
         // One transaction, because each statement alone would wait for the disk: 35 waits instead of one.
         conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {SCHEMA} {} {} {} {} COMMIT;",
+            "BEGIN IMMEDIATE; {SCHEMA} {} {} {} {} {} COMMIT;",
             crate::story::SCHEMA,
             crate::limits::SCHEMA,
             crate::session::SCHEMA,
-            crate::condition::SCHEMA
+            crate::condition::SCHEMA,
+            crate::chatwoot::SCHEMA
         ))?;
         let (writer, jobs) = mpsc::channel();
         std::thread::Builder::new().name("store-writer".into()).spawn(move || write_loop(&conn, &jobs))?;

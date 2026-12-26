@@ -1,0 +1,462 @@
+//! From Chatwoot to WhatsApp. An answer is on disk before Chatwoot hears that it arrived, and is sent after that,
+//! because Chatwoot waits only five seconds.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use hmac::{Hmac, KeyInit, Mac};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
+use tokio::task::JoinSet;
+
+use super::{RECEIVER, SOURCE, Wish, words};
+use crate::content::{Content, Extras};
+use crate::core::{ApiError, Core, address, now};
+use crate::engine::Change;
+use crate::ops::types::{Key, Media};
+use crate::ops::whatsapp::Revoke;
+use crate::outbox::NewMessage;
+
+/// After trouble that may pass. Then the agent is told.
+const WAITS: [i64; 4] = [3, 15, 60, 300];
+/// How old a signed request may be.
+const FRESH: i64 = 300;
+const LANES: usize = 16;
+
+fn proven(wish: &Wish, headers: &HeaderMap, query: &BTreeMap<String, String>, body: &[u8]) -> bool {
+    let Some(secret) = wish.secret.as_deref().filter(|s| !s.is_empty()) else { return false };
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+    let signed = |given: &str, parts: &[&[u8]]| {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes a key of any length");
+        parts.iter().for_each(|p| mac.update(p));
+        let given = hex::decode(given.trim_start_matches("sha256=")).unwrap_or_default();
+        mac.verify_slice(&given).is_ok()
+    };
+    if let (Some(at), Some(given)) = (header("x-chatwoot-timestamp"), header("x-chatwoot-signature")) {
+        let fresh = at.parse::<i64>().is_ok_and(|at| (now() - at).abs() <= FRESH);
+        return fresh && signed(given, &[at.as_bytes(), b".", body]);
+    }
+    if let Some(given) = header("x-hub-signature-256") {
+        return signed(given, &[body]);
+    }
+    let plain = header("x-chatwoot-webhook-secret").or(header("x-gowa-chatwoot-secret"));
+    let plain = plain.or(query.get("secret").map(String::as_str)).unwrap_or_default();
+    bool::from(plain.as_bytes().ct_eq(secret.as_bytes()))
+}
+
+enum Wanted {
+    Send,
+    Again,
+    Remove,
+}
+
+/// What the gateway has to do for a webhook. Most of them ask for nothing.
+fn wanted(body: &Value) -> Option<Wanted> {
+    let kind = body["message_type"].as_str().unwrap_or_default();
+    // A greeting, an absence notice and a survey are "template". A person on WhatsApp gets them as well.
+    let ours = body["source_id"].as_str().is_some_and(|s| s.starts_with(SOURCE));
+    if body["private"] == true || ours || !matches!(kind, "outgoing" | "template") {
+        return None;
+    }
+    match body["event"].as_str()? {
+        "message_created" => Some(Wanted::Send),
+        "message_updated" if body["content_attributes"]["deleted"] == true => Some(Wanted::Remove),
+        "message_updated" if body["status"] == "sent" => Some(Wanted::Again),
+        _ => None,
+    }
+}
+
+pub async fn knock(
+    State(core): State<Arc<Core>>,
+    device: Option<Path<String>>,
+    Query(query): Query<BTreeMap<String, String>>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let done = |text: &str| Ok(Json(json!({ "code": "SUCCESS", "message": text })));
+    let invalid = |_| ApiError::new(400, "BAD_REQUEST", "This is not a webhook of Chatwoot.");
+    let body: Value = serde_json::from_slice(&bytes).map_err(invalid)?;
+    let number = |v: &Value| v.as_i64().or(v.as_str().and_then(|t| t.parse().ok())).unwrap_or_default();
+    let (account, inbox) = (number(&body["account"]["id"]), &body["conversation"]["inbox_id"]);
+    let inbox = if inbox.is_null() { number(&body["inbox"]["id"]) } else { number(inbox) };
+    let unknown = || ApiError::new(404, "CHATWOOT_NOT_CONNECTED", "No device is connected to this inbox.");
+    let device = match device {
+        Some(Path(device)) => device,
+        None => core.bridges().device_of(account, inbox).ok_or_else(unknown)?,
+    };
+    let device = if device.is_empty() { core.pick_device(None)? } else { device };
+    let wish = core.bridges().wish(&device).ok_or_else(unknown)?;
+    if !proven(&wish, &headers, &query, &bytes) {
+        let text = "This request is not signed with the secret of the inbox.";
+        return Err(ApiError::new(401, "UNAUTHORIZED", text));
+    }
+    let Some(wanted) = wanted(&body) else { return done("Nothing to do") };
+    if wish.account_id != account || wish.inbox_id != Some(inbox) {
+        return Err(ApiError::new(401, "UNAUTHORIZED", "This device is connected to another inbox."));
+    }
+    // Chatwoot marks the message as failed for any answer but 2xx, so the agent sees that it went nowhere.
+    if wish.paused {
+        return Err(ApiError::new(503, "CHATWOOT_PAUSED", "The connection with WhatsApp is paused."));
+    }
+    let remove = matches!(wanted, Wanted::Remove);
+    if remove && wish.keep_deleted {
+        return done("Nothing to do");
+    }
+    let (message, conversation) = (number(&body["id"]), number(&body["conversation"]["id"]));
+    let (row, text) = (device.clone(), body.to_string());
+    let taken = core.store.write(move |c| {
+        if matches!(wanted, Wanted::Again) && !clear_failure(c, &row, message)? {
+            return Ok(false);
+        }
+        c.execute(
+            "INSERT OR IGNORE INTO chatwoot_jobs (device_id, conversation, message, remove, body, next_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![row, conversation, message, remove, text, now()],
+        )?;
+        Ok(true)
+    });
+    if !taken.await? {
+        return done("Nothing to do");
+    }
+    core.bridges().due.notify_one();
+    done("Taken")
+}
+
+/// Name of the row that remembers that a message never left.
+fn refused(message: i64) -> String {
+    format!("refused:{message}")
+}
+
+/// An agent pressed "retry". Says whether the message had failed, and makes it possible to send it again.
+fn clear_failure(c: &Connection, device: &str, message: i64) -> rusqlite::Result<bool> {
+    let never = "DELETE FROM chatwoot_messages WHERE device_id = ?1 AND id = ?2";
+    let never = c.execute(never, params![device, refused(message)])?;
+    let failed = c.execute(
+        "UPDATE messages SET idempotency_key = NULL, metadata = json_remove(metadata, '$.chatwoot')
+         WHERE device_id = ?1 AND state = -1 AND from_me = 1
+            AND id IN (SELECT id FROM chatwoot_messages WHERE device_id = ?1 AND message = ?2)",
+        params![device, message],
+    )?;
+    if failed > 0 {
+        c.execute(
+            "DELETE FROM chatwoot_messages WHERE device_id = ?1 AND message = ?2
+                AND id IN (SELECT id FROM messages WHERE device_id = ?1 AND state = -1)",
+            params![device, message],
+        )?;
+    }
+    Ok(never + failed > 0)
+}
+
+/// Settings without an inbox ask for one to be made. The device may come later than they do.
+async fn from_environment(core: Arc<Core>) {
+    let Some((named, wish)) = core.bridges().server.clone().filter(|(_, w)| w.inbox_id.is_none()) else { return };
+    loop {
+        if let Ok(device) = core.pick_device(named.as_deref()) {
+            if core.bridges().all.read().unwrap().contains_key(&device) {
+                return;
+            }
+            match core.connect_chatwoot(&device, wish.clone(), false).await {
+                Ok(_) => return,
+                Err(e) => tracing::warn!(device, error = e.message, "could not connect to Chatwoot"),
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
+#[derive(Debug)]
+struct Job {
+    seq: i64,
+    device: String,
+    conversation: i64,
+    message: i64,
+    remove: bool,
+    body: Value,
+    attempts: i64,
+}
+
+type Lane = (String, i64);
+
+fn due(c: &Connection) -> rusqlite::Result<BTreeMap<Lane, Vec<Job>>> {
+    let sql = "SELECT seq, device_id, conversation, message, remove, body, attempts FROM chatwoot_jobs
+        WHERE next_at <= ?1 ORDER BY seq LIMIT 512";
+    let read = |r: &rusqlite::Row| {
+        Ok(Job {
+            seq: r.get(0)?,
+            device: r.get(1)?,
+            conversation: r.get(2)?,
+            message: r.get(3)?,
+            remove: r.get(4)?,
+            body: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+            attempts: r.get(6)?,
+        })
+    };
+    let mut lanes: BTreeMap<Lane, Vec<Job>> = BTreeMap::new();
+    for job in c.prepare_cached(sql)?.query_map([now()], read)? {
+        let job = job?;
+        lanes.entry((job.device.clone(), job.conversation)).or_default().push(job);
+    }
+    Ok(lanes)
+}
+
+/// Sends what the agents wrote. The messages of one conversation stay in order, and a large file holds up only its own.
+pub async fn serve(core: Arc<Core>) {
+    tokio::spawn(from_environment(core.clone()));
+    let mut busy: HashSet<Lane> = HashSet::new();
+    let mut working: JoinSet<Lane> = JoinSet::new();
+    loop {
+        let lanes = core.store.read(due).await.unwrap_or_else(|e| {
+            tracing::error!(error = %format!("{e:#}"), "could not read what Chatwoot sent");
+            BTreeMap::new()
+        });
+        for (lane, jobs) in lanes {
+            if working.len() >= LANES || busy.contains(&lane) {
+                continue;
+            }
+            busy.insert(lane.clone());
+            let core = core.clone();
+            working.spawn(async move {
+                for job in jobs {
+                    if !core.do_job(&job).await {
+                        break;
+                    }
+                }
+                lane
+            });
+        }
+        tokio::select! {
+            () = core.bridges().due.notified() => {}
+            () = tokio::time::sleep(Duration::from_secs(3)) => {}
+            Some(done) = working.join_next() => match done {
+                Ok(lane) => { busy.remove(&lane); }
+                Err(_) => busy.clear(),
+            }
+        }
+    }
+}
+
+impl Core {
+    /// Says whether the next message of the conversation may go.
+    async fn do_job(&self, job: &Job) -> bool {
+        let Some(wish) = self.bridges().wish(&job.device) else { return false };
+        let result = if job.remove { self.take_back(job).await } else { self.answer(&wish, job).await };
+        let (seq, device, message, conversation) = (job.seq, job.device.clone(), job.message, job.conversation);
+        let saved = match result {
+            Ok(()) => self.store.write(move |c| c.execute("DELETE FROM chatwoot_jobs WHERE seq = ?1", [seq])).await,
+            Err(e) if e.status >= 500 && WAITS.get(job.attempts as usize).is_some() => {
+                let next = now() + WAITS[job.attempts as usize];
+                let sql = "UPDATE chatwoot_jobs SET attempts = attempts + 1, next_at = ?2 WHERE seq = ?1";
+                let _ = self.store.write(move |c| c.execute(sql, [seq, next])).await;
+                return false;
+            }
+            // Deleting too late or twice changes nothing for the agent.
+            Err(_) if job.remove => {
+                self.store.write(move |c| c.execute("DELETE FROM chatwoot_jobs WHERE seq = ?1", [seq])).await
+            }
+            Err(e) => {
+                let hooks = self.webhooks.clone();
+                let saved = self.store.write(move |c| {
+                    c.prepare_cached("INSERT OR REPLACE INTO chatwoot_messages VALUES (?1, ?2, ?3, ?4)")?
+                        .execute(params![device, refused(message), message, conversation])?;
+                    let payload = json!({
+                        "message": message, "conversation": conversation, "error": e.message, "error_code": e.code,
+                    });
+                    crate::webhook::address(c, &hooks, &device, "message.refused", &payload, now(), Some(RECEIVER))?;
+                    c.execute("DELETE FROM chatwoot_jobs WHERE seq = ?1", [seq])
+                });
+                let saved = saved.await;
+                self.hooks_due.notify_one();
+                saved
+            }
+        };
+        saved.is_ok()
+    }
+
+    async fn take_back(&self, job: &Job) -> Result<(), ApiError> {
+        let (row, message) = (job.device.clone(), job.message);
+        let sent: Vec<String> = self
+            .store
+            .write(move |c| {
+                // A message that waits here has not left yet.
+                c.execute(
+                    "DELETE FROM chatwoot_jobs WHERE device_id = ?1 AND message = ?2 AND remove = 0",
+                    params![row, message],
+                )?;
+                let sql = "SELECT id FROM chatwoot_messages WHERE device_id = ?1 AND message = ?2 AND id NOT LIKE 'refused:%'";
+                c.prepare_cached(sql)?.query_map(params![row, message], |r| r.get(0))?.collect()
+            })
+            .await?;
+        for id in sent {
+            let m = self.message(&job.device, &id).await?;
+            if m.deleted_at.is_some() || !m.from_me {
+                continue;
+            }
+            let key = Key { chat: m.chat.clone(), id: id.clone(), sender: None, from_me: true };
+            let done = self.act(&job.device, Revoke { key }).await?;
+            self.note_change(&job.device, done.id, &m.chat, Change::Revoke { target: id, by_admin: false }).await?;
+        }
+        Ok(())
+    }
+
+    async fn answer(&self, wish: &Wish, job: &Job) -> Result<(), ApiError> {
+        let body = &job.body;
+        let chat = self.chat_of(job).await?;
+        let about = &body["content_attributes"];
+        let reply_to = match about["in_reply_to_external_id"].as_str().and_then(|s| s.strip_prefix(SOURCE)) {
+            Some(id) => Some(id.to_owned()),
+            None => match about["in_reply_to"].as_i64() {
+                Some(message) => self.here(&job.device, message).await?,
+                None => None,
+            },
+        };
+        let agent = body["sender"]["name"].as_str().filter(|n| !n.trim().is_empty());
+        let mut text = words::from_markdown(body["content"].as_str().unwrap_or_default()).trim().to_owned();
+        if let Some(agent) = agent.filter(|_| wish.sign) {
+            text = format!("*{}*\n{text}", agent.replace(['*', '\n'], "")).trim_end().to_owned();
+        }
+        let files = body["attachments"].as_array().map_or(&[][..], Vec::as_slice);
+        let files: Vec<&Value> = files.iter().filter(|a| a["data_url"].is_string()).collect();
+        let mut parts: Vec<Content> = Vec::new();
+        for file in files {
+            let url = file["data_url"].as_str().unwrap_or_default();
+            let last = url.split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+            let name = percent_encoding::percent_decode_str(last).decode_utf8_lossy().into_owned();
+            let id = self.media.fetch_from(&wish.url, url).await?;
+            let media = Media { id: Some(id), name: Some(name).filter(|n| !n.is_empty()), ..Media::default() };
+            let kind = file["file_type"].as_str().unwrap_or_default();
+            let captioned = matches!(kind, "image" | "video" | "file");
+            let caption = (captioned && !text.is_empty()).then(|| std::mem::take(&mut text));
+            parts.push(match kind {
+                "image" => Content::Image { file: media, caption, view_once: false, compress: false },
+                "video" => Content::Video { file: media, caption, view_once: false, compress: false },
+                "audio" => Content::Voice { file: media, view_once: false },
+                _ => Content::Document { file: media, caption },
+            });
+        }
+        if !text.is_empty() {
+            parts.insert(0, Content::Text { text, link_preview: true });
+        }
+        if parts.is_empty() {
+            return Err(ApiError::new(
+                400,
+                "NOTHING_TO_SEND",
+                "There is nothing in this message that WhatsApp can show.",
+            ));
+        }
+        for (index, content) in parts.into_iter().enumerate() {
+            // What WhatsApp cannot play still arrives, as a file.
+            let instead = match &content {
+                Content::Image { file, caption, .. } | Content::Video { file, caption, .. } => {
+                    Some(Content::Document { file: file.clone(), caption: caption.clone() })
+                }
+                Content::Voice { file, .. } => Some(Content::Document { file: file.clone(), caption: None }),
+                _ => None,
+            };
+            let new = |content: Content| NewMessage {
+                device: job.device.clone(),
+                chat: chat.clone(),
+                content,
+                extras: Extras::default(),
+                reply_to: reply_to.clone().filter(|_| index == 0),
+                idempotency_key: Some(format!("chatwoot-{}-{}-{index}", wish.account_id, job.message)),
+                send_at: None,
+                metadata: Some(json!({
+                    "chatwoot": { "message": job.message, "conversation": job.conversation, "agent": agent },
+                })),
+            };
+            let sent = match (self.send(new(content)).await, instead) {
+                (Err(e), Some(instead)) if matches!(e.status, 400 | 415 | 422) => {
+                    self.send(new(instead)).await.map_err(|_| e)?
+                }
+                (sent, _) => sent?,
+            };
+            self.link_with_chatwoot(&job.device, &sent.id, (job.message, job.conversation)).await?;
+        }
+        Ok(())
+    }
+
+    /// The WhatsApp message that belongs to one in Chatwoot.
+    async fn here(&self, device: &str, message: i64) -> Result<Option<String>, ApiError> {
+        let row = device.to_owned();
+        let sql = "SELECT id FROM chatwoot_messages WHERE device_id = ?1 AND message = ?2 AND id NOT LIKE 'refused:%'";
+        let found = self.store.read(move |c| {
+            let mut found = c.prepare_cached(sql)?;
+            let ids =
+                found.query_map(params![row, message], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(ids.into_iter().next())
+        });
+        Ok(found.await?)
+    }
+
+    /// Whom an answer is for. An agent may also begin: then the contact says it.
+    async fn chat_of(&self, job: &Job) -> Result<String, ApiError> {
+        let (row, conversation) = (job.device.clone(), job.conversation);
+        let sql = "SELECT chat FROM chatwoot_chats WHERE device_id = ?1 AND conversation = ?2";
+        let known = self.store.read(move |c| {
+            let mut found = c.prepare_cached(sql)?;
+            let chats = found.query_map(params![row, conversation], |r| r.get(0))?;
+            Ok(chats.collect::<rusqlite::Result<Vec<String>>>()?.into_iter().next())
+        });
+        if let Some(chat) = known.await? {
+            return Ok(chat);
+        }
+        let there = &job.body["conversation"];
+        let person = &there["meta"]["sender"];
+        let more = &person["custom_attributes"];
+        let named = [&more["whatsapp_jid"], &more["gowa_whatsapp_jid"], &person["identifier"]];
+        let known = named.iter().filter_map(|v| v.as_str()).find(|v| v.contains('@') && address(v).is_ok());
+        let phone = person["phone_number"].as_str().filter(|p| !p.is_empty());
+        let chat = known.or(phone).ok_or_else(|| {
+            ApiError::new(422, "NO_PHONE_NUMBER", "This contact has no phone number, so there is nobody to send it to.")
+        })?;
+        let chat = address(chat)?;
+        let (row, kept) = (job.device.clone(), chat.clone());
+        self.store
+            .write(move |c| {
+                c.execute("INSERT OR IGNORE INTO chatwoot_chats VALUES (?1, ?2, ?3)", params![row, kept, conversation])
+            })
+            .await?;
+        Ok(chat)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_chatwoot_can_speak_for_an_agent() {
+        let wish = Wish { secret: Some("key".into()), ..Wish::default() };
+        let sign = |parts: &[&[u8]]| {
+            let mut mac = Hmac::<Sha256>::new_from_slice(b"key").unwrap();
+            parts.iter().for_each(|p| mac.update(p));
+            format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+        };
+        let try_with = |names: &[(&'static str, String)], secret: Option<&str>| {
+            let headers = names.iter().map(|(n, v)| (n.parse().unwrap(), v.parse().unwrap())).collect::<HeaderMap>();
+            let query = secret.map(|s| ("secret".to_owned(), s.to_owned())).into_iter().collect();
+            proven(&wish, &headers, &query, b"{}")
+        };
+        let signed = |at: i64| {
+            let good = sign(&[at.to_string().as_bytes(), b".", b"{}"]);
+            [("x-chatwoot-timestamp", at.to_string()), ("x-chatwoot-signature", good)]
+        };
+        assert!(try_with(&signed(now()), None));
+        assert!(!try_with(&signed(now() - 600), None), "an old request may be a repeated one");
+        assert!(!try_with(&[signed(now())[0].clone(), ("x-chatwoot-signature", "sha256=00".into())], Some("key")));
+        assert!(try_with(&[("x-hub-signature-256", sign(&[b"{}"]))], None));
+        assert!(try_with(&[("x-gowa-chatwoot-secret", "key".into())], None));
+        assert!(try_with(&[], Some("key")) && !try_with(&[], Some("no")) && !try_with(&[], None));
+        assert!(
+            !proven(&Wish::default(), &HeaderMap::new(), &BTreeMap::new(), b""),
+            "without a secret nobody is let in"
+        );
+    }
+}

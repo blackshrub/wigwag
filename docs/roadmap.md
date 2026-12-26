@@ -5,7 +5,7 @@ how Wigwag stands beside the other gateways is in [comparison.md](comparison.md)
 
 ## Moving here without risk
 
-- [x] Every GOWA path answers, except the eight for Chatwoot
+- [x] Every GOWA path answers
 - [x] `wigwag move` for GOWA with SQLite: numbers without a new QR code, history, contacts, webhooks, logins
 - [ ] The diary of a moved number in daily use, with every step and what happened
 - [x] `wigwag move` for WuzAPI with SQLite: numbers without a new QR code, history, contacts, webhooks, tokens

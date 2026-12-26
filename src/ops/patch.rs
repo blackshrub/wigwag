@@ -102,6 +102,19 @@ impl<B> Patch<Wish, B> {
     }
 }
 
+impl<B> Patch<crate::chatwoot::Wish, B> {
+    /// Another server does not get the token of the old one, unless it is sent again.
+    pub fn chatwoot(self, known: &crate::chatwoot::Wish) -> Result<crate::chatwoot::Wish, ApiError> {
+        let (token, secret) = (self.fields.contains_key("token"), self.fields.contains_key("secret"));
+        let mut wish = self.apply(known)?;
+        if wish.url.trim().trim_end_matches('/') != known.url {
+            wish.token = wish.token.filter(|_| token);
+            wish.secret = wish.secret.filter(|_| secret);
+        }
+        Ok(wish)
+    }
+}
+
 impl<T: Serialize + DeserializeOwned, B> Patch<T, B> {
     pub fn apply(self, to: &T) -> Result<T, ApiError> {
         let mut all = serde_json::to_value(to).map_err(anyhow::Error::from)?;

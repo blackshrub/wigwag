@@ -76,7 +76,7 @@ Repeat it with [`bench/gateways/field.mjs`](../bench/gateways/field.mjs). Every 
 | Dashboard | yes | yes | yes | yes | yes | yes | no | yes | yes |
 | PostgreSQL | not yet | yes | yes | yes | yes | yes | no | yes | yes |
 | Files on S3 | not yet | yes | yes | yes | yes | yes | yes | yes | recordings |
-| Chatwoot | not yet | yes | yes | yes | yes | no | yes | no | no |
+| Chatwoot | yes | yes | yes | yes | yes | no | yes | no | no |
 | Official Cloud API too | not yet | no | yes | no | no | no | no | no | yes |
 | Ready-made image | not yet | yes | yes | yes | yes | yes | yes | yes | yes |
 | Licence | MIT | MIT | Apache 2.0 with conditions | Apache 2.0 | MIT | MIT | Apache 2.0 | Apache 2.0 with conditions | MIT |
@@ -107,8 +107,8 @@ four are fixed.
 
 ## Coming from GOWA
 
-138 of the 146 paths in GOWA's OpenAPI file answer in Wigwag with GOWA's own fields, and a test compares each answer with that file. The
-other eight belong to Chatwoot. The full list is in [parity.md](parity.md).
+All 146 paths in GOWA's OpenAPI file answer in Wigwag with GOWA's own fields, and a test compares each answer with that file. The full
+list is in [parity.md](parity.md).
 
 ## Where the facts come from
 

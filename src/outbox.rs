@@ -15,6 +15,7 @@ use tokio::sync::broadcast;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
+use crate::chatwoot::RECEIVER;
 use crate::content::{Content, Extras};
 use crate::core::{ApiError, Core, Line, STATUS, Settings, address, now};
 use crate::engine::{Link, Outgoing, Quote, SendFailure};
@@ -619,6 +620,18 @@ impl Core {
                              ON CONFLICT DO UPDATE SET last_out_at = ?3, last_at = ?3, first_out_at = coalesce(first_out_at, ?3)",
                         )?
                         .execute(params![row, id, now()])?;
+                    }
+                }
+                if to == ACCEPTED && changed > 0 {
+                    for id in &wanted {
+                        let sql = "SELECT chat FROM messages WHERE device_id = ?1 AND id = ?2 AND from_me = 1
+                            AND metadata ->> '$.chatwoot' IS NULL";
+                        let chat: Option<String> =
+                            c.prepare_cached(sql)?.query_row([&row, id], |r| r.get(0)).optional()?;
+                        if let Some(chat) = chat {
+                            let payload = json!({ "id": id, "chat_id": chat, "is_from_me": true });
+                            webhook::address(c, &hooks, &row, "message.sent", &payload, now(), Some(RECEIVER))?;
+                        }
                     }
                 }
                 if changed > 0 && let Some((event, payload)) = hook {

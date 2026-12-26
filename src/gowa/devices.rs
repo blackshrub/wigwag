@@ -38,11 +38,11 @@ async fn info(ask: Ask) -> Answer {
     let results = json!({
         "version": server["version"], "os": server["os"], "base_path": "", "statics_require_auth": true,
         "max_file_size": largest, "max_video_size": largest, "max_image_size": largest,
-        "chatwoot_enabled": false, "remove_avatar": true, "newsletter_management": true, "profile_about": true,
+        "chatwoot_enabled": true, "remove_avatar": true, "newsletter_management": true, "profile_about": true,
         "group_membership_settings": true, "poll_vote": true, "chat_mute": true, "delete_chat": true,
         "privacy_update": true, "video_note": true, "status_styling": true, "custom_link_preview": true,
         "blast_sends": true, "scheduled_sends": true, "device_proxy": true, "login_code_body": true,
-        "ws_events": false, "chatwoot_device_auto_create": false, "labels": true, "webhook_headers": true,
+        "ws_events": false, "chatwoot_device_auto_create": true, "labels": true, "webhook_headers": true,
         "voip": { "enabled": true, "available": true, "state": "available", "version": env!("CARGO_PKG_VERSION") },
         "voice_calls": true, "video_calls": true, "call_media": true,
     });

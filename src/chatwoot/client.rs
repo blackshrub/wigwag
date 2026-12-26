@@ -1,0 +1,237 @@
+//! Chatwoot's own API, as far as the bridge needs it.
+
+use std::path::Path;
+use std::time::Duration;
+
+use reqwest::Method;
+use serde_json::{Value, json};
+
+use super::Wish;
+use crate::core::ApiError;
+
+/// Chatwoot takes files up to 40 MB when nobody changed that.
+pub const LARGEST_FILE: u64 = 40 * 1024 * 1024;
+
+/// Why a request failed. Without a status nobody answered.
+#[derive(Debug)]
+pub struct Trouble {
+    pub status: Option<u16>,
+    pub text: String,
+}
+
+impl Trouble {
+    pub fn is(&self, status: u16) -> bool {
+        self.status == Some(status)
+    }
+}
+
+impl From<Trouble> for ApiError {
+    fn from(e: Trouble) -> Self {
+        match e.status {
+            Some(401 | 403) => {
+                let text = "Chatwoot refused the token. Use the access token of an administrator of this account.";
+                ApiError::new(400, "CHATWOOT_UNAUTHORIZED", text)
+            }
+            Some(404) => ApiError::new(400, "CHATWOOT_NOT_FOUND", "Chatwoot does not know this account or inbox."),
+            _ => ApiError::new(502, "CHATWOOT_UNAVAILABLE", e.text),
+        }
+    }
+}
+
+pub struct File<'a> {
+    pub path: &'a Path,
+    pub name: &'a str,
+    pub mime: &'a str,
+}
+
+pub struct Chatwoot<'a> {
+    pub http: &'a reqwest::Client,
+    pub wish: &'a Wish,
+}
+
+pub fn http() -> reqwest::Client {
+    crate::tls::client(crate::tls::trusting())
+        .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(10))
+        // The token must not follow a redirect to another host.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("the HTTP client starts")
+}
+
+fn quoted(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect()
+}
+
+impl Chatwoot<'_> {
+    async fn call(&self, method: Method, path: &str, body: Option<(String, Vec<u8>)>) -> Result<Value, Trouble> {
+        let url = format!("{}/api/v1/accounts/{}/{path}", self.wish.url, self.wish.account_id);
+        let token = self.wish.token.as_deref().unwrap_or_default();
+        let mut request = self.http.request(method, url).header("api_access_token", token);
+        if let Some((kind, body)) = body {
+            request = request.header("content-type", kind).body(body);
+        }
+        let silent = |e: reqwest::Error| {
+            let slow = "Chatwoot did not answer in a minute.".to_owned();
+            Trouble { status: None, text: if e.is_timeout() { slow } else { crate::webhook::cause(&e) } }
+        };
+        let answer = request.send().await.map_err(silent)?;
+        let status = answer.status();
+        let body = answer.bytes().await.map_err(silent)?;
+        if status.is_success() {
+            return Ok(serde_json::from_slice(&body).unwrap_or_default());
+        }
+        let said: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let why = ["error", "message"].iter().find_map(|name| said[name].as_str()).unwrap_or_default();
+        let text = format!("Chatwoot answered {status}. {}", why.chars().take(300).collect::<String>());
+        Err(Trouble { status: Some(status.as_u16()), text: text.trim_end().into() })
+    }
+
+    async fn json(&self, method: Method, path: &str, body: Value) -> Result<Value, Trouble> {
+        self.call(method, path, Some(("application/json".into(), body.to_string().into_bytes()))).await
+    }
+
+    async fn get(&self, path: &str) -> Result<Value, Trouble> {
+        self.call(Method::GET, path, None).await
+    }
+
+    fn inbox(&self) -> i64 {
+        self.wish.inbox_id.unwrap_or_default()
+    }
+
+    /// The contact of a chat. People are known by their number, groups and hidden numbers by their address.
+    pub async fn contact(&self, chat: &str, name: &str) -> Result<i64, Trouble> {
+        let phone = chat.strip_suffix("@s.whatsapp.net").map(|n| format!("+{n}"));
+        let find = async || {
+            let wanted = phone.as_deref().unwrap_or(chat);
+            let query = serde_urlencoded::to_string([("q", wanted)]).unwrap_or_default();
+            let found = self.get(&format!("contacts/search?{query}")).await?;
+            let same = |c: &&Value| match &phone {
+                Some(phone) => c["phone_number"] == phone.as_str(),
+                None => {
+                    let known = &c["custom_attributes"];
+                    [&c["identifier"], &known["whatsapp_jid"], &known["gowa_whatsapp_jid"]].iter().any(|v| **v == chat)
+                }
+            };
+            let found = found["payload"].as_array().into_iter().flatten().find(same).cloned();
+            Ok::<_, Trouble>(found)
+        };
+        if let Some(contact) = find().await? {
+            let id = contact["id"].as_i64().unwrap_or_default();
+            // A name that somebody typed in Chatwoot stays. The name of a group follows WhatsApp.
+            let old = contact["name"].as_str().unwrap_or_default();
+            let digits = |text: &str| text.chars().filter(char::is_ascii_digit).collect::<String>();
+            let bare = old.trim().is_empty() || phone.as_deref().is_some_and(|p| digits(p) == digits(old));
+            if (bare || phone.is_none()) && old != name && !name.is_empty() {
+                self.json(Method::PUT, &format!("contacts/{id}"), json!({ "name": name })).await?;
+            }
+            return Ok(id);
+        }
+        let mut new = json!({ "inbox_id": self.inbox(), "name": name, "custom_attributes": { "whatsapp_jid": chat } });
+        match &phone {
+            Some(phone) => new["phone_number"] = phone.as_str().into(),
+            None => new["identifier"] = chat.into(),
+        }
+        match self.json(Method::POST, "contacts", new).await {
+            Ok(made) => {
+                let places = [&made["payload"]["contact"]["id"], &made["payload"]["id"], &made["id"]];
+                places.iter().find_map(|id| id.as_i64()).ok_or_else(|| Trouble {
+                    status: None,
+                    text: "Chatwoot made a contact and did not say which.".into(),
+                })
+            }
+            // Somebody else made it at the same moment.
+            Err(e) if e.is(422) => match find().await? {
+                Some(contact) => Ok(contact["id"].as_i64().unwrap_or_default()),
+                None => Err(e),
+            },
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The conversation that new messages go to. Chatwoot itself opens a resolved one again when somebody writes.
+    pub async fn conversation(&self, contact: i64, chat: &str) -> Result<i64, Trouble> {
+        let all = self.get(&format!("contacts/{contact}/conversations")).await?;
+        let ours = all["payload"].as_array().into_iter().flatten().filter(|c| c["inbox_id"] == self.inbox());
+        let open = |c: &&Value| c["status"] != "resolved";
+        let found: Vec<&Value> = ours.collect();
+        let latest = found.iter().copied().max_by_key(|c| c["id"].as_i64());
+        let chosen = found.iter().copied().find(open).or(latest.filter(|_| !self.wish.new_conversation));
+        if let Some(id) = chosen.and_then(|c| c["id"].as_i64()) {
+            return Ok(id);
+        }
+        let status = if self.wish.pending { "pending" } else { "open" };
+        let new = json!({ "inbox_id": self.inbox(), "contact_id": contact, "status": status, "source_id": chat });
+        let made = self.json(Method::POST, "conversations", new).await?;
+        made["id"]
+            .as_i64()
+            .or(made["payload"]["id"].as_i64())
+            .ok_or_else(|| Trouble { status: None, text: "Chatwoot made a conversation and did not say which.".into() })
+    }
+
+    pub async fn is_resolved(&self, conversation: i64) -> Result<bool, Trouble> {
+        Ok(self.get(&format!("conversations/{conversation}")).await?["status"] == "resolved")
+    }
+
+    /// Looks for a message that was sent before, when the answer to that request never came.
+    pub async fn find_message(&self, conversation: i64, source: &str) -> Result<Option<i64>, Trouble> {
+        let found = self.get(&format!("conversations/{conversation}/messages")).await?;
+        let mut all = found["payload"].as_array().into_iter().flatten();
+        Ok(all.find(|m| m["source_id"] == source).and_then(|m| m["id"].as_i64()))
+    }
+
+    /// Posts a message and gives back its number.
+    pub async fn post(&self, conversation: i64, message: &Value, file: Option<&File<'_>>) -> Result<i64, Trouble> {
+        let path = format!("conversations/{conversation}/messages");
+        let made = match file {
+            None => self.json(Method::POST, &path, message.clone()).await?,
+            Some(file) => {
+                let bytes =
+                    tokio::fs::read(file.path).await.map_err(|e| Trouble { status: None, text: e.to_string() })?;
+                let edge = uuid::Uuid::new_v4().simple().to_string();
+                let mut form = Vec::with_capacity(bytes.len() + 1024);
+                for (name, value) in message.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+                    let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+                    let head =
+                        format!("--{edge}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n");
+                    form.extend(head.into_bytes());
+                }
+                let (name, mime) = (quoted(file.name), quoted(file.mime));
+                let head = format!(
+                    "--{edge}\r\nContent-Disposition: form-data; name=\"attachments[]\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
+                );
+                form.extend(head.into_bytes());
+                form.extend(bytes);
+                form.extend(format!("\r\n--{edge}--\r\n").into_bytes());
+                self.call(Method::POST, &path, Some((format!("multipart/form-data; boundary={edge}"), form))).await?
+            }
+        };
+        Ok(made["id"].as_i64().unwrap_or_default())
+    }
+
+    pub async fn set_status(
+        &self,
+        conversation: i64,
+        message: i64,
+        status: &str,
+        why: Option<&str>,
+    ) -> Result<(), Trouble> {
+        let path = format!("conversations/{conversation}/messages/{message}");
+        self.json(Method::PATCH, &path, json!({ "status": status, "external_error": why })).await.map(drop)
+    }
+
+    pub async fn inboxes(&self) -> Result<Vec<Value>, Trouble> {
+        let all = self.get("inboxes").await?;
+        Ok(all["payload"].as_array().cloned().unwrap_or_default())
+    }
+
+    pub async fn make_inbox(&self, name: &str, webhook: &str) -> Result<Value, Trouble> {
+        let made = json!({ "name": name, "channel": { "type": "api", "webhook_url": webhook } });
+        let made = self.json(Method::POST, "inboxes", made).await?;
+        Ok(if made["id"].is_i64() { made } else { made["payload"].clone() })
+    }
+
+    pub async fn point_inbox(&self, inbox: i64, webhook: &str) -> Result<Value, Trouble> {
+        self.json(Method::PATCH, &format!("inboxes/{inbox}"), json!({ "channel": { "webhook_url": webhook } })).await
+    }
+}

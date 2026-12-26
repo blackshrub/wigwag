@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use tokio::task::JoinSet;
 
+use crate::chatwoot::{Bridges, RECEIVER};
 use crate::core::{ApiError, Core, Settings, now};
 use crate::health::Counts;
 use crate::ops::types::Address;
@@ -106,6 +107,7 @@ pub struct Webhooks {
     server: Wish,
     secret: String,
     all: RwLock<Vec<Webhook>>,
+    pub chatwoot: Bridges,
     /// One that checks certificates and one that accepts any. Made at the first delivery.
     clients: [OnceLock<reqwest::Client>; 2],
 }
@@ -149,7 +151,13 @@ impl Webhooks {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(Self { server, secret: settings.webhook_secret.clone(), all: RwLock::new(all), clients: Default::default() })
+        Ok(Self {
+            server,
+            secret: settings.webhook_secret.clone(),
+            all: RwLock::new(all),
+            chatwoot: Bridges::open(c, settings.chatwoot.clone())?,
+            clients: Default::default(),
+        })
     }
 
     fn http(&self, any_certificate: bool) -> &reqwest::Client {
@@ -168,7 +176,8 @@ impl Webhooks {
         let each = |(id, wish): (&str, &Wish)| -> Vec<(String, String)> {
             urls(&wish.url).map(|url| (id.to_owned(), url.to_owned())).collect()
         };
-        found.into_iter().flat_map(each).collect()
+        let bridge = self.chatwoot.wants(device, event, payload).map(|url| (RECEIVER.to_owned(), url));
+        found.into_iter().flat_map(each).chain(bridge).collect()
     }
 
     fn wish(&self, id: &str) -> Option<Wish> {
@@ -229,7 +238,7 @@ pub fn about(c: &Connection, device: &str, id: &str, since: i64, most: i64) -> r
     c.prepare_cached(&format!(
         "{DELIVERY} WHERE seq > (SELECT coalesce(max(seq), 0) FROM deliveries) - ?4 AND created_at >= ?3
             AND device_id = ?1 AND instr(body, ?2)
-            AND (webhook_id = '{CONFIGURED}' OR webhook_id IN (SELECT id FROM webhooks)) ORDER BY seq DESC LIMIT 50"
+            AND (webhook_id IN ('{CONFIGURED}', '{RECEIVER}') OR webhook_id IN (SELECT id FROM webhooks)) ORDER BY seq DESC LIMIT 50"
     ))?
     .query_map(params![device, id, since, most], delivery)?
     .collect()
@@ -299,7 +308,7 @@ async fn post(
 }
 
 /// The innermost reason, such as "connection refused". The address stays out of the log.
-fn cause(e: &reqwest::Error) -> String {
+pub(crate) fn cause(e: &reqwest::Error) -> String {
     let mut inner: &dyn std::error::Error = e;
     while let Some(next) = inner.source() {
         inner = next;
@@ -355,7 +364,7 @@ pub async fn deliver(core: Arc<Core>) {
                 busy.insert(lane.clone());
                 let core = core.clone();
                 working.spawn(async move {
-                    core.serve_receiver(&webhook, &url, parcels).await;
+                    core.serve_receiver(&webhook, &url, &device, parcels).await;
                     lane
                 });
             }
@@ -415,6 +424,19 @@ const DELIVERY: &str = "SELECT seq, request_id, webhook_id, device_id, event, bo
         AND p.id = c.chat WHERE c.device_id = deliveries.device_id AND c.chat = body ->> '$.payload.chat_id')
     FROM deliveries";
 
+/// How it went with a receiver: the newest one that was tried, or the newest at all when a thousand wait behind a
+/// receiver that is off.
+pub(crate) fn last_of(c: &Connection, webhook: &str, device: Option<&str>) -> rusqlite::Result<Option<Last>> {
+    let sql = "SELECT done_at, next_at, status, error, created_at FROM (SELECT * FROM deliveries WHERE webhook_id = ?1
+        AND (?2 IS NULL OR device_id = ?2) ORDER BY seq DESC LIMIT 1000) ORDER BY attempts > 0 DESC, seq DESC LIMIT 1";
+    let read = |r: &Row| {
+        let done: Option<i64> = r.get(0)?;
+        let at = done.map_or_else(|| r.get(4), Ok)?;
+        Ok(Last { state: state(done, r.get(1)?), status: r.get(2)?, error: r.get(3)?, at })
+    };
+    c.prepare_cached(sql)?.query_row(params![webhook, device], read).optional()
+}
+
 fn missing(id: &str) -> ApiError {
     ApiError::new(404, "WEBHOOK_NOT_FOUND", format!("There is no webhook \"{id}\"."))
 }
@@ -447,18 +469,29 @@ pub fn check(wish: &Wish) -> Result<(), ApiError> {
 }
 
 impl Core {
-    async fn serve_receiver(&self, webhook: &str, url: &str, parcels: Vec<Parcel>) {
+    async fn serve_receiver(&self, webhook: &str, url: &str, device: &str, parcels: Vec<Parcel>) {
         for parcel in parcels {
-            let wish = self.webhooks.wish(webhook).filter(|w| urls(&w.url).any(|u| u == url));
-            let Some(wish) = wish else {
+            let start = Instant::now();
+            let answer = if webhook == RECEIVER {
+                match self.webhooks.chatwoot.wish(device).filter(|w| w.url == url && !w.paused) {
+                    Some(wish) => Some(self.tell_chatwoot(&wish, &parcel.body, parcel.attempts).await),
+                    None => None,
+                }
+            } else {
+                match self.webhooks.wish(webhook).filter(|w| urls(&w.url).any(|u| u == url)) {
+                    Some(wish) => {
+                        let http = self.webhooks.http(wish.accept_invalid_certificate);
+                        Some(post(http, url, &wish, &self.webhooks.secret, &parcel).await)
+                    }
+                    None => None,
+                }
+            };
+            let Some((status, error)) = answer else {
                 let sql = "UPDATE deliveries SET next_at = NULL, error = ?3 WHERE seq = ?1 AND url = ?2";
                 let gone = url.to_owned();
                 let _ = self.store.write(move |c| c.execute(sql, params![parcel.seq, gone, REMOVED])).await;
                 continue;
             };
-            let http = self.webhooks.http(wish.accept_invalid_certificate);
-            let start = Instant::now();
-            let (status, error) = post(http, url, &wish, &self.webhooks.secret, &parcel).await;
             let took = start.elapsed().as_millis() as i64;
             let failed = error.is_some();
             let health = &self.health;
@@ -484,18 +517,9 @@ impl Core {
             let all = self.webhooks.all.read().unwrap();
             all.iter().filter(|w| device.is_none() || w.device.as_deref() == device).cloned().map(shown).collect()
         };
-        // The newest one that was tried, or the newest at all when a thousand wait behind a receiver that is off.
-        let sql =
-            "SELECT done_at, next_at, status, error, created_at FROM (SELECT * FROM deliveries WHERE webhook_id = ?1
-            ORDER BY seq DESC LIMIT 1000) ORDER BY attempts > 0 DESC, seq DESC LIMIT 1";
-        let read = |r: &Row| {
-            let done: Option<i64> = r.get(0)?;
-            let at = done.map_or_else(|| r.get(4), Ok)?;
-            Ok(Last { state: state(done, r.get(1)?), status: r.get(2)?, error: r.get(3)?, at })
-        };
         let with_last = self.store.read(move |c| {
             for one in &mut found {
-                one.last = c.prepare_cached(sql)?.query_row([&one.id], read).optional()?;
+                one.last = last_of(c, &one.id, None)?;
             }
             Ok(found)
         });
@@ -560,6 +584,7 @@ impl Core {
 
     pub(crate) fn forget_webhooks_of(&self, device: &str) {
         self.webhooks.all.write().unwrap().retain(|w| w.device.as_deref() != Some(device));
+        self.webhooks.chatwoot.forget(device);
     }
 
     /// Sends one sample event now and tells what the receiver answered. It stays in the list of deliveries.

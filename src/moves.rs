@@ -67,6 +67,7 @@ pub struct Number {
     pub business: bool,
     pub linked_at: Option<i64>,
     pub webhook: Option<Wish>,
+    pub chatwoot: Option<crate::chatwoot::Wish>,
     pub proxy: Option<String>,
     pub past: Past,
     /// The secret its app sends. It opens this number and no other.
@@ -570,6 +571,9 @@ impl Core {
         self.add_line(&number.id, session);
         if let Some(webhook) = number.webhook {
             self.save_webhook(webhook::own(&number.id), Some(number.id.clone()), webhook).await?;
+        }
+        if let Some(wish) = number.chatwoot {
+            self.keep_chatwoot(&number.id, wish, now()).await?;
         }
         if let Some(token) = &number.token {
             let key = Key {

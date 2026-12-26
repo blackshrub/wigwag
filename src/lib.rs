@@ -5,6 +5,7 @@ pub mod access;
 pub mod backup;
 pub mod blast;
 pub mod calls;
+pub mod chatwoot;
 pub mod cli;
 pub mod condition;
 pub mod content;

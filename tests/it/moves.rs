@@ -19,6 +19,13 @@ fn gowa(at: &Path) {
         let sql = std::fs::read_to_string(home().join("storages").join(name).with_extension("sql")).unwrap();
         let db = rusqlite::Connection::open(at.join("storages").join(name).with_extension("db")).unwrap();
         db.execute_batch(&sql).unwrap();
+        if name == "chatstorage" {
+            db.execute_batch(
+                "INSERT INTO chatwoot_device_configs (device_id, chatwoot_url, account_id, inbox_id, api_token, webhook_secret)
+                 SELECT device_id, 'https://chat.example.com', 3, 9, 'a-made-up-token', 'a-made-up-secret' FROM devices",
+            )
+            .unwrap();
+        }
     }
     std::fs::copy(home().join("env"), at.join(".env")).unwrap();
 }
@@ -95,6 +102,14 @@ async fn a_number_of_gowa_goes_on_here() {
         .unwrap();
     assert_eq!((&hook["device"], &hook["headers"]["X-Tenant"]), (&json!(id), &json!("hidden")));
     assert_eq!(hook["events"], json!(["message", "message.ack"]), "{hook}");
+
+    // The inbox in Chatwoot calls the same path, so the connection goes on as it was.
+    let (_, inbox) = api.ask("owner", "GET", &path("/chatwoot"), json!(null)).await;
+    assert_eq!(
+        (&inbox["url"], &inbox["account_id"], &inbox["inbox_id"], &inbox["has_token"], &inbox["has_secret"]),
+        (&json!("https://chat.example.com"), &json!(3), &json!(9), &json!(true), &json!(true)),
+        "{inbox}"
+    );
 
     // The same number is never taken twice, because WhatsApp ends a link that two sessions use.
     let mut again = wigwag::moves::read(old.path(), scratch.path()).unwrap();

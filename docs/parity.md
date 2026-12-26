@@ -35,9 +35,9 @@ Tick a line only when a test calls it and compares the answer with GOWA's contra
 - [x] `POST /devices/{device_id}/proxy/check` Check device proxy
 - [x] `GET /devices/{device_id}/webhook` Get device webhook configuration
 - [x] `PATCH /devices/{device_id}/webhook` Set device webhook configuration
-- [ ] `GET /devices/{device_id}/chatwoot/config` Get a device's Chatwoot config
-- [ ] `PUT /devices/{device_id}/chatwoot/config` Create or update a device's Chatwoot config
-- [ ] `DELETE /devices/{device_id}/chatwoot/config` Delete a device's Chatwoot config
+- [x] `GET /devices/{device_id}/chatwoot/config` Get a device's Chatwoot config
+- [x] `PUT /devices/{device_id}/chatwoot/config` Create or update a device's Chatwoot config
+- [x] `DELETE /devices/{device_id}/chatwoot/config` Delete a device's Chatwoot config
 
 ## user (19)
 
@@ -185,11 +185,11 @@ Tick a line only when a test calls it and compares the answer with GOWA's contra
 
 ## chatwoot (5)
 
-- [ ] `POST /chatwoot/sync` Sync message history to Chatwoot
-- [ ] `GET /chatwoot/sync/status` Get Chatwoot sync progress
-- [ ] `POST /chatwoot/webhook` Chatwoot webhook endpoint
-- [ ] `POST /chatwoot/webhook/{device_id}` Per-device Chatwoot webhook endpoint
-- [ ] `GET /chatwoot/configs` List per-device Chatwoot configs
+- [x] `POST /chatwoot/sync` Sync message history to Chatwoot
+- [x] `GET /chatwoot/sync/status` Get Chatwoot sync progress
+- [x] `POST /chatwoot/webhook` Chatwoot webhook endpoint
+- [x] `POST /chatwoot/webhook/{device_id}` Per-device Chatwoot webhook endpoint
+- [x] `GET /chatwoot/configs` List per-device Chatwoot configs
 
 ## Webhooks
 

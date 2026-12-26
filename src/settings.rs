@@ -98,6 +98,62 @@ pub fn keep(data: &Path, new: &[(&str, String)]) -> Result<()> {
     Ok(std::fs::rename(next, file)?)
 }
 
+/// The names that GOWA uses for it, which work here as they are.
+pub const CHATWOOT: &[&str] = &[
+    "CHATWOOT_ENABLED",
+    "CHATWOOT_URL",
+    "CHATWOOT_ACCOUNT_ID",
+    "CHATWOOT_API_TOKEN",
+    "CHATWOOT_INBOX_ID",
+    "CHATWOOT_INBOX_NAME",
+    "CHATWOOT_WEBHOOK_URL",
+    "CHATWOOT_WEBHOOK_SECRET",
+    "CHATWOOT_IGNORE_JIDS",
+    "CHATWOOT_REOPEN_CONVERSATION",
+    "CHATWOOT_CONVERSATION_PENDING",
+    "CHATWOOT_SIGN_MSG",
+    "CHATWOOT_MESSAGE_DELETE",
+    "CHATWOOT_REVOKE_ON_DELETE",
+    "CHATWOOT_FORWARD_REST_SENDS",
+    "CHATWOOT_DEVICE_ID",
+];
+
+/// A connection with Chatwoot from the environment.
+pub fn chatwoot() -> Result<crate::chatwoot::FromEnvironment> {
+    let on = |name: &str| {
+        env(&[name]).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"))
+    };
+    let Some(url) = env(&["CHATWOOT_URL"]).filter(|_| on("CHATWOOT_ENABLED")) else { return Ok(None) };
+    let number = |name: &str| -> Result<Option<i64>> {
+        env(&[name]).map(|v| v.trim().parse()).transpose().with_context(|| format!("{name} is a number"))
+    };
+    let skip: Vec<String> =
+        env(&["CHATWOOT_IGNORE_JIDS"]).unwrap_or_default().split(',').map(|j| j.trim().to_owned()).collect();
+    let webhook = env(&["CHATWOOT_WEBHOOK_URL"]);
+    let wish = crate::chatwoot::Wish {
+        url: url.trim().trim_end_matches('/').to_owned(),
+        account_id: number("CHATWOOT_ACCOUNT_ID")?.context("CHATWOOT_ACCOUNT_ID is missing")?,
+        token: env(&["CHATWOOT_API_TOKEN"]),
+        inbox_id: number("CHATWOOT_INBOX_ID")?.filter(|id| *id > 0),
+        inbox_name: env(&["CHATWOOT_INBOX_NAME"]),
+        gateway: webhook.map(|w| w.split("/chatwoot/webhook").next().unwrap_or_default().to_owned()),
+        secret: env(&["CHATWOOT_WEBHOOK_SECRET"]),
+        skip_groups: skip.iter().any(|j| j == "@g.us"),
+        skip_chats: skip
+            .into_iter()
+            .filter(|j| j.contains('@') && !j.starts_with('@'))
+            .map(crate::ops::types::Address)
+            .collect(),
+        new_conversation: env(&["CHATWOOT_REOPEN_CONVERSATION"]).is_some_and(|v| v.eq_ignore_ascii_case("false")),
+        pending: on("CHATWOOT_CONVERSATION_PENDING"),
+        sign: on("CHATWOOT_SIGN_MSG"),
+        keep_deleted: !on("CHATWOOT_MESSAGE_DELETE") && !on("CHATWOOT_REVOKE_ON_DELETE"),
+        api_messages: on("CHATWOOT_FORWARD_REST_SENDS"),
+        ..Default::default()
+    };
+    Ok(Some((env(&["CHATWOOT_DEVICE_ID"]), wish)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

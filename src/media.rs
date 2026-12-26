@@ -142,6 +142,8 @@ pub struct MediaStore {
     folder: PathBuf,
     /// Made for the first file that comes from a link.
     http: OnceLock<reqwest::Client>,
+    /// For the files of a connected program, which may be next to this one.
+    home: OnceLock<reqwest::Client>,
     trusted: Trusted,
 }
 
@@ -150,7 +152,7 @@ impl MediaStore {
     pub fn open(folder: PathBuf, trusted: Vec<String>) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&folder)?;
         let trusted = Arc::new(trusted);
-        Ok(Self { folder, http: OnceLock::new(), trusted })
+        Ok(Self { folder, http: OnceLock::new(), home: OnceLock::new(), trusted })
     }
 
     fn http(&self) -> &reqwest::Client {
@@ -221,6 +223,52 @@ impl MediaStore {
         };
         let answer = self.http().get(url).send().await.and_then(|r| r.error_for_status()).map_err(&unreachable)?;
         self.receive(answer.bytes_stream().map(|piece| piece.map_err(&unreachable))).await
+    }
+
+    /// A file of a program that the owner connected. That program may be inside the own network, other hosts may not.
+    pub async fn fetch_from(&self, program: &str, url: &str) -> Result<String, ApiError> {
+        let home: reqwest::Url = program.parse().map_err(|_| bad(format!("\"{program}\" is not a web address.")))?;
+        let mut next: reqwest::Url = url.parse().map_err(|_| bad("This file has no web address."))?;
+        // Its own files are reached the way the program is, whatever name it gives itself to the world.
+        let homeward = |url: &mut reqwest::Url| {
+            if url.path().starts_with("/rails/active_storage/") {
+                let (path, query) = (url.path().to_owned(), url.query().map(str::to_owned));
+                *url = home.clone();
+                url.set_path(&path);
+                url.set_query(query.as_deref());
+            }
+        };
+        let unreachable = |e: reqwest::Error| {
+            let why = crate::webhook::cause(&e);
+            ApiError::new(502, "MEDIA_UNREACHABLE", format!("The file could not be fetched. {why}"))
+        };
+        for _ in 0..5 {
+            homeward(&mut next);
+            if next.origin() != home.origin() {
+                return self.fetch(next.as_str()).await;
+            }
+            let answer = self.home().get(next.clone()).send().await.map_err(&unreachable)?;
+            let to = answer.headers().get("location").and_then(|v| v.to_str().ok()).and_then(|to| next.join(to).ok());
+            match to.filter(|_| answer.status().is_redirection()) {
+                Some(to) => next = to,
+                None => {
+                    let answer = answer.error_for_status().map_err(&unreachable)?;
+                    return self.receive(answer.bytes_stream().map(|piece| piece.map_err(&unreachable))).await;
+                }
+            }
+        }
+        Err(bad("The file could not be fetched: too many redirects."))
+    }
+
+    fn home(&self) -> &reqwest::Client {
+        self.home.get_or_init(|| {
+            crate::tls::client(crate::tls::trusting())
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(300))
+                .build()
+                .expect("the HTTP client starts")
+        })
     }
 
     /// Writes a file to disk while it arrives.

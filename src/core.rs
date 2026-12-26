@@ -68,6 +68,8 @@ pub struct Settings {
     pub webhook_url: Option<String>,
     pub webhook_secret: String,
     pub webhook_events: Option<String>,
+    /// A connection with Chatwoot, for the device that is named or for the only one there is.
+    pub chatwoot: crate::chatwoot::FromEnvironment,
     pub new_chats_per_minute: i64,
     /// Nothing means that it grows with the age of the link.
     pub new_chats_per_day: Option<i64>,
@@ -285,6 +287,7 @@ impl Core {
             }
         }
         tokio::spawn(webhook::deliver(core.clone()));
+        tokio::spawn(crate::chatwoot::serve(core.clone()));
         tokio::spawn(crate::schedule::run_clock(Arc::downgrade(&core)));
         tokio::spawn(crate::live::run(Arc::downgrade(&core)));
         tokio::spawn(crate::keep::run(Arc::downgrade(&core)));

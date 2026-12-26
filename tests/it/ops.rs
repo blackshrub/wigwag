@@ -236,6 +236,7 @@ async fn every_operation_answers() {
     api.call("keys.revoke", json!({ "id": key["id"] })).await;
     crate::limits::every_operation(&mut api).await;
     crate::automation::every_operation(&mut api).await;
+    crate::chatwoot::every_operation(&mut api).await;
     crate::condition::every_operation(&mut api).await;
     crate::people::connection(&mut api).await;
     api.call("devices.logout", json!({})).await;

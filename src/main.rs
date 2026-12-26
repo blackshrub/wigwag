@@ -139,6 +139,7 @@ async fn run() -> Result<()> {
         webhook_url: env(&["WIGWAG_WEBHOOK", "WHATSAPP_WEBHOOK"]),
         webhook_secret,
         webhook_events: env(&["WIGWAG_WEBHOOK_EVENTS", "WHATSAPP_WEBHOOK_EVENTS"]),
+        chatwoot: wigwag::settings::chatwoot()?,
         new_chats_per_minute: env(&["WIGWAG_NEW_CHATS_PER_MINUTE"]).map_or(Ok(6), |v| v.parse())?,
         new_chats_per_day: env(&["WIGWAG_NEW_CHATS_PER_DAY"]).map(|v| v.parse()).transpose()?,
         answer_within: 30,

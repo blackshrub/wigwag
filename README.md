@@ -121,7 +121,7 @@ would come along before it changes anything.
 
 | Coming from | Numbers without a new QR code | Your app |
 | --- | --- | --- |
-| GOWA, with SQLite or PostgreSQL | Today | Change the address. 138 of its 146 paths answer here with the same fields |
+| GOWA, with SQLite or PostgreSQL | Today | Change the address. All 146 of its paths answer here with the same fields |
 | WuzAPI, with SQLite or PostgreSQL | Today | Tokens and webhook addresses stay. Its requests change to the paths of Wigwag |
 | Evolution Go | Today | Tokens and webhook addresses stay. Its requests change to the paths of Wigwag |
 | Evolution API, OpenWA, WAHA | After that, depending on the engine you use | Next |
@@ -157,9 +157,9 @@ needs a new QR code, so begin with one number. What comes along:
 - the keys of every number and the session of every conversation
 - chats, contacts and message history
 - webhooks with their secrets, logins and device names
+- the connection of GOWA with Chatwoot
 
-A move stops when the old gateway is newer than the versions we tested, or when keys cannot be read. The eight missing paths are for
-Chatwoot.
+A move stops when the old gateway is newer than the versions we tested, or when keys cannot be read.
 
 ## Everything in one file
 
@@ -254,6 +254,27 @@ curl -X POST localhost:3000/v1/webhooks -H "Authorization: Bearer $KEY" -H 'Cont
 old one that is sent again. `X-Webhook-Request-Id` stays the same when a
 delivery is repeated. A failed delivery is tried again after 5 seconds, then with longer waits of up to 8 hours.
 
+## Chatwoot
+
+Your team can answer from [Chatwoot](https://www.chatwoot.com). Open a number in the dashboard and choose **Connect Chatwoot**, or send
+this:
+
+```sh
+curl -X PATCH localhost:3000/v1/devices/shop/chatwoot -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"url": "https://chat.example.com", "account_id": 1, "token": "your access token", "gateway": "https://whatsapp.example.com"}'
+```
+
+Wigwag makes the inbox and points it at `gateway`, the address where Chatwoot reaches this server. Chatwoot refuses addresses in a private
+network unless its own setting `SAFE_FETCH_ALLOW_PRIVATE_NETWORK` is `true`.
+
+- Every person and every group becomes one conversation, with files, replies, edits and deleted messages.
+- What an agent writes goes out once, also when Chatwoot asks twice. When WhatsApp refuses it, the agent sees why at that message.
+- The ticks of WhatsApp show up in Chatwoot.
+- When Chatwoot is away, messages wait and arrive in order.
+- `POST /v1/devices/shop/chatwoot/history` brings the messages of the last days.
+
+The `CHATWOOT_` settings of GOWA work here too, so an `.env` that you already have can stay as it is.
+
 ## AI agents
 
 Wigwag is an MCP server. Point any MCP client at it:
@@ -329,7 +350,7 @@ numbers and no message text.
 We would rather tell you here than let you find out later.
 
 - **No ready image or program files.** You build it yourself with the commands above.
-- **No Chatwoot, S3, PostgreSQL, n8n node or OAuth for agents.**
+- **No S3, PostgreSQL, n8n node or OAuth for agents.**
 - **No official Cloud API.** It is planned behind the same routes.
 
 Every line of the comparison with the other gateways is in [docs/comparison.md](docs/comparison.md), also the ones where another one is ahead.

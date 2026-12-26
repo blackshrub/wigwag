@@ -2,6 +2,7 @@
 //! operations in `ops`, which also check what the API key may do.
 
 pub mod calls;
+mod chatwoot;
 mod devices;
 pub mod event;
 mod groups;
@@ -297,7 +298,7 @@ async fn ask(
 }
 
 fn all() -> Vec<Route> {
-    [devices::routes(), send::routes(), people::routes(), calls::routes(), groups::routes()]
+    [devices::routes(), send::routes(), people::routes(), calls::routes(), groups::routes(), chatwoot::routes()]
         .into_iter()
         .flatten()
         .collect()
