@@ -22,6 +22,40 @@ Seven things that none of the other eight has in its source.
 6. **Your own order number on a message.** What you add to a send comes back in every event about it.
 7. **A live location** that you start, move and stop through the API.
 
+## We tried to break it
+
+Two scripts start Wigwag with 40 numbers and 32 programs that send at once. `SIGKILL` ends the gateway without a chance to finish anything,
+and it starts again at once. A message counts from the moment the API has answered with its id.
+
+| [`bench/crash.mjs`](../bench/crash.mjs) | |
+| --- | ---: |
+| Messages the API promised | 10,000 |
+| Times the gateway was killed | 100 |
+| Messages under way at each kill, on average | 2,956 |
+| Messages accepted, each under its promised id | 10,000 |
+| **Messages lost** | **0** |
+
+| [`bench/storm.mjs`](../bench/storm.mjs) | |
+| --- | ---: |
+| Requests, three at the same moment for each message | 30,000 |
+| Messages they became, each with one id | 10,000 |
+| Times the gateway was killed | 20 |
+| Webhook calls | 16,203 |
+| Calls that failed: the receiver hung up, answered with an error, or took the event and then hung up | 6,142 |
+| Times the receiver was gone altogether | 10 |
+| **Duplicates** | **0** |
+| **Events lost** | **0** |
+
+After a crash Wigwag hands a message to WhatsApp again under the same id, and WhatsApp drops the repeat. A webhook that is repeated has the
+same `X-Webhook-Request-Id`.
+
+Both use the numbers of `--demo`, so anyone can repeat them:
+
+```sh
+node bench/crash.mjs ./wigwag 10000 100
+node bench/storm.mjs ./wigwag 10000 20
+```
+
 ## Measured
 
 Five starts of each gateway on an empty folder, middle value, on the same busy machine with 64 cores. Each one ran from its own image with the
@@ -29,9 +63,9 @@ settings of its quick start, together with the database it needs. No number was 
 
 | Gateway | Memory at rest | With one browser open | First answer after | Download |
 | --- | ---: | ---: | ---: | ---: |
-| **Wigwag** | **22 MB** | none needed | **0.46 s** | 103 MB |
-| WuzAPI | 27 MB | none needed | 0.61 s | 243 MB |
-| waxum | 31 MB | none needed | 0.59 s | 80 MB |
+| **Wigwag** | **20 MB** | none needed | **0.48 s** | 106 MB |
+| WuzAPI | 27 MB | none needed | 0.65 s | 243 MB |
+| waxum | 31 MB | none needed | 0.61 s | 80 MB |
 | GOWA | 42 MB | none needed | 0.64 s | 101 MB |
 | Evolution Go with PostgreSQL | 90 MB | none needed | 5.2 s | 206 MB |
 | WPPConnect Server | 148 MB | 489 MB | 2.2 s | 1,080 MB |
@@ -40,7 +74,7 @@ settings of its quick start, together with the database it needs. No number was 
 | WAHA, engine GOWS | 528 MB | none needed | 7.8 s | 757 MB |
 | WAHA as it comes | 574 MB | 939 MB | 7.4 s | 1,070 MB |
 
-- Wigwag ran from the published image of version 0.1.0.
+- Wigwag ran from the published image of version 1.0.0.
 - The first answer is the list of devices, asked with a login. The two Evolution gateways refuse every request with
   `503 LICENSE_REQUIRED` until the server is registered online, so for them that refusal is the first answer.
 - Memory is the share of every process the gateway needs, 20 seconds after the first answer. Pages that two processes use count once.
@@ -56,7 +90,7 @@ Repeat it with [`bench/gateways/field.mjs`](../bench/gateways/field.mjs). Every 
 
 | | Wigwag | OpenWA | Evolution API | WAHA | GOWA | WuzAPI | WPPConnect Server | Evolution Go | waxum |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Version | 0.1 | 0.42 | 2.4 | 2026.11 | 10.9 | 1.1 | 2.10 | 0.7 | 0.19 |
+| Version | 1.0 | 0.42 | 2.4 | 2026.11 | 10.9 | 1.1 | 2.10 | 0.7 | 0.19 |
 | On GitHub since | 2026 | 2026 | 2023 | 2020 | 2022 | 2022 | 2021 | 2026 | 2025 |
 | Stars | new | 18,069 | 10,423 | 8,164 | 5,354 | 1,088 | 1,075 | 1,028 | 160 |
 | Written in | Rust | TypeScript | TypeScript | TypeScript | Go | Go | TypeScript | Go | Rust |
@@ -93,16 +127,16 @@ repository when they pass.
 
 ## Under load
 
-Measured on 25 December 2026 against GOWA 10.9, the most direct match in design, with [`bench/gateways/run.mjs`](../bench/gateways/run.mjs):
+Measured on 26 December 2026 with version 1.0.0 against GOWA 10.9, the most direct match in design, with [`bench/gateways/run.mjs`](../bench/gateways/run.mjs):
 `GET /devices` with a login from 64 connections, five rounds, middle value.
 
 | | GOWA | Wigwag |
 | --- | ---: | ---: |
-| Requests per second | 95,037 | 92,647 |
-| Slowest 1% of requests | 4.15 ms | 3.37 ms |
-| Memory after the load | 61.5 MB | 21.2 MB |
+| Requests per second | 131,598 | 116,791 |
+| Slowest 1% of requests | 6.11 ms | 1.27 ms |
+| Memory after the load | 67.1 MB | 20.7 MB |
 
-At the same pace, within 3%, Wigwag needs a third of the memory, and its slowest answers come back sooner.
+Wigwag's slowest answers come back almost five times sooner, on less than a third of the memory. GOWA answers 13% more of these requests per second.
 
 ## Coming from GOWA
 

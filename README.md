@@ -12,10 +12,18 @@
   <a href="CONTRIBUTING.md"><b>Help build it</b></a>
 </p>
 
-# The most reliable WhatsApp gateway you can run yourself
+# 10,000 messages. 100 crashes. 0 lost.
 
-Of nine self-hosted gateways, only Wigwag finishes a send after a crash. It is also the lightest, and the first to answer after a start.
-Pull the plug in the middle of a send, and the message still goes out after the restart, under the same id.
+Wigwag is the most reliable WhatsApp gateway you can run yourself. Of nine, only Wigwag finishes a send after a crash. It is also the
+lightest, and the first to answer after a start. We tried to break it:
+
+| What we did to it | What it lost |
+| --- | --- |
+| Killed it 100 times while 10,000 messages went out | **0 messages.** Each went out under the id it was promised |
+| Asked for each of 10,000 messages three times at the same moment, and killed it 20 times | **0 duplicates.** 30,000 requests became 10,000 messages |
+| Broke 6,142 webhook calls on purpose and took the receiver away ten times | **0 events.** A repeat has the same id, so your app can tell |
+
+[Repeat it on your machine](docs/comparison.md#we-tried-to-break-it). One line starts each test, on the practice numbers that come with Wigwag.
 
 **Your gateway says OK, and your customer gets nothing?** Wigwag never says accepted before WhatsApp has answered. It follows each message
 until somebody reads it, and gives you the reason when it fails. 100% of your messages are accounted for.
@@ -28,8 +36,8 @@ We read the source of the eight other gateways and measured all nine on one mach
 | | Wigwag | The other eight |
 | --- | --- | --- |
 | The server dies during a send | **The message goes out** | Seven lose it, one marks it as failed |
-| Memory at rest | **22 MB, the lightest** | 27 to 574 MB |
-| First answer after a start | **0.46 s, the fastest** | 0.59 to 26.7 s |
+| Memory at rest | **20 MB, the lightest** | 27 to 574 MB |
+| First answer after a start | **0.48 s, the fastest** | 0.61 to 26.7 s |
 | Moving in from another gateway | **No new QR code**, today from GOWA, WuzAPI and Evolution Go | A new QR code for every number |
 | Testing without a phone | **Practice people who read, answer, stay silent or refuse** | None |
 | Your app was offline | **The live stream goes on after the last event you saw** | The stream starts at now, or there is none |
@@ -49,8 +57,8 @@ Every value, and how to measure it yourself, is in [the comparison](docs/compari
 </p>
 
 > [!NOTE]
-> **Version 0.1, December 2026.** Every three hours our build connects to the live WhatsApp servers and makes its protocol tables from the
-> WhatsApp Web of that moment. Begin with a number you can spare, and tell us what you see.
+> **Version 1.0, December 2026.** Every three hours our build connects to the live WhatsApp servers and makes its protocol tables from the
+> WhatsApp Web of that moment, so Wigwag keeps up when WhatsApp changes.
 
 ## The faults people leave their gateway for, solved
 
@@ -215,10 +223,10 @@ conversation starts with new keys, so no phone takes a message for a repeat and 
 
 ## The lightest of nine, and the first to answer
 
-<p align="center"><picture><source media="(max-width: 600px)" srcset="docs/images/numbers-narrow.svg"><img src="docs/images/numbers.svg" width="100%" alt="Memory before a number is linked: Wigwag 22 MB, WuzAPI 27, waxum 31, GOWA 42, Evolution Go with PostgreSQL 90, WPPConnect Server 148, OpenWA 183, Evolution API with PostgreSQL and Redis 310, WAHA with its GOWS engine 528, WAHA as it comes 574"></picture></p>
+<p align="center"><picture><source media="(max-width: 600px)" srcset="docs/images/numbers-narrow.svg"><img src="docs/images/numbers.svg" width="100%" alt="Memory before a number is linked: Wigwag 20 MB, WuzAPI 27, waxum 31, GOWA 42, Evolution Go with PostgreSQL 90, WPPConnect Server 148, OpenWA 183, Evolution API with PostgreSQL and Redis 310, WAHA with its GOWS engine 528, WAHA as it comes 574"></picture></p>
 
-Nine gateways, five starts each, on the same busy machine, each with the database it needs. Wigwag is ready 0.46 seconds after the start.
-The slowest takes 27. Under load Wigwag answers more than 92,000 requests a second and stays at 21 MB. Every value and all features side by side
+Nine gateways, five starts each, on the same busy machine, each with the database it needs. Wigwag is ready 0.48 seconds after the start.
+The slowest takes 27. Under load Wigwag answers more than 116,000 requests a second, 99 of 100 within 1.3 milliseconds, and stays at 21 MB. Every value and all features side by side
 are in [docs/comparison.md](docs/comparison.md). Run it yourself with `bench/gateways/field.mjs`.
 
 **The next step is our own storage engine.** In the trial it confirmed 27,043 writes per second, 2.6 times the best of four well-known

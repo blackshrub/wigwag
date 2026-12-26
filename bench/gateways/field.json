@@ -4,25 +4,25 @@
   "gateways": {
     "wigwag": {
       "starts": 5,
-      "readyMs": 462,
-      "withHelpersMs": 462,
-      "restMB": 21.7,
+      "readyMs": 479,
+      "withHelpersMs": 479,
+      "restMB": 19.8,
       "processes": [
-        "wigwag: wigwag x1 21.4"
+        "wigwag: wigwag x1 19.5"
       ],
       "everyRestMB": [
-        21.4,
-        22.1,
-        21.7,
-        21.9,
-        21.4
+        19.5,
+        19.9,
+        19.7,
+        19.9,
+        19.8
       ],
       "everyReadyMs": [
-        563,
-        411,
-        408,
-        462,
-        490
+        501,
+        416,
+        431,
+        479,
+        506
       ],
       "errors": []
     },
@@ -191,25 +191,25 @@
     },
     "wuzapi": {
       "starts": 5,
-      "readyMs": 607,
-      "withHelpersMs": 607,
-      "restMB": 27,
+      "readyMs": 648,
+      "withHelpersMs": 648,
+      "restMB": 26.9,
       "processes": [
-        "wuzapi: wuzapi x1 27.0"
+        "wuzapi: wuzapi x1 27.3"
       ],
       "everyRestMB": [
-        27,
-        27.2,
-        27,
+        27.3,
         26.9,
+        26.9,
+        28.8,
         26.9
       ],
       "everyReadyMs": [
-        607,
-        637,
-        580,
-        605,
-        687
+        615,
+        538,
+        648,
+        763,
+        715
       ],
       "errors": []
     },
@@ -245,32 +245,32 @@
     },
     "waxum": {
       "starts": 5,
-      "readyMs": 592,
-      "withHelpersMs": 592,
-      "restMB": 31,
+      "readyMs": 609,
+      "withHelpersMs": 609,
+      "restMB": 31.1,
       "processes": [
-        "waxum: waxum x1 31.3"
+        "waxum: waxum x1 31.0"
       ],
       "everyRestMB": [
-        31.3,
-        30.9,
         31,
+        31,
+        31.2,
         31.1,
-        31
+        31.1
       ],
       "everyReadyMs": [
-        597,
-        656,
-        561,
-        592,
-        588
+        552,
+        626,
+        546,
+        681,
+        609
       ],
       "errors": []
     }
   },
-  "note": "waxum was measured on 2026-12-26 with the same script, beside a second run of Wigwag that gave 21.5 MB and 445 ms.",
+  "note": "wigwag 1.0.0, wuzapi and waxum were measured together on 2026-12-26 with the same script, the others on 2026-12-25.",
   "downloadMB": {
-    "wigwag": 103,
+    "wigwag": 106,
     "gowa": 101,
     "waxum": 80,
     "wuzapi": 243,

@@ -222,8 +222,8 @@ def relay(x, y, scale, delay):
 def words(x, y, size):
     return (
         text("Wigwag", x, y, size, CREAM, 800)
-        + text("The most reliable", x + 4, y + size * 0.47, size * 0.232, "#DCE5F8", 500)
-        + text("WhatsApp gateway.", x + 4, y + size * 0.47 + size * 0.31, size * 0.232, "#DCE5F8", 500)
+        + text("10,000 messages.", x + 4, y + size * 0.47, size * 0.232, "#DCE5F8", 500)
+        + text("100 crashes. 0 lost.", x + 4, y + size * 0.47 + size * 0.31, size * 0.232, "#DCE5F8", 500)
     )
 
 
@@ -272,8 +272,8 @@ def journey():
 
 # Name, MB at rest, MB with one browser open. From bench/gateways/field.json.
 FIELD = [
-    ("Wigwag", 21.7, 0),
-    ("WuzAPI", 27, 0),
+    ("Wigwag", 19.8, 0),
+    ("WuzAPI", 26.9, 0),
     ("waxum", 31.1, 0),
     ("GOWA", 42.2, 0),
     ("Evolution Go, PostgreSQL", 90.2, 0),

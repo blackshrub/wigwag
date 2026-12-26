@@ -1,0 +1,54 @@
+---
+const proof = 'https://github.com/blackshrub/wigwag/blob/main/docs/comparison.md#we-tried-to-break-it';
+const tests = [
+  ['messages lost', '10,000 messages, 100\u00a0crashes', 'We killed the gateway 100 times in the middle of sending. Every message still went out, under the id it was promised.'],
+  ['duplicates', '30,000 requests, 10,000\u00a0messages', 'We asked for each message three times at the same moment and killed the gateway 20 times. Each became one message with one id.'],
+  ['events lost', '6,142 broken webhook\u00a0calls', 'The receiver of the events hung up, answered with errors and was gone ten times. Every event still arrived.'],
+];
+---
+<section class="wrap" id="broken">
+  <h2><span>We tried to break it.</span> <span>It lost nothing.</span></h2>
+  <svg class="hidden" width="0" height="0" aria-hidden="true">
+    <linearGradient id="cloth"><stop offset="0" stop-color="#E6D8BC" /><stop offset=".25" stop-color="#FFF3DF" /><stop offset=".55" stop-color="#EBDFC6" /><stop offset=".85" stop-color="#FFF3DF" /></linearGradient>
+  </svg>
+  <ol>
+    {tests.map(([what, how, more]) => (
+      <li>
+        <div class="flag">
+          <svg viewBox="0 0 230 190" aria-hidden="true">
+            <rect x="4" y="8" width="8" height="182" rx="4" fill="#C98B4B" /><circle cx="8" cy="8" r="8" fill="#F7C65B" />
+            <path d="M12 22C52 8 84 12 120 22S190 38 224 20V136C190 154 156 148 120 138S52 124 12 138z" fill="url(#cloth)" />
+          </svg>
+          <b>0</b>
+        </div>
+        <h3>{what}</h3>
+        <p class="how">{how}</p>
+        <p>{more}</p>
+      </li>
+    ))}
+  </ol>
+  <p class="own">Version 1.0, 26 December 2026. Do not take our word for it: the scripts use the practice numbers that come with Wigwag, and <a href={proof}>one line starts them</a>.</p>
+</section>
+<style>
+  section { padding-top: 112px; }
+  h2 span { display: inline-block; }
+  ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: 48px; margin: 48px 0 0; padding: 0; list-style: none; }
+  .flag { position: relative; width: 230px; max-width: 100%; }
+  .flag svg { display: block; width: 100%; }
+  .flag b { position: absolute; left: 51%; top: 43%; transform: translate(-50%, -50%) rotate(3deg); color: var(--red, #d0311e); font-size: 6.5rem; font-weight: 800; line-height: 1; }
+  h3 { margin-top: 20px; font-size: 1.75rem; font-weight: 800; line-height: 1.15; }
+  .how { margin-top: 14px; font-size: 1.125rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+  li p { max-width: 38ch; margin-top: 6px; line-height: 1.55; color: #dfe7f8; text-wrap: pretty; }
+  li .how { color: var(--cream); }
+  .own { max-width: 70ch; margin-top: 44px; line-height: 1.55; text-wrap: pretty; color: var(--mist); }
+  @media (max-width: 860px) {
+    section { padding-top: 76px; }
+    ol { grid-template-columns: 1fr; gap: 40px; margin-top: 32px; }
+    li { display: grid; grid-template-columns: 112px 1fr; column-gap: 20px; align-items: start; }
+    .flag { grid-row: 1 / span 2; width: 112px; }
+    li p:last-child { grid-column: 1 / -1; margin-top: 12px; }
+    .flag b { font-size: 3.25rem; }
+    h3 { margin-top: 4px; font-size: 1.375rem; }
+    .how { margin-top: 0; font-size: 1.0625rem; line-height: 1.4; }
+  }
+</style>

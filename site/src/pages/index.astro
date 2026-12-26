@@ -2,6 +2,7 @@
 import Page from '../layouts/Page.astro';
 import pigeon from '../art/pigeon.svg?raw';
 import Cases from '../parts/Cases.astro';
+import Broken from '../parts/Broken.astro';
 import Only from '../parts/Only.astro';
 import Compare from '../parts/Compare.astro';
 import Start from '../parts/Start.astro';
@@ -23,17 +24,16 @@ const stations = [
   ['delivered', 'Delivered', 'on their phone', 116],
   ['read', 'Read', 'they opened it', 58],
 ] as const;
-const about = 'The only one of nine self-hosted WhatsApp gateways that finishes a send after a crash. The lightest, the first to answer after a start, and it follows every message until it is read. Try it on this page.';
+const about = '10,000 messages, 100 crashes, 0 lost. The only one of nine self-hosted WhatsApp gateways that finishes a send after a crash. The lightest, the first to answer after a start, and it follows every message until it is read. Try it on this page.';
 ---
 <Page title="Wigwag: the most reliable WhatsApp gateway you can run yourself" about={about} at="/">
   <section class="scene" id="scene">
     <div class="wrap stage">
       <div class="say">
-        <h1>The most reliable<br />WhatsApp gateway.</h1>
+        <h1>10,000 messages.<br />100 crashes. 0&nbsp;lost.</h1>
         <p class="lead">
-          Of the nine you can run yourself, only Wigwag finishes a send after a crash. It is also the lightest and the first to answer after a
-          start. It follows each message until somebody reads it, or tells you why not. Numbers from GOWA, WuzAPI and Evolution Go move in
-          without a new QR code.
+          Wigwag is the most reliable WhatsApp gateway you can run yourself. Of nine, it is the only one that finishes a send after a crash, the
+          lightest, and the first to answer after a start. Numbers from GOWA, WuzAPI and Evolution Go move in without a new QR code.
         </p>
         <form id="send" autocomplete="off">
           <fieldset>
@@ -93,6 +93,7 @@ const about = 'The only one of nine self-hosted WhatsApp gateways that finishes 
     </div>
   </section>
 
+  <Broken />
   <Only />
   <Cases />
   {/* Only the middle of several starts is a result. */}
